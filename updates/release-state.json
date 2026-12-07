@@ -13,7 +13,10 @@
     "version": "2026.12.8.1",
     "tag": "v2026.12.8.1",
     "artifactId": 16097340307,
-    "previousStableSha256": "d7f21336e4c2f53ff78ca559e86b8b7d9b2fa8d125793093d0a2b71ea0288fb8"
+    "previousStableSha256": "d7f21336e4c2f53ff78ca559e86b8b7d9b2fa8d125793093d0a2b71ea0288fb8",
+    "requestId": "d910f3a2747ca1f228a23e276b62943c0ccc96be3b1eeda88d7a49f5b51f5db4",
+    "requestArtifactId": 16095952219,
+    "requestArtifactDigest": "8b4ed4a68339d7091782c0612aa5f182acfaa0565513303109ff536c73afbb96"
   },
   "completed": [
     {
