@@ -13,7 +13,10 @@
     "sequence": 57,
     "version": "2026.12.7.1",
     "id": "410ce021e3864423b856923a4027090c",
-    "status": "awaiting-signature"
+    "status": "awaiting-signature",
+    "requestId": "a9725d99d267bdf992ee8db6c5c87811d47f5ceeaa8daa10d060ca8b79bd0f1d",
+    "requestArtifactId": 16039989382,
+    "requestArtifactDigest": "71588f622b807b26750411279efac110eee1b8864de891b427f2ca46912b90d5"
   },
   "completed": [
     {
