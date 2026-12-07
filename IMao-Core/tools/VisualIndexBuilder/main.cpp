@@ -232,38 +232,40 @@ int main(int argc, char** argv) {
             const auto file = manifest.at("features").at("file").get<std::string>();
             if (std::filesystem::path(file).filename() != file) throw std::runtime_error("Invalid feature filename");
             std::string error;
-            ImageFeatureData base, features;
-            FeatureBinaryHeader baseHeader, packHeader;
-            std::array<std::uint8_t, 32> baseHash{}, sourceHash{};
+            ImageFeatureData features;
+            FeatureBinaryHeader packHeader;
+            std::array<std::uint8_t, 32> sourceHash{};
             std::string sourceName;
-            MapVisualIndex baseline;
-            if (!FeatureBinaryCodec::Load(featureRoot / "Map_features.imf", base, error, &baseHeader, &baseHash) ||
-                !MapVisualIndexCodec::Load(featureRoot / "Map_visual_index.imx", baseHash, baseHeader.keypointCount, baseline, error) ||
-                !FeatureBinaryCodec::Load(packRoot / "features.imf", features, error, &packHeader)) throw std::runtime_error(error);
+            if (!FeatureBinaryCodec::Load(packRoot / "features.imf", features, error, &packHeader))
+                throw std::runtime_error(error);
             if (!ShardSourceHash(features, packHeader, manifest, sourceHash, sourceName, error))
                 throw std::runtime_error(error);
-            // The shard is written without the vocabulary and names it by hash, so the file it
-            // names has to exist next to the packs and has to be the one this build used. Writing
-            // it here is what lets a brand-new region pack be built on a tree that has never run a
-            // full index build; comparing it is what stops a new pack from being built against a
-            // vocabulary the shipped packs do not share, which the runtime drops without saying so.
+            // 优先直接读取共享词表 Map_visual_vocabulary.imx（旧基线 Map_features.imf 退役后不再需要）；
+            // 若共享词表尚未生成，则回退到旧基线索引提取并写出共享词表。
             const auto sharedVocabularyPath = featureRoot / "Map_visual_vocabulary.imx";
-            cv::Mat existingVocabulary;
-            std::array<std::uint8_t, 32> existingSha256{};
+            cv::Mat vocabulary;
+            std::array<std::uint8_t, 32> vocabularySha256{};
             std::string vocabularyError;
             if (std::filesystem::exists(sharedVocabularyPath)) {
-                if (!MapVisualIndexCodec::LoadVocabulary(sharedVocabularyPath, existingVocabulary,
-                        existingSha256, vocabularyError) || existingSha256 != baseline.vocabularySha256) {
-                    throw std::runtime_error("shared vocabulary does not match the baseline this pack "
-                        "was built against: " + vocabularyError);
+                if (!MapVisualIndexCodec::LoadVocabulary(sharedVocabularyPath, vocabulary,
+                        vocabularySha256, vocabularyError)) {
+                    throw std::runtime_error("unable to load shared vocabulary: " + vocabularyError);
                 }
             }
-            else if (!MapVisualIndexCodec::SaveVocabulary(sharedVocabularyPath, baseline.vocabulary,
-                    vocabularyError)) {
-                throw std::runtime_error("unable to write the shared vocabulary: " + vocabularyError);
+            else {
+                ImageFeatureData base;
+                FeatureBinaryHeader baseHeader;
+                std::array<std::uint8_t, 32> baseHash{};
+                MapVisualIndex baseline;
+                if (!FeatureBinaryCodec::Load(featureRoot / "Map_features.imf", base, error, &baseHeader, &baseHash) ||
+                    !MapVisualIndexCodec::Load(featureRoot / "Map_visual_index.imx", baseHash, baseHeader.keypointCount, baseline, error))
+                    throw std::runtime_error(error);
+                if (!MapVisualIndexCodec::SaveVocabulary(sharedVocabularyPath, baseline.vocabulary, vocabularyError))
+                    throw std::runtime_error("unable to write the shared vocabulary: " + vocabularyError);
+                vocabulary = baseline.vocabulary;
             }
             nlohmann::json report;
-            if (!BuildAndInstallShard(features, baseline.vocabulary, sourceHash, sourceName,
+            if (!BuildAndInstallShard(features, vocabulary, sourceHash, sourceName,
                 packRoot / "visual-index.imx", scene->id, report, error)) throw std::runtime_error(error);
             report["referenceVerified"] = manifest.at("referenceVerification").value("passed", false);
             std::ofstream(packRoot / "visual-index.manifest.json") << report.dump(2) << '\n';

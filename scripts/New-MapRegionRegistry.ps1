@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$SourceRoot,
     [string]$OutputPath,
@@ -226,6 +226,9 @@ if (Test-Path -LiteralPath $footprintRoot) {
 # That footprint is the only direct measurement of where a region's map actually is;
 # everything else is inferred from collectible positions.
 $archiveFootprints = @{}
+$overworldArchivedTiles = [Collections.Generic.List[object]]::new()
+$overworldArchiveGeneration = ''
+$overworldArchiveUsable = $false
 $archiveManifestPath = Join-Path $SourceRoot 'map-regions/tiles/tiles.manifest.json'
 if (Test-Path -LiteralPath $archiveManifestPath) {
     $archiveManifest = Get-Content -LiteralPath $archiveManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
@@ -241,10 +244,33 @@ if (Test-Path -LiteralPath $archiveManifestPath) {
     if (-not $footprintUsable) {
         Write-Warning 'Tile archive substitutes a generation that was not verified byte-identical; archive footprints will be recorded but not applied.'
     }
+    $overworldArchiveGeneration = [string]$archiveManifest['tileResourceVersion']
+    $overworldArchiveUsable = $footprintUsable
+    # 收集本地瓦片归档中全部大世界（state=8）实际有图的唯一瓦片坐标，用于大世界全量互斥切分
+    $seenOverworld = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $state8Dir = Join-Path $SourceRoot (Join-Path ([string]$archiveManifest['archiveRoot']) '8')
+    if (Test-Path -LiteralPath $state8Dir -PathType Container) {
+        foreach ($png in @(Get-ChildItem -LiteralPath $state8Dir -Filter '8_*.png' -File)) {
+            if ($png.BaseName -match '^8_(-?\d+)_(-?\d+)$') {
+                $tx = [int]$Matches[1]; $ty = [int]$Matches[2]
+                if ($seenOverworld.Add("$tx,$ty")) {
+                    $overworldArchivedTiles.Add([pscustomobject]@{ X = $tx; Y = $ty; Key = "$tx,$ty" })
+                }
+            }
+        }
+    }
     foreach ($regionId in @($archiveManifest['regions'].Keys)) {
         $tiles = @($archiveManifest['regions'][$regionId]['tiles'])
         $present = @($tiles | Where-Object { -not [bool]$_['absent'] })
         if ($present.Count -eq 0) { continue }
+        if ($overworldArchivedTiles.Count -eq 0 -and [int]$archiveManifest['regions'][$regionId]['frame'] -eq 8) {
+            foreach ($tile in $present) {
+                $tx = [int]$tile['x']; $ty = [int]$tile['y']
+                if ($seenOverworld.Add("$tx,$ty")) {
+                    $overworldArchivedTiles.Add([pscustomobject]@{ X = $tx; Y = $ty; Key = "$tx,$ty" })
+                }
+            }
+        }
         $archiveFootprints[$regionId] = [pscustomobject]@{
             MinX = ($present | ForEach-Object { [int]$_['x'] } | Measure-Object -Minimum).Minimum
             MaxX = ($present | ForEach-Object { [int]$_['x'] } | Measure-Object -Maximum).Maximum
@@ -389,18 +415,15 @@ foreach ($sceneName in $sceneNames) {
 if ($points.Count -eq 0) { throw 'No points were read from the runtime snapshot.' }
 
 # ---------------------------------------------------------------------------
-# Attribution
+# 点位归属规则
 #
-# Rule, in order:
-#   1. frame        = the point's own stateId.
-#   2. frame != 8   = the frame is the region (one independent sub-world).
-#   3. frame == 8   = nearest area anchor restricted to the point's own
-#                     countryId, then that area's mapState names the region.
-#
-# Step 3's countryId filter is required, not an optimisation: without it 476 of
-# the 19184 overworld points cross into another country, and every one of those
-# conflicts is cross-country, which means the raw coordinate canvases of two
-# countries are not comparable.
+#   1. frame        = 点位自身的 stateId。
+#   2. frame != 8   = 独立子世界，整个 frame 直接对应唯一区域。
+#   3. frame == 8   = 大世界 6 个地表区域共用同一张坐标画布，直接在全部 frame == 8
+#                     的子区域锚点中取最近者归属。
+#                     注意：不能先按 countryId 过滤——上游大世界点位中存在数百个位于
+#                     罗伊冰原/七丘/拉古那却被错标为默认 countryId=1（瑝珑）的点位，
+#                     按 countryId 过滤会把它们全部归给今州并撑爆今州窗口。
 # ---------------------------------------------------------------------------
 $frameRegions = @{}
 foreach ($group in ($areas | Group-Object Frame)) {
@@ -411,11 +434,9 @@ foreach ($entry in $regionTable) {
     if (-not $frameRegions.ContainsKey($state)) { throw "Region $($entry.Id) has no areas in frame $state." }
 }
 
-$anchorPool = @{}
-foreach ($area in ($areas | Where-Object { $_.Frame -eq 8 })) {
-    if (-not $anchorPool.ContainsKey($area.CountryId)) { $anchorPool[$area.CountryId] = [Collections.Generic.List[object]]::new() }
-    $anchorPool[$area.CountryId].Add($area)
-}
+$overworldAreas = @($areas | Where-Object { $_.Frame -eq 8 })
+$keyToRegionId = @{}
+foreach ($entry in $regionTable) { $keyToRegionId[$entry.Key] = $entry.Id }
 
 $assignments = [Collections.Generic.List[object]]::new()
 $unmatched = 0
@@ -427,11 +448,10 @@ foreach ($point in $points) {
         $region = $candidates[0]
     }
     else {
-        $pool = if ($anchorPool.ContainsKey($point.CountryId)) { $anchorPool[$point.CountryId] } else { @() }
-        if ($pool.Count -eq 0) { ++$unmatched; continue }
+        if ($overworldAreas.Count -eq 0) { ++$unmatched; continue }
         $best = $null
         $bestDistance = [double]::MaxValue
-        foreach ($anchor in $pool) {
+        foreach ($anchor in $overworldAreas) {
             $dx = $anchor.RawX - $point.X
             $dy = $anchor.RawY - $point.Y
             $distance = $dx * $dx + $dy * $dy
@@ -441,7 +461,84 @@ foreach ($point in $points) {
     }
     $assignments.Add([pscustomobject]@{ Point = $point; RegionKey = $region })
 }
-if ($unmatched -ne 0) { throw "$unmatched overworld points had no area anchor inside their own country." }
+if ($unmatched -ne 0) { throw "$unmatched overworld points had no area anchor in frame 8." }
+
+# ---------------------------------------------------------------------------
+# 大世界（frame == 8）全量互斥瓦片切分（Voronoi）
+#
+# 全量保留本地归档中所有有图的 state=8 瓦片（不丢弃任何无点位纯地形/海面瓦片），
+# 并保证每块瓦片唯一归属 1 个大世界区域包（0 重叠）：
+#   1. 含点位瓦片：归属该瓦片上点位最多的区域（同票按区域 id 字典序确定性打破）。
+#   2. 无点位瓦片：归属距离最近的含点位瓦片所在区域（同距按最近子区域锚点、再按 id 打破）。
+# ---------------------------------------------------------------------------
+$overworldOwnedTilesById = @{}
+if ($overworldArchivedTiles.Count -gt 0 -and $overworldArchiveUsable) {
+    $worldTransform = Get-FrameTransform 8
+    $pointCountsByTile = @{}
+    foreach ($item in $assignments) {
+        if ($item.Point.Frame -ne 8) { continue }
+        $rid = $keyToRegionId[$item.RegionKey]
+        $game = Convert-RawToGame $item.Point.X $item.Point.Y $worldTransform
+        $tx = Get-TileX $game.X
+        $ty = Get-TileY $game.Y
+        $tk = "$tx,$ty"
+        if (-not $pointCountsByTile.ContainsKey($tk)) { $pointCountsByTile[$tk] = @{} }
+        if (-not $pointCountsByTile[$tk].ContainsKey($rid)) { $pointCountsByTile[$tk][$rid] = 0 }
+        $pointCountsByTile[$tk][$rid]++
+    }
+    $pointTileSeeds = [Collections.Generic.List[object]]::new()
+    $ownerByPointTile = @{}
+    foreach ($tk in @($pointCountsByTile.Keys)) {
+        $bestRid = ''
+        $bestCount = -1
+        foreach ($rid in @($pointCountsByTile[$tk].Keys | Sort-Object)) {
+            $cnt = [int]$pointCountsByTile[$tk][$rid]
+            if ($cnt -gt $bestCount) { $bestCount = $cnt; $bestRid = $rid }
+        }
+        $ownerByPointTile[$tk] = $bestRid
+        $parts = $tk.Split(',')
+        $pointTileSeeds.Add([pscustomobject]@{ X = [int]$parts[0]; Y = [int]$parts[1]; Id = $bestRid })
+    }
+    foreach ($entry in $regionTable) {
+        if (($entry.Key -split '\|')[0] -eq '8') {
+            $overworldOwnedTilesById[$entry.Id] = [Collections.Generic.List[object]]::new()
+        }
+    }
+    foreach ($tile in ($overworldArchivedTiles | Sort-Object X, Y)) {
+        $owner = $null
+        if ($ownerByPointTile.ContainsKey($tile.Key)) {
+            $owner = $ownerByPointTile[$tile.Key]
+        }
+        else {
+            $bestDist = [double]::MaxValue
+            $bestAnchorDist = [double]::MaxValue
+            $bestId = ''
+            foreach ($seed in $pointTileSeeds) {
+                $dx = $seed.X - $tile.X
+                $dy = $seed.Y - $tile.Y
+                $dist = $dx * $dx + $dy * $dy
+                if ($dist -gt $bestDist) { continue }
+                # 同距离时用该瓦片到目标区域最近子区域锚点的瓦片距离打破平局
+                $anchorDist = [double]::MaxValue
+                foreach ($a in $overworldAreas) {
+                    if ($keyToRegionId[$a.RegionKey] -ne $seed.Id) { continue }
+                    $adx = $a.TileX - $tile.X; $ady = $a.TileY - $tile.Y
+                    $ad = $adx * $adx + $ady * $ady
+                    if ($ad -lt $anchorDist) { $anchorDist = $ad }
+                }
+                if ($dist -lt $bestDist -or
+                    ($dist -eq $bestDist -and $anchorDist -lt $bestAnchorDist) -or
+                    ($dist -eq $bestDist -and $anchorDist -eq $bestAnchorDist -and [StringComparer]::Ordinal.Compare($seed.Id, $bestId) -lt 0)) {
+                    $bestDist = $dist
+                    $bestAnchorDist = $anchorDist
+                    $bestId = $seed.Id
+                }
+            }
+            $owner = $bestId
+        }
+        $overworldOwnedTilesById[$owner].Add($tile)
+    }
+}
 
 # ---------------------------------------------------------------------------
 # Region records
@@ -572,20 +669,48 @@ foreach ($entry in $regionTable) {
                 $basis = "intersected with the archived present-tile footprint (generation $($footprint.Generation))"
             }
         }
-        $tileBounds = [ordered]@{
-            minX = $tileMinX; maxX = $tileMaxX; minY = $tileMinY; maxY = $tileMaxY
-            count = ($tileMaxX - $tileMinX + 1) * ($tileMaxY - $tileMinY + 1)
-            pointMinX = $pointMinX; pointMaxX = $pointMaxX; pointMinY = $pointMinY; pointMaxY = $pointMaxY
-            coverageMargin = $CoverageMargin
-            tightened = $tightened
-            basis = $basis
+        $ownedForRegion = if ($state -eq 8 -and $overworldOwnedTilesById.ContainsKey($entry.Id) -and $overworldOwnedTilesById[$entry.Id].Count -gt 0) {
+            $overworldOwnedTilesById[$entry.Id]
         }
-        if ($null -ne $footprint) {
-            $tileBounds['archivePresent'] = [ordered]@{
-                minX = $footprint.MinX; maxX = $footprint.MaxX; minY = $footprint.MinY; maxY = $footprint.MaxY
-                present = $footprint.Present; requested = $footprint.Requested
-                generation = $footprint.Generation; usable = $footprint.Usable
-                emptyInWindow = ($tileMaxX - $tileMinX + 1) * ($tileMaxY - $tileMinY + 1) - $footprint.Present
+        else { $null }
+        if ($null -ne $ownedForRegion) {
+            # 大世界区域采用全量互斥瓦片清单，包围盒收紧为该区域实际归属瓦片的外接矩形
+            $tileMinX = ($ownedForRegion | ForEach-Object { $_.X } | Measure-Object -Minimum).Minimum
+            $tileMaxX = ($ownedForRegion | ForEach-Object { $_.X } | Measure-Object -Maximum).Maximum
+            $tileMinY = ($ownedForRegion | ForEach-Object { $_.Y } | Measure-Object -Minimum).Minimum
+            $tileMaxY = ($ownedForRegion | ForEach-Object { $_.Y } | Measure-Object -Maximum).Maximum
+            $tileBounds = [ordered]@{
+                minX = $tileMinX; maxX = $tileMaxX; minY = $tileMinY; maxY = $tileMaxY
+                count = $ownedForRegion.Count
+                pointMinX = $pointMinX; pointMaxX = $pointMaxX; pointMinY = $pointMinY; pointMaxY = $pointMaxY
+                coverageMargin = 0
+                tightened = $false
+                basis = "exclusive overworld tile partition (Voronoi over archived imagery, generation $overworldArchiveGeneration)"
+                ownedTiles = @($ownedForRegion | ForEach-Object { [ordered]@{ x = $_.X; y = $_.Y } })
+                archivePresent = [ordered]@{
+                    minX = $tileMinX; maxX = $tileMaxX; minY = $tileMinY; maxY = $tileMaxY
+                    present = $ownedForRegion.Count; requested = $ownedForRegion.Count
+                    generation = $overworldArchiveGeneration; usable = $true
+                    emptyInWindow = 0
+                }
+            }
+        }
+        else {
+            $tileBounds = [ordered]@{
+                minX = $tileMinX; maxX = $tileMaxX; minY = $tileMinY; maxY = $tileMaxY
+                count = ($tileMaxX - $tileMinX + 1) * ($tileMaxY - $tileMinY + 1)
+                pointMinX = $pointMinX; pointMaxX = $pointMaxX; pointMinY = $pointMinY; pointMaxY = $pointMaxY
+                coverageMargin = $CoverageMargin
+                tightened = $tightened
+                basis = $basis
+            }
+            if ($null -ne $footprint) {
+                $tileBounds['archivePresent'] = [ordered]@{
+                    minX = $footprint.MinX; maxX = $footprint.MaxX; minY = $footprint.MinY; maxY = $footprint.MaxY
+                    present = $footprint.Present; requested = $footprint.Requested
+                    generation = $footprint.Generation; usable = $footprint.Usable
+                    emptyInWindow = ($tileMaxX - $tileMinX + 1) * ($tileMaxY - $tileMinY + 1) - $footprint.Present
+                }
             }
         }
         if ($state -eq 8) { $confidence = 'validated' }

@@ -4,9 +4,9 @@
 - Kuro resource version: B50F4135DCCC4D8DA87ED33CE95EA31D
 - Scene: World (state 8)
 - Anchor game coordinate: -1531, -6279
-- Tile center: -1, 8; bounds: x=-4..4, y=4..13
-- Tiles validated: 92
-- Tiles absent from the public source: 20
+- Tile center: -1, 8; bounds: x=-4..2, y=4..13
+- Tiles validated: 90
+- Tiles absent from the public source: 0
 - SURF keypoints extracted: 112114
 - SURF keypoints retained: 112114
 - Reference-map verification: passed=True; skipped=False; error=3.18179312204204 pixels

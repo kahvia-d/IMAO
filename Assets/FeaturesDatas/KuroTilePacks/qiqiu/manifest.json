@@ -4,7 +4,7 @@
   "scene": "World",
   "sceneId": 1,
   "resourceVersion": "B50F4135DCCC4D8DA87ED33CE95EA31D",
-  "generatedAtUtc": "2026-09-23T04:13:43.1704571Z",
+  "generatedAtUtc": "2026-12-07T17:07:08.6474133Z",
   "source": {
     "static": "https://web-static.kurobbs.com",
     "state": 8,
@@ -22,53 +22,17 @@
   },
   "tileRadius": null,
   "tileBounds": {
-    "minX": 11,
-    "maxX": 18,
-    "minY": -18,
-    "maxY": -10
+    "minX": 12.0,
+    "maxX": 17.0,
+    "minY": -16.0,
+    "maxY": -10.0
   },
   "tiles": [
-    {
-      "x": 11,
-      "y": -12,
-      "file": "tiles/8_11_-12.png",
-      "sha256": "d4c0d210a5f14e066bf6172320bfda52bd2d6b3875d4cb00636fdedb224f487b"
-    },
-    {
-      "x": 11,
-      "y": -11,
-      "file": "tiles/8_11_-11.png",
-      "sha256": "3f37e353c965bd8bbe786446dd50efe9fcf9d481cbdcabe28fba5dcdbf6eb946"
-    },
-    {
-      "x": 11,
-      "y": -10,
-      "file": "tiles/8_11_-10.png",
-      "sha256": "f1451289b535085608bce6ab1d4bc65adab07fa847443212c3c8c38237d4c8a4"
-    },
     {
       "x": 12,
       "y": -16,
       "file": "tiles/8_12_-16.png",
       "sha256": "9ee70313af2783661558562748102e88688c05e228623239ea3df50dce14e0f0"
-    },
-    {
-      "x": 12,
-      "y": -12,
-      "file": "tiles/8_12_-12.png",
-      "sha256": "706d9fdc3d6c7cc03c4721c2cc6c3e4afd31056cb7f06bfb52b2a1fbc2688427"
-    },
-    {
-      "x": 12,
-      "y": -11,
-      "file": "tiles/8_12_-11.png",
-      "sha256": "6a650481333992e3a51b9f702106235bd83b37c3edd930688cf58521a2efa64d"
-    },
-    {
-      "x": 12,
-      "y": -10,
-      "file": "tiles/8_12_-10.png",
-      "sha256": "36b2880e6eda611b6d123dd429f567ee333a7c400bbad34e679049a761e8222c"
     },
     {
       "x": 13,
@@ -99,18 +63,6 @@
       "y": -12,
       "file": "tiles/8_13_-12.png",
       "sha256": "0881115cbe0bdd1ea56bd1697d5f48df5a235bc31f0241759d2b5735a768a4af"
-    },
-    {
-      "x": 13,
-      "y": -11,
-      "file": "tiles/8_13_-11.png",
-      "sha256": "1c8b8af659ca89052bdd5fc014d440d2f52d5f51e2501e01940d065f6a798db1"
-    },
-    {
-      "x": 13,
-      "y": -10,
-      "file": "tiles/8_13_-10.png",
-      "sha256": "629f007176183edbedd0a5c8f035bf66c0c7d5114c74c8e022d34bdb887af8e8"
     },
     {
       "x": 14,
@@ -147,12 +99,6 @@
       "y": -11,
       "file": "tiles/8_14_-11.png",
       "sha256": "4069a4da15e7144c592d522dde8766b6ac1c35294e060452d39c7df41873a388"
-    },
-    {
-      "x": 14,
-      "y": -10,
-      "file": "tiles/8_14_-10.png",
-      "sha256": "4b9e947ca8dcfc02d26481936b7fad4dc35ce7f4e6c47c9c8968243e23a16f81"
     },
     {
       "x": 15,
@@ -266,88 +212,88 @@
       "x": 14,
       "y": -13,
       "file": "tiles/layered_L20_F-1-20_8_14_-13.png",
-      "sha256": "eb3d018f8a09203c4dc04f6a17441387243ae03f5bf36da967eb9272c12baefe"
+      "sha256": "a46fdc7b839af58854c88af2b3cf65ee06b2f057f9250b7d799dda47b11dacae"
     },
     {
       "x": 14,
       "y": -13,
       "file": "tiles/layered_L20_F-2-20_8_14_-13.png",
-      "sha256": "f0aadbbbd47cc3711f09b81942947eae1a335a3174f055181c4c6040a25dc3b4"
+      "sha256": "4d8d986c856c9605493a01162071616f88983190effdca079b4eb9aa220d8c26"
     },
     {
       "x": 14,
       "y": -14,
       "file": "tiles/layered_L20_F-2-20_8_14_-14.png",
-      "sha256": "59f765a81c8abe235ba5034cc988baa86fa3010daca17523d6deba8461ade30b"
+      "sha256": "7255c39f808f3a2f33b0531db55332cf7a113af86456665d688576a9e5b34c44"
     },
     {
       "x": 14,
       "y": -13,
       "file": "tiles/layered_L21_F-1-21_8_14_-13.png",
-      "sha256": "d26dc49a65b388c411094c87ea598c0efc268be5c003405105164991b4a451e2"
+      "sha256": "e82f35a2d62edbd02d150d4c58cfa31f1e94e1febb156c49a748e79c0b0a5b79"
     },
     {
       "x": 15,
       "y": -13,
       "file": "tiles/layered_L21_F-1-21_8_15_-13.png",
-      "sha256": "70ba1db14efd7c0179521401ef5cd876e58253d4e90012399fb48ea3b8142427"
+      "sha256": "11d0c69c0c2c6164bcdeff4789f330562d588ab4ca8df4deab11be7424f07809"
     },
     {
       "x": 15,
       "y": -14,
       "file": "tiles/layered_L21_F-1-21_8_15_-14.png",
-      "sha256": "a8f93b078ef26ae0284d1258dc974acf46da448e36b959235cbbeb46f92c4480"
+      "sha256": "b888aa3449a200c07090109259eed29e43d36cb4d232ee74c5e93e97b96cd4a3"
     },
     {
       "x": 14,
       "y": -15,
       "file": "tiles/layered_L23_F-1-23_8_14_-15.png",
-      "sha256": "561f73a8cc711c7b9258e2b481ec71183c62fff838cfda52c172d0ad9fccb61f"
+      "sha256": "a2dd8106892935639a5f14e5436a3557f1ab65dabb23cdb129f687c61bf0de32"
     },
     {
       "x": 14,
       "y": -15,
       "file": "tiles/layered_L24_F-1-24_8_14_-15.png",
-      "sha256": "fc7f297567d62823dbcf998fa915f528995865b3cc8ff2d28f1fa8471890d99a"
+      "sha256": "7d8bad54a730e61df4cb7d338087ab269ddfa5b24102271de63a13b499202cf3"
     },
     {
       "x": 15,
       "y": -15,
       "file": "tiles/layered_L24_F-1-24_8_15_-15.png",
-      "sha256": "abae591f6d436ceeffa7fb8c57ff31c4463dc044d7a726e4feb4ab6c71067fed"
+      "sha256": "d38b4c9960d37fc5ef0d1deb7558dc11a75c45c11cc18b409f77928f129f4579"
     },
     {
       "x": 14,
       "y": -16,
       "file": "tiles/layered_L25_F-1-25_8_14_-16.png",
-      "sha256": "2c4bf4c6d5e097fbbb776d33c6f58a8ad011e136e3a420a50ab1065fb8510a86"
+      "sha256": "f61ea02aae23787d36fb43a799fcac1f33b3f8e6bce7cd70313654ac9cb04723"
     },
     {
       "x": 15,
       "y": -16,
       "file": "tiles/layered_L25_F-1-25_8_15_-16.png",
-      "sha256": "6117392bcb383e7142dc364ecd4162505cbe9f58e5f66872e7c44d4eddb8275d"
+      "sha256": "a1d399de4ee647af1dd8a558c9f36b3bd9e7354bb73aa6756336eeeeed7a0324"
     },
     {
       "x": 14,
       "y": -16,
       "file": "tiles/layered_L26_F-1-26_8_14_-16.png",
-      "sha256": "e02e3cf63e90409f2965685f10bfc4817dd4b6f1056a3ac4391509d1ad98eb6d"
+      "sha256": "72b28e80834b929fdac476a1302234a2941723049ccb4610a60452e7fd2a0a2d"
     },
     {
       "x": 14,
       "y": -16,
       "file": "tiles/layered_L27_F-1-27_8_14_-16.png",
-      "sha256": "1c6bb94741907642def65ce5973a85a61610aed8864ca1686a9fd088e6923872"
+      "sha256": "15cc81e100bfc23e85ffc02a826669d70c7522ed6a870d135ca9dc9e4a3d8c3f"
     }
   ],
-  "missingTileCount": 33,
+  "missingTileCount": 0,
   "layeredTileCount": 13,
   "coordinateBounds": {
     "maxX": 19395.98046875,
     "maxY": 19082.560546875,
-    "minX": 13674.123046875,
-    "minY": 12210.14453125
+    "minX": 15207.9951171875,
+    "minY": 14272.6103515625
   },
   "referenceVerification": {
     "errorPixels": 3.023814496487994,
@@ -375,8 +321,8 @@
   },
   "features": {
     "file": "features.yml",
-    "sha256": "f61bee925e57584477a53363864737b490ce14fc1bc8262f7e40dc4c00292ed5",
-    "keypointCount": 101652,
-    "extractedKeypointCount": 101652
+    "sha256": "f0db5a8985c4c99da1d690cf2dd581b048052de66ba505a2230588b52ea011a2",
+    "keypointCount": 97531,
+    "extractedKeypointCount": 97531
   }
 }

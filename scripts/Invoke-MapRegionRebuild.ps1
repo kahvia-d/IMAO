@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$SourceRoot,
     # Named *Path so it cannot collide with the parsed registry object.
@@ -202,11 +202,17 @@ foreach ($record in $buildable) {
     $referencePath = Join-Path $ReferenceRoot "$currentRegion.png"
     $shipped = if ($shippedByRegion.ContainsKey($currentRegion)) { $shippedByRegion[$currentRegion] } else { $null }
     $shippedReference = if ($null -ne $shipped) { Join-Path $shipped.FullName 'reference-minimap.png' } else { $null }
-    if ($UseShippedReference -and $null -ne $shipped -and (Test-Path -LiteralPath $shippedReference -PathType Leaf)) {
-        $shippedManifest = Get-Content -LiteralPath (Join-Path $shipped.FullName 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
-        $anchorX = [double]$shippedManifest['anchorWorldCoordinate']['x']
-        $anchorY = [double]$shippedManifest['anchorWorldCoordinate']['y']
-        $referencePath = $shippedReference
+    if ($UseShippedReference -and $null -ne $shipped) {
+        $shippedManifestPath = Join-Path $shipped.FullName 'manifest.json'
+        if (Test-Path -LiteralPath $shippedManifestPath -PathType Leaf) {
+            # 参考小地图可能放在已发布包内，也可能放在 map-regions/references/<id>.png；只要有已发布 manifest 就复用实测锚点
+            $shippedManifest = Get-Content -LiteralPath $shippedManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+            $anchorX = [double]$shippedManifest['anchorWorldCoordinate']['x']
+            $anchorY = [double]$shippedManifest['anchorWorldCoordinate']['y']
+        }
+        if (Test-Path -LiteralPath $shippedReference -PathType Leaf) {
+            $referencePath = $shippedReference
+        }
     }
     if (-not [double]::IsNaN($AnchorOverrideX) -or -not [double]::IsNaN($AnchorOverrideY)) {
         if ([double]::IsNaN($AnchorOverrideX) -or [double]::IsNaN($AnchorOverrideY)) { throw 'AnchorOverrideX and AnchorOverrideY must be given together.' }
@@ -221,14 +227,24 @@ foreach ($record in $buildable) {
         State            = [int]$record['frame']
         AnchorWorldX     = $anchorX
         AnchorWorldY     = $anchorY
-        TileMinX         = [int]$bounds['minX']
-        TileMaxX         = [int]$bounds['maxX']
-        TileMinY         = [int]$bounds['minY']
-        TileMaxY         = [int]$bounds['maxY']
         MaxTiles         = $MaxTiles
         TileArchive      = $TileArchive
         ResourceVersion  = $tileVersion
         OutputRoot       = $OutputRoot
+    }
+    # 大世界区域若携带互斥瓦片清单，则按精确清单打包，避免外接矩形吞并相邻区域瓦片
+    $ownedTiles = if ($bounds.Contains('ownedTiles')) { @($bounds['ownedTiles']) } else { @() }
+    if ($ownedTiles.Count -gt 0) {
+        $tileListFile = Join-Path $OutputRoot "$currentRegion-owned-tiles.json"
+        [IO.File]::WriteAllText($tileListFile, ($ownedTiles | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+        $arguments.TileListPath = $tileListFile
+        Write-Host "  exclusive tile list: $($ownedTiles.Count) tiles"
+    }
+    else {
+        $arguments.TileMinX = [int]$bounds['minX']
+        $arguments.TileMaxX = [int]$bounds['maxX']
+        $arguments.TileMinY = [int]$bounds['minY']
+        $arguments.TileMaxY = [int]$bounds['maxY']
     }
     # Layered-map ("分层地图") appearances travel with their region pack: when the composite
     # step has run for this region, every floor's own image is listed at its own coordinate as
@@ -246,8 +262,18 @@ foreach ($record in $buildable) {
     # the build must explicitly mark the pack unverified rather than imply accuracy.
     if (Test-Path -LiteralPath $referencePath -PathType Leaf) {
         $arguments.ReferencePath = $referencePath
-        if ($ReferenceFullSnapshot) { $arguments.ReferenceFullSnapshot = $true }
-        Write-Host "  reference minimap: $referencePath"
+        # 自动识别参考图是否为完整游戏截图（宽高 > 512 像素视为全屏截图，需要裁剪小地图）
+        $isFullSnapshot = [bool]$ReferenceFullSnapshot
+        if (-not $isFullSnapshot) {
+            $pngHeader = [IO.File]::ReadAllBytes($referencePath)
+            if ($pngHeader.Length -ge 24 -and $pngHeader[0] -eq 0x89 -and $pngHeader[1] -eq 0x50) {
+                $pngWidth = ([int]$pngHeader[16] -shl 24) -bor ([int]$pngHeader[17] -shl 16) -bor ([int]$pngHeader[18] -shl 8) -bor [int]$pngHeader[19]
+                $pngHeight = ([int]$pngHeader[20] -shl 24) -bor ([int]$pngHeader[21] -shl 16) -bor ([int]$pngHeader[22] -shl 8) -bor [int]$pngHeader[23]
+                if ($pngWidth -gt 512 -or $pngHeight -gt 512) { $isFullSnapshot = $true }
+            }
+        }
+        if ($isFullSnapshot) { $arguments.ReferenceFullSnapshot = $true }
+        Write-Host "  reference minimap: $referencePath$(if ($isFullSnapshot) { ' (full-snapshot)' })"
         Write-Host "  anchor: ($anchorX, $anchorY)"
     }
     else {

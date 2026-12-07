@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$SourceRoot,
     # Named *Path so it cannot collide with the parsed $registry object.
@@ -141,6 +141,41 @@ foreach ($record in $regions) {
     }
 }
 
+# 大世界互斥瓦片校验：确认 6 个地表区域 0 重叠，且 100% 覆盖本地归档的全部 state=8 有图瓦片
+Write-Host 'Overworld exclusive tile partition'
+$overworldOwnerByTile = @{}
+$overworldOverlapCount = 0
+foreach ($record in @($regions | Where-Object { [int]$_['frame'] -eq 8 })) {
+    $bounds = $record['tileBounds']
+    $owned = if ($null -ne $bounds -and $bounds.Contains('ownedTiles')) { @($bounds['ownedTiles']) } else { @() }
+    Check ($owned.Count -gt 0) "overworld region $($record['id']) declares exclusive ownedTiles ($($owned.Count))"
+    $ownedSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($tile in $owned) {
+        $tk = "$($tile['x']),$($tile['y'])"
+        [void]$ownedSet.Add($tk)
+        if ($overworldOwnerByTile.ContainsKey($tk)) { ++$overworldOverlapCount }
+        else { $overworldOwnerByTile[$tk] = [string]$record['id'] }
+    }
+    foreach ($area in @($record['areas'])) {
+        $ak = "$($area['tileX']),$($area['tileY'])"
+        Check ($ownedSet.Contains($ak)) "area $($area['name']) tile ($ak) sits in $($record['id'])'s ownedTiles"
+    }
+}
+Check ($overworldOverlapCount -eq 0) "overworld ownedTiles have zero overlap across regions (overlaps=$overworldOverlapCount)"
+$archiveManifestPath = Join-Path $SourceRoot 'map-regions/tiles/tiles.manifest.json'
+if (Test-Path -LiteralPath $archiveManifestPath) {
+    $archiveManifest = Get-Content -LiteralPath $archiveManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+    $state8Dir = Join-Path $SourceRoot (Join-Path ([string]$archiveManifest['archiveRoot']) '8')
+    if (Test-Path -LiteralPath $state8Dir -PathType Container) {
+        $archivedState8 = @(Get-ChildItem -LiteralPath $state8Dir -Filter '8_*.png' -File | ForEach-Object {
+            if ($_.BaseName -match '^8_(-?\d+)_(-?\d+)$') { "$($Matches[1]),$($Matches[2])" }
+        } | Select-Object -Unique)
+        $missingFromPartition = @($archivedState8 | Where-Object { -not $overworldOwnerByTile.ContainsKey($_) }).Count
+        Check ($missingFromPartition -eq 0 -and $overworldOwnerByTile.Count -eq $archivedState8.Count) `
+            "overworld ownedTiles cover 100% of archived state=8 tiles ($($overworldOwnerByTile.Count)/$($archivedState8.Count), missing=$missingFromPartition)"
+    }
+}
+
 # ---------------------------------------------------------------------------
 # Point attribution
 # ---------------------------------------------------------------------------
@@ -163,22 +198,18 @@ foreach ($sceneName in $sceneNames) {
 $overworldPoints = @($points | Where-Object { $_.Frame -eq 8 })
 Check ($overworldPoints.Count -eq 19187) "overworld snapshot holds 19187 points (found $($overworldPoints.Count))"
 
-# Region key -> registry id, and the frame-(8) anchor pool per country.
+# Region key -> registry id，大世界（frame=8）统一在全画布子区域锚点中取最近者归属
 $idByKey = @{}
 foreach ($record in $regions) {
     $firstArea = @($record['areas'])[0]
     $key = "$($record['frame'])|$(if ([string]::IsNullOrEmpty([string]$record['mapState'])) { $firstArea['name'] } else { $record['mapState'] })"
     $idByKey[$key] = [string]$record['id']
 }
-$anchorPool = @{}
-foreach ($area in @($areas | Where-Object { $_.Frame -eq 8 })) {
-    if (-not $anchorPool.ContainsKey($area.CountryId)) { $anchorPool[$area.CountryId] = [Collections.Generic.List[object]]::new() }
-    $anchorPool[$area.CountryId].Add($area)
-}
+$overworldAnchors = @($areas | Where-Object { $_.Frame -eq 8 })
 
 $counts = @{}
 $frameCounts = @{}
-$crossCanvasConflicts = 0
+$mistaggedCountryPoints = 0
 $unassigned = 0
 foreach ($point in $points) {
     $key = $null
@@ -187,23 +218,15 @@ foreach ($point in $points) {
         if ($candidates.Count -eq 1) { $key = $candidates[0] }
     }
     else {
-        $pool = if ($anchorPool.ContainsKey($point.CountryId)) { $anchorPool[$point.CountryId] } else { @() }
-        if ($pool.Count -gt 0) {
+        if ($overworldAnchors.Count -gt 0) {
             $best = $null; $bestDistance = [double]::MaxValue
-            foreach ($anchor in $pool) {
+            foreach ($anchor in $overworldAnchors) {
                 $dx = $anchor.RawX - $point.X; $dy = $anchor.RawY - $point.Y
                 $distance = $dx * $dx + $dy * $dy
                 if ($distance -lt $bestDistance) { $bestDistance = $distance; $best = $anchor }
             }
             $key = $best.Key
-            # Independently: what would an unrestricted (cross-country) search pick?
-            $anyBest = $null; $anyDistance = [double]::MaxValue
-            foreach ($anchor in @($areas | Where-Object { $_.Frame -eq 8 })) {
-                $dx = $anchor.RawX - $point.X; $dy = $anchor.RawY - $point.Y
-                $distance = $dx * $dx + $dy * $dy
-                if ($distance -lt $anyDistance) { $anyDistance = $distance; $anyBest = $anchor }
-            }
-            if ($anyBest.CountryId -ne $point.CountryId) { ++$crossCanvasConflicts }
+            if ($best.CountryId -ne $point.CountryId) { ++$mistaggedCountryPoints }
         }
     }
     if ($null -eq $key -or -not $idByKey.ContainsKey($key)) { ++$unassigned; continue }
@@ -224,11 +247,11 @@ foreach ($record in $regions) {
     if ([int]$record['frame'] -eq 8) { $overworldAssigned += [int]$record['points'] }
 }
 Check ($overworldAssigned -eq $overworldPoints.Count) "overworld regions sum to the overworld snapshot ($overworldAssigned vs $($overworldPoints.Count))"
-$notes.Add("cross-canvas conflicts without the countryId filter: $crossCanvasConflicts (expected 477; this is why the filter is required)")
+$notes.Add("upstream overworld points with mistagged countryId (resolved by nearest frame=8 anchor): $mistaggedCountryPoints")
 
 # ---------------------------------------------------------------------------
 Write-Host ''
-Write-Host "Cross-canvas conflicts (unfiltered nearest anchor): $crossCanvasConflicts"
+Write-Host "Upstream mistagged countryId points (resolved by canvas distance): $mistaggedCountryPoints"
 Write-Host ("Region totals: " + (($regions | ForEach-Object { "$($_['id'])=$($_['points'])" }) -join ' '))
 Write-Host ''
 if ($failures.Count -gt 0) {

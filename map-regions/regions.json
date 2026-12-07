@@ -6,7 +6,7 @@
     "calibrations": "Assets/KuroMap/scene-calibrations.json",
     "validation": "Assets/KuroMap/scene-validation.json",
     "sceneTable": "IMao-Core/src/Coordinate/CoordinateStruct.h",
-    "kuroResourceVersion": "13CCF182D6AF491CA1AC2A02754E5345",
+    "kuroResourceVersion": "3196C23C984644BDA0C1D816A0C2855B",
     "kuroStateCount": 9
   },
   "tileGrid": {
@@ -139,34 +139,296 @@
         }
       ],
       "anchor": {
-        "x": 4250.0,
-        "y": 1275.0
+        "x": 0.0,
+        "y": 1700.0
       },
       "anchorSource": "window-centre",
       "anchorEvidence": null,
       "tileBounds": {
-        "minX": -3,
-        "maxX": 15,
-        "minY": -14,
-        "maxY": 11,
-        "count": 494,
+        "minX": -4.0,
+        "maxX": 6.0,
+        "minY": -8.0,
+        "maxY": 4.0,
+        "count": 65,
         "pointMinX": -1,
-        "pointMaxX": 13,
-        "pointMinY": -12,
-        "pointMaxY": 9,
-        "coverageMargin": 2,
+        "pointMaxX": 4,
+        "pointMinY": -4,
+        "pointMaxY": 2,
+        "coverageMargin": 0,
         "tightened": false,
-        "basis": "points p1..p99 grown by 2 tile(s)",
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation B50F4135DCCC4D8DA87ED33CE95EA31D)",
+        "ownedTiles": [
+          {
+            "x": -4,
+            "y": -2
+          },
+          {
+            "x": -3,
+            "y": 1
+          },
+          {
+            "x": -3,
+            "y": 2
+          },
+          {
+            "x": -2,
+            "y": -4
+          },
+          {
+            "x": -2,
+            "y": -3
+          },
+          {
+            "x": -2,
+            "y": -2
+          },
+          {
+            "x": -2,
+            "y": -1
+          },
+          {
+            "x": -2,
+            "y": 0
+          },
+          {
+            "x": -2,
+            "y": 1
+          },
+          {
+            "x": -2,
+            "y": 2
+          },
+          {
+            "x": -2,
+            "y": 3
+          },
+          {
+            "x": -1,
+            "y": -4
+          },
+          {
+            "x": -1,
+            "y": -3
+          },
+          {
+            "x": -1,
+            "y": -2
+          },
+          {
+            "x": -1,
+            "y": -1
+          },
+          {
+            "x": -1,
+            "y": 0
+          },
+          {
+            "x": -1,
+            "y": 1
+          },
+          {
+            "x": -1,
+            "y": 2
+          },
+          {
+            "x": -1,
+            "y": 3
+          },
+          {
+            "x": 0,
+            "y": -4
+          },
+          {
+            "x": 0,
+            "y": -3
+          },
+          {
+            "x": 0,
+            "y": -2
+          },
+          {
+            "x": 0,
+            "y": -1
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 2
+          },
+          {
+            "x": 0,
+            "y": 3
+          },
+          {
+            "x": 1,
+            "y": -4
+          },
+          {
+            "x": 1,
+            "y": -3
+          },
+          {
+            "x": 1,
+            "y": -2
+          },
+          {
+            "x": 1,
+            "y": -1
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 1
+          },
+          {
+            "x": 1,
+            "y": 2
+          },
+          {
+            "x": 1,
+            "y": 3
+          },
+          {
+            "x": 2,
+            "y": -4
+          },
+          {
+            "x": 2,
+            "y": -3
+          },
+          {
+            "x": 2,
+            "y": -2
+          },
+          {
+            "x": 2,
+            "y": -1
+          },
+          {
+            "x": 2,
+            "y": 0
+          },
+          {
+            "x": 2,
+            "y": 1
+          },
+          {
+            "x": 2,
+            "y": 2
+          },
+          {
+            "x": 2,
+            "y": 3
+          },
+          {
+            "x": 2,
+            "y": 4
+          },
+          {
+            "x": 3,
+            "y": -8
+          },
+          {
+            "x": 3,
+            "y": -7
+          },
+          {
+            "x": 3,
+            "y": -6
+          },
+          {
+            "x": 3,
+            "y": -5
+          },
+          {
+            "x": 3,
+            "y": -4
+          },
+          {
+            "x": 3,
+            "y": -3
+          },
+          {
+            "x": 3,
+            "y": -2
+          },
+          {
+            "x": 3,
+            "y": 1
+          },
+          {
+            "x": 3,
+            "y": 2
+          },
+          {
+            "x": 4,
+            "y": -8
+          },
+          {
+            "x": 4,
+            "y": -7
+          },
+          {
+            "x": 4,
+            "y": -6
+          },
+          {
+            "x": 4,
+            "y": -5
+          },
+          {
+            "x": 4,
+            "y": -4
+          },
+          {
+            "x": 4,
+            "y": -3
+          },
+          {
+            "x": 5,
+            "y": -6
+          },
+          {
+            "x": 5,
+            "y": -5
+          },
+          {
+            "x": 5,
+            "y": -4
+          },
+          {
+            "x": 5,
+            "y": -3
+          },
+          {
+            "x": 6,
+            "y": -4
+          },
+          {
+            "x": 6,
+            "y": -3
+          }
+        ],
         "archivePresent": {
-          "minX": -3.0,
-          "maxX": 14.0,
-          "minY": -10.0,
-          "maxY": 11.0,
-          "present": 196,
-          "requested": 396,
+          "minX": -4.0,
+          "maxX": 6.0,
+          "minY": -8.0,
+          "maxY": 4.0,
+          "present": 65,
+          "requested": 65,
           "generation": "B50F4135DCCC4D8DA87ED33CE95EA31D",
           "usable": true,
-          "emptyInWindow": 298
+          "emptyInWindow": 0
         }
       },
       "untrustedPointWindow": null,
@@ -178,8 +440,8 @@
       "requiresGameValidation": false,
       "approved": true,
       "approvalReason": "",
-      "points": 9235,
-      "outliers": 184
+      "points": 8763,
+      "outliers": 176
     },
     {
       "id": "mengzhou",
@@ -233,27 +495,281 @@
         }
       ],
       "anchor": {
-        "x": -7650.0,
+        "x": -7225.0,
         "y": -850.0
       },
       "anchorSource": "window-centre",
       "anchorEvidence": null,
       "tileBounds": {
-        "minX": -12,
-        "maxX": -4,
-        "minY": -2,
-        "maxY": 4,
+        "minX": -12.0,
+        "maxX": -3.0,
+        "minY": -2.0,
+        "maxY": 4.0,
         "count": 63,
         "pointMinX": -10,
         "pointMaxX": -6,
         "pointMinY": 0,
         "pointMaxY": 2,
-        "coverageMargin": 2,
+        "coverageMargin": 0,
         "tightened": false,
-        "basis": "points p1..p99 grown by 2 tile(s)",
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation B50F4135DCCC4D8DA87ED33CE95EA31D)",
+        "ownedTiles": [
+          {
+            "x": -12,
+            "y": -2
+          },
+          {
+            "x": -12,
+            "y": -1
+          },
+          {
+            "x": -12,
+            "y": 0
+          },
+          {
+            "x": -12,
+            "y": 1
+          },
+          {
+            "x": -12,
+            "y": 2
+          },
+          {
+            "x": -12,
+            "y": 3
+          },
+          {
+            "x": -12,
+            "y": 4
+          },
+          {
+            "x": -11,
+            "y": -2
+          },
+          {
+            "x": -11,
+            "y": -1
+          },
+          {
+            "x": -11,
+            "y": 0
+          },
+          {
+            "x": -11,
+            "y": 1
+          },
+          {
+            "x": -11,
+            "y": 2
+          },
+          {
+            "x": -11,
+            "y": 3
+          },
+          {
+            "x": -11,
+            "y": 4
+          },
+          {
+            "x": -10,
+            "y": -2
+          },
+          {
+            "x": -10,
+            "y": -1
+          },
+          {
+            "x": -10,
+            "y": 0
+          },
+          {
+            "x": -10,
+            "y": 1
+          },
+          {
+            "x": -10,
+            "y": 2
+          },
+          {
+            "x": -10,
+            "y": 3
+          },
+          {
+            "x": -10,
+            "y": 4
+          },
+          {
+            "x": -9,
+            "y": -2
+          },
+          {
+            "x": -9,
+            "y": -1
+          },
+          {
+            "x": -9,
+            "y": 0
+          },
+          {
+            "x": -9,
+            "y": 1
+          },
+          {
+            "x": -9,
+            "y": 2
+          },
+          {
+            "x": -9,
+            "y": 3
+          },
+          {
+            "x": -9,
+            "y": 4
+          },
+          {
+            "x": -8,
+            "y": -2
+          },
+          {
+            "x": -8,
+            "y": -1
+          },
+          {
+            "x": -8,
+            "y": 0
+          },
+          {
+            "x": -8,
+            "y": 1
+          },
+          {
+            "x": -8,
+            "y": 2
+          },
+          {
+            "x": -8,
+            "y": 3
+          },
+          {
+            "x": -8,
+            "y": 4
+          },
+          {
+            "x": -7,
+            "y": -2
+          },
+          {
+            "x": -7,
+            "y": -1
+          },
+          {
+            "x": -7,
+            "y": 0
+          },
+          {
+            "x": -7,
+            "y": 1
+          },
+          {
+            "x": -7,
+            "y": 2
+          },
+          {
+            "x": -7,
+            "y": 3
+          },
+          {
+            "x": -7,
+            "y": 4
+          },
+          {
+            "x": -6,
+            "y": -2
+          },
+          {
+            "x": -6,
+            "y": -1
+          },
+          {
+            "x": -6,
+            "y": 0
+          },
+          {
+            "x": -6,
+            "y": 1
+          },
+          {
+            "x": -6,
+            "y": 2
+          },
+          {
+            "x": -6,
+            "y": 3
+          },
+          {
+            "x": -6,
+            "y": 4
+          },
+          {
+            "x": -5,
+            "y": -2
+          },
+          {
+            "x": -5,
+            "y": -1
+          },
+          {
+            "x": -5,
+            "y": 0
+          },
+          {
+            "x": -5,
+            "y": 1
+          },
+          {
+            "x": -5,
+            "y": 2
+          },
+          {
+            "x": -5,
+            "y": 3
+          },
+          {
+            "x": -5,
+            "y": 4
+          },
+          {
+            "x": -4,
+            "y": -1
+          },
+          {
+            "x": -4,
+            "y": 0
+          },
+          {
+            "x": -4,
+            "y": 1
+          },
+          {
+            "x": -4,
+            "y": 2
+          },
+          {
+            "x": -4,
+            "y": 3
+          },
+          {
+            "x": -4,
+            "y": 4
+          },
+          {
+            "x": -3,
+            "y": 3
+          }
+        ],
         "archivePresent": {
           "minX": -12.0,
-          "maxX": -4.0,
+          "maxX": -3.0,
           "minY": -2.0,
           "maxY": 4.0,
           "present": 63,
@@ -272,8 +788,8 @@
       "requiresGameValidation": false,
       "approved": true,
       "approvalReason": "",
-      "points": 1486,
-      "outliers": 29
+      "points": 1545,
+      "outliers": 30
     },
     {
       "id": "laguna",
@@ -387,34 +903,352 @@
         }
       ],
       "anchor": {
-        "x": 8075.0,
-        "y": 5525.0
+        "x": 7650.0,
+        "y": 5100.0
       },
       "anchorSource": "window-centre",
       "anchorEvidence": null,
       "tileBounds": {
-        "minX": 6,
-        "maxX": 15,
-        "minY": -12,
-        "maxY": -1,
-        "count": 120,
+        "minX": 5.0,
+        "maxX": 15.0,
+        "minY": -12.0,
+        "maxY": 0.0,
+        "count": 79,
         "pointMinX": 8,
         "pointMaxX": 13,
         "pointMinY": -10,
         "pointMaxY": -3,
-        "coverageMargin": 2,
+        "coverageMargin": 0,
         "tightened": false,
-        "basis": "points p1..p99 grown by 2 tile(s)",
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation B50F4135DCCC4D8DA87ED33CE95EA31D)",
+        "ownedTiles": [
+          {
+            "x": 5,
+            "y": -8
+          },
+          {
+            "x": 5,
+            "y": -7
+          },
+          {
+            "x": 6,
+            "y": -8
+          },
+          {
+            "x": 6,
+            "y": -7
+          },
+          {
+            "x": 6,
+            "y": -6
+          },
+          {
+            "x": 6,
+            "y": -5
+          },
+          {
+            "x": 7,
+            "y": -8
+          },
+          {
+            "x": 7,
+            "y": -7
+          },
+          {
+            "x": 7,
+            "y": -6
+          },
+          {
+            "x": 7,
+            "y": -5
+          },
+          {
+            "x": 7,
+            "y": -4
+          },
+          {
+            "x": 7,
+            "y": -3
+          },
+          {
+            "x": 7,
+            "y": -2
+          },
+          {
+            "x": 7,
+            "y": -1
+          },
+          {
+            "x": 8,
+            "y": -9
+          },
+          {
+            "x": 8,
+            "y": -8
+          },
+          {
+            "x": 8,
+            "y": -7
+          },
+          {
+            "x": 8,
+            "y": -6
+          },
+          {
+            "x": 8,
+            "y": -5
+          },
+          {
+            "x": 8,
+            "y": -4
+          },
+          {
+            "x": 8,
+            "y": -3
+          },
+          {
+            "x": 8,
+            "y": -2
+          },
+          {
+            "x": 8,
+            "y": -1
+          },
+          {
+            "x": 8,
+            "y": 0
+          },
+          {
+            "x": 9,
+            "y": -12
+          },
+          {
+            "x": 9,
+            "y": -11
+          },
+          {
+            "x": 9,
+            "y": -10
+          },
+          {
+            "x": 9,
+            "y": -9
+          },
+          {
+            "x": 9,
+            "y": -8
+          },
+          {
+            "x": 9,
+            "y": -7
+          },
+          {
+            "x": 9,
+            "y": -6
+          },
+          {
+            "x": 9,
+            "y": -5
+          },
+          {
+            "x": 9,
+            "y": -4
+          },
+          {
+            "x": 9,
+            "y": -3
+          },
+          {
+            "x": 9,
+            "y": -2
+          },
+          {
+            "x": 9,
+            "y": -1
+          },
+          {
+            "x": 9,
+            "y": 0
+          },
+          {
+            "x": 10,
+            "y": -12
+          },
+          {
+            "x": 10,
+            "y": -11
+          },
+          {
+            "x": 10,
+            "y": -10
+          },
+          {
+            "x": 10,
+            "y": -9
+          },
+          {
+            "x": 10,
+            "y": -8
+          },
+          {
+            "x": 10,
+            "y": -7
+          },
+          {
+            "x": 10,
+            "y": -6
+          },
+          {
+            "x": 10,
+            "y": -5
+          },
+          {
+            "x": 10,
+            "y": -4
+          },
+          {
+            "x": 10,
+            "y": -3
+          },
+          {
+            "x": 10,
+            "y": -2
+          },
+          {
+            "x": 11,
+            "y": -12
+          },
+          {
+            "x": 11,
+            "y": -11
+          },
+          {
+            "x": 11,
+            "y": -10
+          },
+          {
+            "x": 11,
+            "y": -9
+          },
+          {
+            "x": 11,
+            "y": -8
+          },
+          {
+            "x": 11,
+            "y": -7
+          },
+          {
+            "x": 11,
+            "y": -6
+          },
+          {
+            "x": 11,
+            "y": -5
+          },
+          {
+            "x": 11,
+            "y": -4
+          },
+          {
+            "x": 12,
+            "y": -12
+          },
+          {
+            "x": 12,
+            "y": -11
+          },
+          {
+            "x": 12,
+            "y": -10
+          },
+          {
+            "x": 12,
+            "y": -9
+          },
+          {
+            "x": 12,
+            "y": -8
+          },
+          {
+            "x": 12,
+            "y": -7
+          },
+          {
+            "x": 12,
+            "y": -6
+          },
+          {
+            "x": 12,
+            "y": -5
+          },
+          {
+            "x": 12,
+            "y": -4
+          },
+          {
+            "x": 13,
+            "y": -11
+          },
+          {
+            "x": 13,
+            "y": -10
+          },
+          {
+            "x": 13,
+            "y": -9
+          },
+          {
+            "x": 13,
+            "y": -8
+          },
+          {
+            "x": 13,
+            "y": -7
+          },
+          {
+            "x": 13,
+            "y": -6
+          },
+          {
+            "x": 13,
+            "y": -5
+          },
+          {
+            "x": 13,
+            "y": -4
+          },
+          {
+            "x": 14,
+            "y": -10
+          },
+          {
+            "x": 14,
+            "y": -9
+          },
+          {
+            "x": 14,
+            "y": -8
+          },
+          {
+            "x": 15,
+            "y": -9
+          },
+          {
+            "x": 15,
+            "y": -8
+          }
+        ],
         "archivePresent": {
-          "minX": 6.0,
+          "minX": 5.0,
           "maxX": 15.0,
           "minY": -12.0,
-          "maxY": -1.0,
-          "present": 85,
-          "requested": 120,
+          "maxY": 0.0,
+          "present": 79,
+          "requested": 79,
           "generation": "B50F4135DCCC4D8DA87ED33CE95EA31D",
           "usable": true,
-          "emptyInWindow": 35
+          "emptyInWindow": 0
         }
       },
       "untrustedPointWindow": null,
@@ -426,7 +1260,7 @@
       "requiresGameValidation": false,
       "approved": true,
       "approvalReason": "",
-      "points": 5610,
+      "points": 5619,
       "outliers": 112
     },
     {
@@ -462,33 +1296,155 @@
       ],
       "anchor": {
         "x": 11475.0,
-        "y": 11900.0
+        "y": 11050.0
       },
       "anchorSource": "window-centre",
       "anchorEvidence": null,
       "tileBounds": {
-        "minX": 11,
-        "maxX": 18,
-        "minY": -18,
-        "maxY": -10,
-        "count": 72,
+        "minX": 12.0,
+        "maxX": 17.0,
+        "minY": -16.0,
+        "maxY": -10.0,
+        "count": 30,
         "pointMinX": 13,
         "pointMaxX": 16,
         "pointMinY": -16,
         "pointMaxY": -12,
-        "coverageMargin": 2,
+        "coverageMargin": 0,
         "tightened": false,
-        "basis": "points p1..p99 grown by 2 tile(s)",
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation B50F4135DCCC4D8DA87ED33CE95EA31D)",
+        "ownedTiles": [
+          {
+            "x": 12,
+            "y": -16
+          },
+          {
+            "x": 13,
+            "y": -16
+          },
+          {
+            "x": 13,
+            "y": -15
+          },
+          {
+            "x": 13,
+            "y": -14
+          },
+          {
+            "x": 13,
+            "y": -13
+          },
+          {
+            "x": 13,
+            "y": -12
+          },
+          {
+            "x": 14,
+            "y": -16
+          },
+          {
+            "x": 14,
+            "y": -15
+          },
+          {
+            "x": 14,
+            "y": -14
+          },
+          {
+            "x": 14,
+            "y": -13
+          },
+          {
+            "x": 14,
+            "y": -12
+          },
+          {
+            "x": 14,
+            "y": -11
+          },
+          {
+            "x": 15,
+            "y": -16
+          },
+          {
+            "x": 15,
+            "y": -15
+          },
+          {
+            "x": 15,
+            "y": -14
+          },
+          {
+            "x": 15,
+            "y": -13
+          },
+          {
+            "x": 15,
+            "y": -12
+          },
+          {
+            "x": 15,
+            "y": -11
+          },
+          {
+            "x": 15,
+            "y": -10
+          },
+          {
+            "x": 16,
+            "y": -16
+          },
+          {
+            "x": 16,
+            "y": -15
+          },
+          {
+            "x": 16,
+            "y": -14
+          },
+          {
+            "x": 16,
+            "y": -13
+          },
+          {
+            "x": 16,
+            "y": -12
+          },
+          {
+            "x": 16,
+            "y": -11
+          },
+          {
+            "x": 17,
+            "y": -15
+          },
+          {
+            "x": 17,
+            "y": -14
+          },
+          {
+            "x": 17,
+            "y": -13
+          },
+          {
+            "x": 17,
+            "y": -12
+          },
+          {
+            "x": 17,
+            "y": -11
+          }
+        ],
         "archivePresent": {
-          "minX": 11.0,
+          "minX": 12.0,
           "maxX": 17.0,
           "minY": -16.0,
           "maxY": -10.0,
-          "present": 39,
-          "requested": 72,
+          "present": 30,
+          "requested": 30,
           "generation": "B50F4135DCCC4D8DA87ED33CE95EA31D",
           "usable": true,
-          "emptyInWindow": 33
+          "emptyInWindow": 0
         }
       },
       "untrustedPointWindow": null,
@@ -500,8 +1456,8 @@
       "requiresGameValidation": false,
       "approved": true,
       "approvalReason": "",
-      "points": 1344,
-      "outliers": 25
+      "points": 1437,
+      "outliers": 27
     },
     {
       "id": "roysurface",
@@ -565,34 +1521,308 @@
         }
       ],
       "anchor": {
-        "x": -850.0,
+        "x": -1700.0,
         "y": -7225.0
       },
       "anchorSource": "window-centre",
       "anchorEvidence": null,
       "tileBounds": {
-        "minX": -4,
-        "maxX": 4,
-        "minY": 4,
-        "maxY": 13,
-        "count": 90,
+        "minX": -4.0,
+        "maxX": 2.0,
+        "minY": 4.0,
+        "maxY": 13.0,
+        "count": 68,
         "pointMinX": -2,
         "pointMaxX": 2,
         "pointMinY": 6,
         "pointMaxY": 11,
-        "coverageMargin": 2,
+        "coverageMargin": 0,
         "tightened": false,
-        "basis": "points p1..p99 grown by 2 tile(s)",
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation B50F4135DCCC4D8DA87ED33CE95EA31D)",
+        "ownedTiles": [
+          {
+            "x": -4,
+            "y": 5
+          },
+          {
+            "x": -4,
+            "y": 6
+          },
+          {
+            "x": -4,
+            "y": 7
+          },
+          {
+            "x": -4,
+            "y": 8
+          },
+          {
+            "x": -4,
+            "y": 9
+          },
+          {
+            "x": -4,
+            "y": 10
+          },
+          {
+            "x": -4,
+            "y": 11
+          },
+          {
+            "x": -4,
+            "y": 12
+          },
+          {
+            "x": -4,
+            "y": 13
+          },
+          {
+            "x": -3,
+            "y": 4
+          },
+          {
+            "x": -3,
+            "y": 5
+          },
+          {
+            "x": -3,
+            "y": 6
+          },
+          {
+            "x": -3,
+            "y": 7
+          },
+          {
+            "x": -3,
+            "y": 8
+          },
+          {
+            "x": -3,
+            "y": 9
+          },
+          {
+            "x": -3,
+            "y": 10
+          },
+          {
+            "x": -3,
+            "y": 11
+          },
+          {
+            "x": -3,
+            "y": 12
+          },
+          {
+            "x": -3,
+            "y": 13
+          },
+          {
+            "x": -2,
+            "y": 4
+          },
+          {
+            "x": -2,
+            "y": 5
+          },
+          {
+            "x": -2,
+            "y": 6
+          },
+          {
+            "x": -2,
+            "y": 7
+          },
+          {
+            "x": -2,
+            "y": 8
+          },
+          {
+            "x": -2,
+            "y": 9
+          },
+          {
+            "x": -2,
+            "y": 10
+          },
+          {
+            "x": -2,
+            "y": 11
+          },
+          {
+            "x": -2,
+            "y": 12
+          },
+          {
+            "x": -2,
+            "y": 13
+          },
+          {
+            "x": -1,
+            "y": 4
+          },
+          {
+            "x": -1,
+            "y": 5
+          },
+          {
+            "x": -1,
+            "y": 6
+          },
+          {
+            "x": -1,
+            "y": 7
+          },
+          {
+            "x": -1,
+            "y": 8
+          },
+          {
+            "x": -1,
+            "y": 9
+          },
+          {
+            "x": -1,
+            "y": 10
+          },
+          {
+            "x": -1,
+            "y": 11
+          },
+          {
+            "x": -1,
+            "y": 12
+          },
+          {
+            "x": -1,
+            "y": 13
+          },
+          {
+            "x": 0,
+            "y": 4
+          },
+          {
+            "x": 0,
+            "y": 5
+          },
+          {
+            "x": 0,
+            "y": 6
+          },
+          {
+            "x": 0,
+            "y": 7
+          },
+          {
+            "x": 0,
+            "y": 8
+          },
+          {
+            "x": 0,
+            "y": 9
+          },
+          {
+            "x": 0,
+            "y": 10
+          },
+          {
+            "x": 0,
+            "y": 11
+          },
+          {
+            "x": 0,
+            "y": 12
+          },
+          {
+            "x": 0,
+            "y": 13
+          },
+          {
+            "x": 1,
+            "y": 4
+          },
+          {
+            "x": 1,
+            "y": 5
+          },
+          {
+            "x": 1,
+            "y": 6
+          },
+          {
+            "x": 1,
+            "y": 7
+          },
+          {
+            "x": 1,
+            "y": 8
+          },
+          {
+            "x": 1,
+            "y": 9
+          },
+          {
+            "x": 1,
+            "y": 10
+          },
+          {
+            "x": 1,
+            "y": 11
+          },
+          {
+            "x": 1,
+            "y": 12
+          },
+          {
+            "x": 1,
+            "y": 13
+          },
+          {
+            "x": 2,
+            "y": 5
+          },
+          {
+            "x": 2,
+            "y": 6
+          },
+          {
+            "x": 2,
+            "y": 7
+          },
+          {
+            "x": 2,
+            "y": 8
+          },
+          {
+            "x": 2,
+            "y": 9
+          },
+          {
+            "x": 2,
+            "y": 10
+          },
+          {
+            "x": 2,
+            "y": 11
+          },
+          {
+            "x": 2,
+            "y": 12
+          },
+          {
+            "x": 2,
+            "y": 13
+          }
+        ],
         "archivePresent": {
           "minX": -4.0,
           "maxX": 2.0,
           "minY": 4.0,
           "maxY": 13.0,
-          "present": 70,
-          "requested": 90,
+          "present": 68,
+          "requested": 68,
           "generation": "B50F4135DCCC4D8DA87ED33CE95EA31D",
           "usable": true,
-          "emptyInWindow": 20
+          "emptyInWindow": 0
         }
       },
       "untrustedPointWindow": null,
@@ -604,8 +1834,8 @@
       "requiresGameValidation": false,
       "approved": true,
       "approvalReason": "",
-      "points": 1160,
-      "outliers": 24
+      "points": 1531,
+      "outliers": 30
     },
     {
       "id": "blackshores",
@@ -629,34 +1859,100 @@
         }
       ],
       "anchor": {
-        "x": 2550.0,
-        "y": 425.0
+        "x": 3400.0,
+        "y": 0.0
       },
       "anchorSource": "window-centre",
       "anchorEvidence": null,
       "tileBounds": {
-        "minX": 2,
-        "maxX": 6,
-        "minY": -3,
-        "maxY": 2,
-        "count": 30,
+        "minX": 3.0,
+        "maxX": 7.0,
+        "minY": -2.0,
+        "maxY": 2.0,
+        "count": 16,
         "pointMinX": 4,
         "pointMaxX": 4,
         "pointMinY": -1,
         "pointMaxY": 0,
-        "coverageMargin": 2,
+        "coverageMargin": 0,
         "tightened": false,
-        "basis": "points p1..p99 grown by 2 tile(s)",
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation B50F4135DCCC4D8DA87ED33CE95EA31D)",
+        "ownedTiles": [
+          {
+            "x": 3,
+            "y": -1
+          },
+          {
+            "x": 3,
+            "y": 0
+          },
+          {
+            "x": 4,
+            "y": -2
+          },
+          {
+            "x": 4,
+            "y": -1
+          },
+          {
+            "x": 4,
+            "y": 0
+          },
+          {
+            "x": 4,
+            "y": 1
+          },
+          {
+            "x": 4,
+            "y": 2
+          },
+          {
+            "x": 5,
+            "y": -2
+          },
+          {
+            "x": 5,
+            "y": -1
+          },
+          {
+            "x": 5,
+            "y": 0
+          },
+          {
+            "x": 5,
+            "y": 1
+          },
+          {
+            "x": 5,
+            "y": 2
+          },
+          {
+            "x": 6,
+            "y": -2
+          },
+          {
+            "x": 6,
+            "y": -1
+          },
+          {
+            "x": 6,
+            "y": 0
+          },
+          {
+            "x": 7,
+            "y": 0
+          }
+        ],
         "archivePresent": {
-          "minX": 2.0,
-          "maxX": 6.0,
-          "minY": -3.0,
+          "minX": 3.0,
+          "maxX": 7.0,
+          "minY": -2.0,
           "maxY": 2.0,
-          "present": 28,
-          "requested": 30,
+          "present": 16,
+          "requested": 16,
           "generation": "B50F4135DCCC4D8DA87ED33CE95EA31D",
           "usable": true,
-          "emptyInWindow": 2
+          "emptyInWindow": 0
         }
       },
       "untrustedPointWindow": null,
@@ -668,7 +1964,7 @@
       "requiresGameValidation": false,
       "approved": true,
       "approvalReason": "",
-      "points": 352,
+      "points": 353,
       "outliers": 7
     },
     {
@@ -906,7 +2202,7 @@
       "requiresGameValidation": true,
       "approved": true,
       "approvalReason": "",
-      "points": 702,
+      "points": 706,
       "outliers": 14
     },
     {
@@ -1261,46 +2557,30 @@
         "referenceImage": "mengshutianluo.png"
       },
       "tileBounds": {
-        "minX": -1.0,
-        "maxX": 2.0,
-        "minY": -1.0,
-        "maxY": 2.0,
-        "count": 16.0,
+        "minX": -2,
+        "maxX": 3,
+        "minY": -2,
+        "maxY": 3,
+        "count": 36,
         "pointMinX": 0,
         "pointMaxX": 1,
         "pointMinY": 0,
         "pointMaxY": 1,
-        "coverageMargin": 0,
+        "coverageMargin": 2,
         "tightened": false,
-        "basis": "measured upstream imagery footprint, generation 13CCF182D6AF491CA1AC2A02754E5345",
-        "footprint": {
-          "source": "mengshutianluo.json",
-          "minX": -1.0,
-          "maxX": 2.0,
-          "minY": -1.0,
-          "maxY": 2.0,
-          "imageryTiles": 12,
-          "presentTiles": 60,
-          "probedTiles": 324,
-          "generation": "13CCF182D6AF491CA1AC2A02754E5345"
-        }
+        "basis": "points p1..p99 grown by 2 tile(s)"
       },
       "untrustedPointWindow": null,
       "tileConfidence": "calibrated",
       "buildable": true,
       "originEvidence": null,
-      "footprintEvidence": {
-        "source": "mengshutianluo.json",
-        "generation": "13CCF182D6AF491CA1AC2A02754E5345",
-        "imageryTiles": 12,
-        "presentTiles": 60
-      },
+      "footprintEvidence": null,
       "transformSource": "calibration",
       "requiresGameValidation": true,
-      "approved": false,
-      "approvalReason": "新地图接入：上游点位、目录与瓦片已归档，地图包已按实测瓦片足迹构建，四点校准已由用户 2026-09-30 的四组截图拟合（scale 1.20700208 / origin (-0.127, -0.511) / 最大误差 0.534 px）。还缺参考小地图（包目前是未验证覆盖包）与实机四项检查，因此点位、筛选与视觉定位仍不对外开放。",
-      "points": 231,
-      "outliers": 0
+      "approved": true,
+      "approvalReason": "",
+      "points": 458,
+      "outliers": 10
     }
   ]
 }

@@ -1,12 +1,12 @@
 {
-  "featureCount": 84407,
+  "featureCount": 74456,
   "path": "visual-index.imx",
-  "postingCount": 199804,
+  "postingCount": 173436,
   "referenceVerified": true,
   "sceneId": 1,
   "source": "features.yml",
-  "sourceSha256": "04e5b585cec0da88d5f40fc53574d73961af359efae9f20aa909fc127e1ffe02",
-  "tileCount": 642,
-  "visualIndexSha256": "130bb49b476518c61759d7dd62d97cc378325615c8c944a84a51fd1038b70d1a",
+  "sourceSha256": "bebba51c644f7e769002dc14248013b9c7bde9f99a5b2362eb1c226c5f4e72e0",
+  "tileCount": 558,
+  "visualIndexSha256": "69853bdf7d39839f87eac2f46ba70a4b30b00af9dedcb32898dbb42089f63c78",
   "vocabularySha256": "8bd80ebd3cfe727538d65a0ccc8c17c043b80c70b5c721f4ac0e1436669a7c33"
 }

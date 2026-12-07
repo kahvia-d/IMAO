@@ -1,4 +1,4 @@
-[CmdletBinding(DefaultParameterSetName = 'Check')]
+﻿[CmdletBinding(DefaultParameterSetName = 'Check')]
 param(
     [Parameter(ParameterSetName = 'Check')]
     [switch]$Check,
@@ -32,6 +32,9 @@ param(
     [Nullable[int]]$TileMaxX = $null,
     [Nullable[int]]$TileMinY = $null,
     [Nullable[int]]$TileMaxY = $null,
+    # 可选的精确瓦片坐标清单（JSON 数组，每项含 x、y）。指定后仅打包清单内的瓦片，
+    # 用于大世界（state=8）各区域全量互斥切分，避免外接矩形把相邻区域瓦片重复包进来。
+    [string]$TileListPath = '',
     # Explicit tile bounds may cover more than the 5x5 radius default. Regions derived
     # from point extents need up to a few hundred tiles, so the ceiling is a parameter
     # instead of the previous hardcoded 256.
@@ -205,55 +208,95 @@ try {
     $kuroY = -$AnchorWorldY * $tileSize / $kuroVirtualMapSize
     $centerTileX = [int][Math]::Floor($kuroX / $tileSize)
     $centerTileY = Get-LocalTileY $kuroY
-    $specifiedBounds = @(@($TileMinX, $TileMaxX, $TileMinY, $TileMaxY) |
-        Where-Object { $null -ne $_ }).Count
-    if ($specifiedBounds -ne 0 -and $specifiedBounds -ne 4) {
-        throw 'TileMinX, TileMaxX, TileMinY, and TileMaxY must be specified together.'
+    $explicitTileList = $null
+    if (-not [string]::IsNullOrWhiteSpace($TileListPath)) {
+        if (-not (Test-Path -LiteralPath $TileListPath -PathType Leaf)) {
+            throw "Tile list file does not exist: $TileListPath"
+        }
+        $rawList = @(Get-Content -LiteralPath $TileListPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+        if ($rawList.Count -eq 0) { throw "Tile list file is empty: $TileListPath" }
+        $explicitTileList = [Collections.Generic.List[object]]::new()
+        $seenCoords = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($entry in $rawList) {
+            $tx = [int]$entry.x; $ty = [int]$entry.y
+            if ($seenCoords.Add("$tx,$ty")) {
+                $explicitTileList.Add([pscustomobject]@{ X = $tx; Y = $ty })
+            }
+        }
+        $explicitTileList = [Collections.Generic.List[object]]::new([object[]]@($explicitTileList | Sort-Object X, Y))
+        if (-not $seenCoords.Contains("$centerTileX,$centerTileY")) {
+            throw "Explicit tile list must contain the reference anchor tile ($centerTileX, $centerTileY)."
+        }
+        $minimumTileX = ($explicitTileList | ForEach-Object { $_.X } | Measure-Object -Minimum).Minimum
+        $maximumTileX = ($explicitTileList | ForEach-Object { $_.X } | Measure-Object -Maximum).Maximum
+        $minimumTileY = ($explicitTileList | ForEach-Object { $_.Y } | Measure-Object -Minimum).Minimum
+        $maximumTileY = ($explicitTileList | ForEach-Object { $_.Y } | Measure-Object -Maximum).Maximum
+        $usesExplicitBounds = $true
+        $requestedTileCount = $explicitTileList.Count
     }
-    $usesExplicitBounds = $specifiedBounds -eq 4
-    $minimumTileX = if ($usesExplicitBounds) { [int]$TileMinX } else { $centerTileX - $TileRadius }
-    $maximumTileX = if ($usesExplicitBounds) { [int]$TileMaxX } else { $centerTileX + $TileRadius }
-    $minimumTileY = if ($usesExplicitBounds) { [int]$TileMinY } else { $centerTileY - $TileRadius }
-    $maximumTileY = if ($usesExplicitBounds) { [int]$TileMaxY } else { $centerTileY + $TileRadius }
-    if ($minimumTileX -gt $maximumTileX -or $minimumTileY -gt $maximumTileY) {
-        throw 'Explicit tile bounds are inverted.'
+    else {
+        $specifiedBounds = @(@($TileMinX, $TileMaxX, $TileMinY, $TileMaxY) |
+            Where-Object { $null -ne $_ }).Count
+        if ($specifiedBounds -ne 0 -and $specifiedBounds -ne 4) {
+            throw 'TileMinX, TileMaxX, TileMinY, and TileMaxY must be specified together.'
+        }
+        $usesExplicitBounds = $specifiedBounds -eq 4
+        $minimumTileX = if ($usesExplicitBounds) { [int]$TileMinX } else { $centerTileX - $TileRadius }
+        $maximumTileX = if ($usesExplicitBounds) { [int]$TileMaxX } else { $centerTileX + $TileRadius }
+        $minimumTileY = if ($usesExplicitBounds) { [int]$TileMinY } else { $centerTileY - $TileRadius }
+        $maximumTileY = if ($usesExplicitBounds) { [int]$TileMaxY } else { $centerTileY + $TileRadius }
+        if ($minimumTileX -gt $maximumTileX -or $minimumTileY -gt $maximumTileY) {
+            throw 'Explicit tile bounds are inverted.'
+        }
+        if ($centerTileX -lt $minimumTileX -or $centerTileX -gt $maximumTileX -or
+            $centerTileY -lt $minimumTileY -or $centerTileY -gt $maximumTileY) {
+            throw 'Explicit tile bounds must contain the reference anchor tile.'
+        }
+        $requestedTileCount = ($maximumTileX - $minimumTileX + 1) * ($maximumTileY - $minimumTileY + 1)
     }
-    if ($centerTileX -lt $minimumTileX -or $centerTileX -gt $maximumTileX -or
-        $centerTileY -lt $minimumTileY -or $centerTileY -gt $maximumTileY) {
-        throw 'Explicit tile bounds must contain the reference anchor tile.'
-    }
-    $requestedTileCount = ($maximumTileX - $minimumTileX + 1) * ($maximumTileY - $minimumTileY + 1)
     if ($requestedTileCount -lt 1 -or $requestedTileCount -gt $MaxTiles) {
         throw "Requested tile bounds contain an unsupported number of tiles: $requestedTileCount (limit $MaxTiles). Raise -MaxTiles or split the region into smaller packs."
     }
     $tiles = [Collections.Generic.List[object]]::new()
     $missingTileCount = 0
 
-    for ($tileX = $minimumTileX; $tileX -le $maximumTileX; ++$tileX) {
-        for ($tileY = $minimumTileY; $tileY -le $maximumTileY; ++$tileY) {
-            $fileName = "${State}_${tileX}_${tileY}.png"
-            $destination = Join-Path $tileDir $fileName
-            if ($TileArchive) {
-                # A tile the archive records as absent is treated exactly like an
-                # upstream 404 so missingTileCount keeps its meaning.
-                $archived = Join-Path (Join-Path $TileArchive "$State") $fileName
-                if (-not [IO.File]::Exists($archived)) { ++$missingTileCount; continue }
-                Copy-Item -LiteralPath $archived -Destination $destination -Force
-                Assert-MapTilePng $destination
+    # 根据是否提供精确瓦片清单，生成待打包的瓦片坐标序列
+    $requestedCoords = [Collections.Generic.List[object]]::new()
+    if ($null -ne $explicitTileList) {
+        foreach ($coord in $explicitTileList) { $requestedCoords.Add($coord) }
+    }
+    else {
+        for ($tileX = $minimumTileX; $tileX -le $maximumTileX; ++$tileX) {
+            for ($tileY = $minimumTileY; $tileY -le $maximumTileY; ++$tileY) {
+                $requestedCoords.Add([pscustomobject]@{ X = $tileX; Y = $tileY })
             }
-            else {
-                $url = "https://$kuroStaticHost/mcmap/tiles/$resourceVersion/$State/$fileName"
-                if (-not (Invoke-KuroDownload $url $destination)) {
-                    ++$missingTileCount
-                    continue
-                }
-                Assert-MapTilePng $destination
-            }
-            $tiles.Add([ordered]@{
-                x = $tileX; y = $tileY; file = "tiles/$fileName"
-                sha256 = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
-            })
         }
+    }
+
+    foreach ($coord in $requestedCoords) {
+        $tileX = $coord.X; $tileY = $coord.Y
+        $fileName = "${State}_${tileX}_${tileY}.png"
+        $destination = Join-Path $tileDir $fileName
+        if ($TileArchive) {
+            # A tile the archive records as absent is treated exactly like an
+            # upstream 404 so missingTileCount keeps its meaning.
+            $archived = Join-Path (Join-Path $TileArchive "$State") $fileName
+            if (-not [IO.File]::Exists($archived)) { ++$missingTileCount; continue }
+            Copy-Item -LiteralPath $archived -Destination $destination -Force
+            Assert-MapTilePng $destination
+        }
+        else {
+            $url = "https://$kuroStaticHost/mcmap/tiles/$resourceVersion/$State/$fileName"
+            if (-not (Invoke-KuroDownload $url $destination)) {
+                ++$missingTileCount
+                continue
+            }
+            Assert-MapTilePng $destination
+        }
+        $tiles.Add([ordered]@{
+            x = $tileX; y = $tileY; file = "tiles/$fileName"
+            sha256 = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+        })
     }
     if ($tiles.Count -eq 0) { throw 'No source tiles were available in the requested bounds.' }
 

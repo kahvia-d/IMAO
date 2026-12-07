@@ -4,7 +4,7 @@
   "scene": "World",
   "sceneId": 1,
   "resourceVersion": "B50F4135DCCC4D8DA87ED33CE95EA31D",
-  "generatedAtUtc": "2026-09-18T16:56:59.7875771Z",
+  "generatedAtUtc": "2026-12-07T17:07:53.4536335Z",
   "source": {
     "static": "https://web-static.kurobbs.com",
     "state": 8,
@@ -22,60 +22,12 @@
   },
   "tileRadius": null,
   "tileBounds": {
-    "minX": 2,
-    "maxX": 6,
-    "minY": -3,
-    "maxY": 2
+    "minX": 3.0,
+    "maxX": 7.0,
+    "minY": -2.0,
+    "maxY": 2.0
   },
   "tiles": [
-    {
-      "x": 2,
-      "y": -3,
-      "file": "tiles/8_2_-3.png",
-      "sha256": "deb040d1cd57e75431cde61f894f91ff15f51a14970e7444d86199bcfc6352e6"
-    },
-    {
-      "x": 2,
-      "y": -2,
-      "file": "tiles/8_2_-2.png",
-      "sha256": "e37c5cbf6992b88826fdef446c5834a6ef9114adac9f33edc9f956d4f2cc18eb"
-    },
-    {
-      "x": 2,
-      "y": -1,
-      "file": "tiles/8_2_-1.png",
-      "sha256": "75ac10d70567bdb6e095fe0a9cf0dc03810e733e77edaff34e2872ed933944bf"
-    },
-    {
-      "x": 2,
-      "y": 0,
-      "file": "tiles/8_2_0.png",
-      "sha256": "1da0b8117cfe69ddc7bf38ec542da9a1b6c0962a2ce82c00feb9cfd81aebf1f3"
-    },
-    {
-      "x": 2,
-      "y": 1,
-      "file": "tiles/8_2_1.png",
-      "sha256": "24a7973a81bb6e6abff024f82fef3b94b114fd101a085c0f33b2139b572dcab9"
-    },
-    {
-      "x": 2,
-      "y": 2,
-      "file": "tiles/8_2_2.png",
-      "sha256": "6643ce1359074fd72547485c4b6c2a681688c53a00bb1f1fc8faab2fa97733d8"
-    },
-    {
-      "x": 3,
-      "y": -3,
-      "file": "tiles/8_3_-3.png",
-      "sha256": "9d069c07f4d5cc16c0578bb055b4edff1b441492462816d7bca61a30afddae2e"
-    },
-    {
-      "x": 3,
-      "y": -2,
-      "file": "tiles/8_3_-2.png",
-      "sha256": "8b4edae0c29b12c4ed6a3508cbb74dbac749552102ba401effb2c22c153086c4"
-    },
     {
       "x": 3,
       "y": -1,
@@ -87,24 +39,6 @@
       "y": 0,
       "file": "tiles/8_3_0.png",
       "sha256": "d613545ced42a7a520bcd31d992fe782d06b52854f7cc87aaa85d27fb4da192c"
-    },
-    {
-      "x": 3,
-      "y": 1,
-      "file": "tiles/8_3_1.png",
-      "sha256": "38712dfe7bd8a45e5e288a5624bef566066a345998d8fec525d41d1e0a1d7913"
-    },
-    {
-      "x": 3,
-      "y": 2,
-      "file": "tiles/8_3_2.png",
-      "sha256": "3fdb695c11398d6365910dc53baf6519f0ee9d72c251327e56c9e5bdad015b1e"
-    },
-    {
-      "x": 4,
-      "y": -3,
-      "file": "tiles/8_4_-3.png",
-      "sha256": "88a42614109fa8d6dc3b3e08c3ab875585d025ab31d1dffb6c666d3b761e96b1"
     },
     {
       "x": 4,
@@ -138,12 +72,6 @@
     },
     {
       "x": 5,
-      "y": -3,
-      "file": "tiles/8_5_-3.png",
-      "sha256": "67762791c25b635ed157fa0f800519ee5894bf35cc29f066cc19c50fb627530f"
-    },
-    {
-      "x": 5,
       "y": -2,
       "file": "tiles/8_5_-2.png",
       "sha256": "5e6f4d36b404b6eb8517798a5d084b503ee4421562734badf35cc5af9f669c6a"
@@ -174,12 +102,6 @@
     },
     {
       "x": 6,
-      "y": -3,
-      "file": "tiles/8_6_-3.png",
-      "sha256": "f2b46b1b2c79d58f3fb0939f973cc0c8cdca0052ac6cc8c166ab239ed8d0e8b1"
-    },
-    {
-      "x": 6,
       "y": -2,
       "file": "tiles/8_6_-2.png",
       "sha256": "3e4329a6fb2435172ad6e0367923b46a07ff712a8d77ee1d519c1e7515973940"
@@ -195,14 +117,21 @@
       "y": 0,
       "file": "tiles/8_6_0.png",
       "sha256": "e48c2179f7123fed769f37acb9e846fb38f2d90385cfce04b566f157dd39c880"
+    },
+    {
+      "x": 7,
+      "y": 0,
+      "file": "tiles/8_7_0.png",
+      "sha256": "e0271e6cbf22e03e1c38455a6dabc69bd89f8bdf8474897a37d124ac5019a029"
     }
   ],
-  "missingTileCount": 2,
+  "missingTileCount": 0,
+  "layeredTileCount": 0,
   "coordinateBounds": {
     "maxX": 6540.2021484375,
-    "maxY": 6042.66552734375,
-    "minX": 3509.277587890625,
-    "minY": 218.3694610595703
+    "maxY": 3782.36767578125,
+    "minX": 5793.25830078125,
+    "minY": 2559.53564453125
   },
   "referenceVerification": {
     "errorPixels": 2.5549381573614443,
@@ -230,8 +159,8 @@
   },
   "features": {
     "file": "features.yml",
-    "sha256": "0e1180c118bbabf1500ef2fe2125c0b6006ec31a325c79ac8fb4e05737eb7d4b",
-    "keypointCount": 15168,
-    "extractedKeypointCount": 15168
+    "sha256": "a9c9a1b76f1faa6fd20c293ec20ec7ade4c2135be6a6c039ec9121cafb66c9db",
+    "keypointCount": 3322,
+    "extractedKeypointCount": 3322
   }
 }
