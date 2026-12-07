@@ -1,7 +1,20 @@
 {
   "formatVersion": 1,
-  "highestAllocatedSequence": 56,
-  "active": null,
+  "highestAllocatedSequence": 57,
+  "active": {
+    "sourceCommit": "cf4a67f8e3d2551094575e03b29ba0ac6fd8cba4",
+    "artifactDigest": "bfafa990349025bee24bc7e533ea86f241f3250d08c0a03c9f1554e83b0f2c57",
+    "artifactId": 16040137367,
+    "releaseId": null,
+    "previousChannelSequence": 56,
+    "tag": "v2026.12.7.1",
+    "buildRunId": 47772314534,
+    "previousStableSha256": "d4edccb9f31f71e8d9cd46fca8dbefb305e36ff577c4ff894be5d9647f55ef5a",
+    "sequence": 57,
+    "version": "2026.12.7.1",
+    "id": "410ce021e3864423b856923a4027090c",
+    "status": "awaiting-signature"
+  },
   "completed": [
     {
       "id": "bb3478f2435a4ef0a004c7e11e108b11",
