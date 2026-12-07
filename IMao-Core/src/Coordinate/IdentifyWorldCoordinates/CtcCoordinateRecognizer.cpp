@@ -142,8 +142,12 @@ struct CtcCoordinateRecognizer::State {
 };
 
 cv::Rect CtcCoordinateRecognizer::Region(cv::Size frame) {
-    std::string rejection;
-    return CoordinateReadoutRoi(frame, rejection);
+    if (frame.width <= 0 || frame.height <= 0) return {};
+    // 与原 YOLO 坐标行裁剪框保持完全一致（2560x1440 下对应 [32, 1405, 608, 33]）。
+    const auto region = hud::MapBox(hud::Layout::For(frame.width, frame.height),
+        hud::Box{20, 878, 400, 899, hud::AnchorX::Left, hud::AnchorY::Bottom});
+    if (region.width < 60 || region.height < 16 || (region & cv::Rect({}, frame)) != region) return {};
+    return region;
 }
 
 CtcCoordinateRecognizer::~CtcCoordinateRecognizer() = default;
