@@ -23,28 +23,29 @@ if (args.FirstOrDefault() == "cloud-preview")
 
 LaunchEntryTests.Run(Check);
 
-// Backends are reported by CoreHost, never inferred from the launch button.
-Check(new RuntimeConfiguration().ResolveOcrBackend(null) == "cpu", "OCR defaults to CPU");
-Check(new RuntimeConfiguration().ResolveOcrBackend("directml") == "directml", "Unset OCR preference honors test launcher");
-Check(new RuntimeConfiguration { OcrGpuAcceleration = false }.ResolveOcrBackend("directml") == "cpu", "Saved CPU preference overrides GPU launcher");
-Check(new RuntimeConfiguration { OcrGpuAcceleration = true }.ResolveOcrBackend("cpu") == "directml", "Saved GPU preference overrides CPU launcher");
-Check(JsonSerializer.Deserialize<RuntimeConfiguration>(JsonSerializer.Serialize(new RuntimeConfiguration { OcrGpuAcceleration = true }))!.OcrGpuAcceleration == true, "OCR preference persists");
+// 坐标识别模式默认为 0（默认通用），支持持久化 1（云游戏增强）
+Check(new RuntimeConfiguration().OcrProfile == 0, "坐标识别模式默认为 0（默认通用）");
+Check(JsonSerializer.Deserialize<RuntimeConfiguration>(JsonSerializer.Serialize(new RuntimeConfiguration { OcrProfile = 1 }))!.OcrProfile == 1, "坐标识别模式可正确持久化");
 var ocrStatus = JsonSerializer.Deserialize<CoreRuntimeStatus>("""
-    {"ocrBackend":{"requested":"directml","backend":"cpu","adapter":2,"fallback":"device lost"}}
+    {"ocrBackend":{"requested":"cloud","backend":"cpu","adapter":0,"fallback":""}}
     """)!;
-Check(ocrStatus.OcrBackend is { Requested: "directml", Backend: "cpu", Adapter: 2, Fallback: "device lost" },
-    "OCR IPC preserves requested/actual backend, adapter and fallback");
-Check(ocrStatus.OcrBackend!.DisplayText.Contains("实际 CPU") && ocrStatus.OcrBackend.DisplayText.Contains("device lost"),
-    "OCR diagnostics exposes actual CPU fallback instead of requested GPU");
+Check(ocrStatus.OcrBackend is { Requested: "cloud", Backend: "cpu", Adapter: 0, Fallback: "" },
+    "OCR IPC 保留 requested/backend/adapter/fallback 字段");
+Check(ocrStatus.OcrBackend!.DisplayText.Contains("云游戏增强") && ocrStatus.OcrBackend.DisplayText.Contains("就绪"),
+    "云游戏增强档位在就绪时正确展示");
+var defaultOcrStatus = JsonSerializer.Deserialize<OcrBackendStatus>("""
+    {"requested":"default","backend":"cpu","adapter":0,"fallback":""}
+    """)!;
+Check(defaultOcrStatus.DisplayText.Contains("默认通用") && defaultOcrStatus.DisplayText.Contains("就绪"),
+    "默认通用档位在就绪时正确展示");
 Check(new OcrBackendStatus().DisplayText.Contains("等待初始化") &&
     JsonSerializer.Deserialize<CoreRuntimeStatus>("{}")!.OcrBackend is null,
     "OCR status waits for initialization and tolerates older hosts");
 var failedOcr = JsonSerializer.Deserialize<OcrBackendStatus>("""
-    {"requested":"directml","backend":"failed","adapter":2,"fallback":"GPU lost; CPU failed"}
+    {"requested":"default","backend":"failed","adapter":0,"fallback":"model missing"}
     """)!;
-Check(failedOcr.DisplayText.Contains("识别不可用") && failedOcr.DisplayText.Contains("DIRECTML") &&
-    failedOcr.DisplayText.Contains("显卡编号 2") && failedOcr.DisplayText.Contains("GPU lost; CPU failed"),
-    "failed OCR diagnostics retains request, adapter and both failure reasons");
+Check(failedOcr.DisplayText.Contains("不可用") && failedOcr.DisplayText.Contains("model missing"),
+    "OCR 不可用状态正确展示失败原因");
 
 // Memory audit: start the real host through the real service, hold the session open, and sample what it
 // costs. OCR preload is deferred until the application reports ready, so a host started by hand - or sampled
@@ -211,17 +212,12 @@ try
         BitBltRegistryHelper.RestoreSwapEffectUpgrade(null) == string.Empty,
         "restoring graphics defaults clears the override so it can be deleted");
     string configPath = Path.Combine(root, "runtime-migration.json");
-    foreach (var enabled in new[] { true, false })
-    {
-        File.WriteAllText(configPath, JsonSerializer.Serialize(new { GpuAcceleration = enabled }));
-        var store = new RuntimeConfigurationStore(configPath);
-        Check(store.Read().OcrGpuAcceleration == enabled, "retired combined preference restores the OCR choice");
-        store.Update(old => old with { OcrGpuAcceleration = !enabled });
-        Check(new RuntimeConfigurationStore(configPath).Read().OcrGpuAcceleration == !enabled,
-            "changing the restored OCR preference persists");
-    }
+    // 旧配置中的 GpuAcceleration / OcrGpuAcceleration 字段在纯 CPU CTC 引擎下应被安全忽略，OcrProfile 保持默认并可正常更新持久化
     File.WriteAllText(configPath, """{"OcrGpuAcceleration":false,"MinimapGpuAcceleration":true,"GpuAcceleration":true}""");
-    Check(new RuntimeConfigurationStore(configPath).Read().OcrGpuAcceleration == false, "explicit OCR preference is preserved");
+    var profileStore = new RuntimeConfigurationStore(configPath);
+    Check(profileStore.Read().OcrProfile == 0, "旧 GPU 加速配置字段被安全忽略且 OcrProfile 默认为 0");
+    profileStore.Update(old => old with { OcrProfile = 1 });
+    Check(new RuntimeConfigurationStore(configPath).Read().OcrProfile == 1, "切换坐标识别模式后可正确持久化");
     File.WriteAllText(configPath, "{\"StatusBarEnabled\":false}");
     var config = new RuntimeConfigurationStore(configPath);
     Check(!config.Read().StatusBarEnabled && config.Read().MapUpdateCycle == 80, "legacy runtime preferences migrate with default new fields");
