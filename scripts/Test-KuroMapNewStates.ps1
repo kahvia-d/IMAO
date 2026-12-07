@@ -14,9 +14,9 @@ $mapRoot = Join-Path $RepoRoot 'Assets\KuroMap'
 # a brand-new region is allowed to be missing while its calibration is collected.
 $expected = [ordered]@{
     LowerVault     = [ordered]@{ state = 902; types = 37; points = 238; released = $true }
-    Darkplain      = [ordered]@{ state = 909; types = 44; points = 702; released = $true }
+    Darkplain      = [ordered]@{ state = 909; types = 48; points = 706; released = $true }
     TimeRiftRuins  = [ordered]@{ state = 910; types = 9;  points = 59;  released = $true }
-    MengshuTianluo = [ordered]@{ state = 912; types = 26; points = 274; released = $true }
+    MengshuTianluo = [ordered]@{ state = 912; types = 32; points = 458; released = $true }
 }
 
 function Read-Json([string]$Path) {

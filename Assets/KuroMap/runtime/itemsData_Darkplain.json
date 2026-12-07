@@ -1,5 +1,45 @@
 [
   {
+    "icon": "adminConfig/51/props_namephoto/1792382701796.png",
+    "id": "3340004",
+    "location": [
+      {
+        "countryId": 4,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1566526375465660416",
+        "level": "0",
+        "online": false,
+        "stateId": 909,
+        "typeId": "3340004",
+        "x": 116912.0,
+        "y": 75529.0
+      }
+    ],
+    "name": "虚蚀古代乔木·落日堤屿"
+  },
+  {
+    "icon": "adminConfig/51/props_namephoto/1792382792413.png",
+    "id": "3340005",
+    "location": [
+      {
+        "countryId": 4,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1566526454856404992",
+        "level": "0",
+        "online": false,
+        "stateId": 909,
+        "typeId": "3340005",
+        "x": 145316.0,
+        "y": 76686.0
+      }
+    ],
+    "name": "勘探基站"
+  },
+  {
     "icon": "adminConfig/52/props_namephoto/1765961360737.png",
     "id": "47",
     "location": [
@@ -1302,6 +1342,46 @@
     "name": "勿忘我"
   },
   {
+    "icon": "adminConfig/51/props_namephoto/1792382093111.png",
+    "id": "3340002",
+    "location": [
+      {
+        "countryId": 4,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1566526278381064192",
+        "level": "0",
+        "online": false,
+        "stateId": 909,
+        "typeId": "3340002",
+        "x": -27831.0,
+        "y": 45394.0
+      }
+    ],
+    "name": "虚蚀古代乔木·封存地"
+  },
+  {
+    "icon": "adminConfig/51/props_namephoto/1792382675883.png",
+    "id": "3340003",
+    "location": [
+      {
+        "countryId": 4,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1566526167290728448",
+        "level": "0",
+        "online": false,
+        "stateId": 909,
+        "typeId": "3340003",
+        "x": 98343.0,
+        "y": -28053.0
+      }
+    ],
+    "name": "虚蚀古代乔木·恒黯之原"
+  },
+  {
     "icon": "adminConfig/63/props_namephoto/1765961626828.png",
     "id": "310000800",
     "location": [
@@ -2354,7 +2434,7 @@
       },
       {
         "countryId": 4,
-        "description": "需完成“危行任务”破碎黯原之心",
+        "description": "需完成“危行任务”破碎黯原之心，标点有误，需要再往上一点",
         "floorId": "",
         "gravityType": 1,
         "id": "1500348947188654080",
@@ -2362,8 +2442,8 @@
         "online": false,
         "stateId": 909,
         "typeId": "qzx_02",
-        "x": 71511.0,
-        "y": 93891.0
+        "x": 71996.0,
+        "y": 94057.0
       },
       {
         "countryId": 4,
@@ -2406,7 +2486,7 @@
       },
       {
         "countryId": 4,
-        "description": "需完成“危行任务”破碎黯原之心",
+        "description": "需完成“危行任务”破碎黯原之心，在底下",
         "floorId": "50",
         "gravityType": 1,
         "id": "1500354235265802240",
@@ -2414,8 +2494,8 @@
         "online": false,
         "stateId": 909,
         "typeId": "qzx_02",
-        "x": 65378.0,
-        "y": 88160.0
+        "x": 66268.0,
+        "y": 87598.0
       },
       {
         "countryId": 4,
@@ -2459,10 +2539,10 @@
       {
         "countryId": 4,
         "description": "危行任务:破碎黯原之心 最后日灵的赠礼，该宝箱在水晶后面，可根据日灵寻找",
-        "floorId": "",
+        "floorId": "50",
         "gravityType": 1,
         "id": "1501515759980208128",
-        "level": "0",
+        "level": "-1/50",
         "online": false,
         "stateId": 909,
         "typeId": "qzx_02",
@@ -3897,7 +3977,7 @@
       },
       {
         "countryId": 4,
-        "description": "需完成“危行任务”破碎黯原之心",
+        "description": "需完成“危行任务”破碎黯原之心 宝箱位置不对",
         "floorId": "",
         "gravityType": 1,
         "id": "1500352754823962624",
@@ -3905,8 +3985,8 @@
         "online": false,
         "stateId": 909,
         "typeId": "qzx_04",
-        "x": 70634.0,
-        "y": 93387.0
+        "x": 72192.0,
+        "y": 93744.0
       },
       {
         "countryId": 4,

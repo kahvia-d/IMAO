@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
-  "generatedAtUtc": "2026-10-06T14:18:48.8850310Z",
-  "resourceVersion": "C9D8F32B5FC7430A808FFCFCBE0ED9F8",
+  "generatedAtUtc": "2026-12-07T06:26:30.7859975Z",
+  "resourceVersion": "3196C23C984644BDA0C1D816A0C2855B",
   "source": {
     "api": "https://api.kurobbs.com",
     "static": "https://web-static.kurobbs.com",
@@ -27,9 +27,9 @@
       "runtime": "World",
       "supported": true,
       "reason": "",
-      "itemTypes": 430,
-      "points": 19187,
-      "sha256": "82b95bf62d82512060eea12a6bc2e85e3533bcecbc10b37402792e3f211ebee4"
+      "itemTypes": 432,
+      "points": 19248,
+      "sha256": "30527612d071f3f26cd9c9a84e4d696a3b0f41367348ee365530ec251a5ab5e2"
     },
     {
       "state": 900,
@@ -81,9 +81,9 @@
       "runtime": "Darkplain",
       "supported": false,
       "reason": "运行时点位由 Publish-KuroMapNewStates.ps1 单独发布；本表只归档上游快照。",
-      "itemTypes": 44,
-      "points": 702,
-      "sha256": "1ea56c0e62f2e19b7a6fc0e073b34a35d0a76aa67589e278a51dacd849c88a40"
+      "itemTypes": 48,
+      "points": 706,
+      "sha256": "5662d6bdb6a583e1bf36fef098fa8a23770f321ac0492dab7718784f7ea12fdc"
     },
     {
       "state": 910,
@@ -99,11 +99,11 @@
       "runtime": "MengshuTianluo",
       "supported": false,
       "reason": "运行时点位由 Publish-KuroMapNewStates.ps1 单独发布；本表只归档上游快照。",
-      "itemTypes": 26,
-      "points": 274,
-      "sha256": "93dcdb4fb3f83cabaaea7b2c5b6aef3ce3adf18780dcc21a3c2683b0e7b9375b"
+      "itemTypes": 32,
+      "points": 458,
+      "sha256": "237a6c178dc4c5770c4ac4ded570f94294ffc4057ea623a3d78888702152d4cc"
     }
   ],
-  "iconCount": 540,
-  "runtimeFilterItemCount": 506
+  "iconCount": 546,
+  "runtimeFilterItemCount": 508
 }
