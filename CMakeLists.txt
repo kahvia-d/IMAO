@@ -482,19 +482,6 @@ target_link_libraries(IMaoOptimizationTests PRIVATE ${OpenCV_LIBS} ${IMAO_ZLIB_L
 
 enable_testing()
 
-add_executable(IMaoOcrDependencyTests
-    IMao-Core/tests/OcrDependencyTests.cpp
-    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/CoordinateRowAlignment.cpp
-    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/YoloCoordinateRecognizer.cpp
-    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/YoloCoordinateDecoder.cpp)
-set_target_properties(IMaoOcrDependencyTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
-target_include_directories(IMaoOcrDependencyTests PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src)
-target_link_libraries(IMaoOcrDependencyTests PRIVATE ${DEPS})
-imao_delay_legacy_ocr(IMaoOcrDependencyTests)
-add_test(NAME IMaoOcrDependencyTests COMMAND IMaoOcrDependencyTests
-    "${CMAKE_SOURCE_DIR}/x64/$<CONFIG>/Assets/models"
-    "${CMAKE_BINARY_DIR}/ocr-dependencies-$<CONFIG>.jsonl")
-add_subdirectory(IMao-Core/tools/CoordinateYolo)
 add_executable(IMaoOcrRuntimeStatusTests
     IMao-Core/tests/OcrRuntimeStatusTests.cpp
     IMao-Core/src/Runtime/RuntimeStatus.cpp)
@@ -502,9 +489,7 @@ add_test(NAME IMaoOcrRuntimeStatusTests COMMAND IMaoOcrRuntimeStatusTests)
 add_executable(IMaoCoordinateRuntimeTests
     IMao-Core/tests/CoordinateRuntimeTests.cpp
     IMao-Core/src/Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.cpp
-    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/CoordinateRowAlignment.cpp
-    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/YoloCoordinateRecognizer.cpp
-    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/YoloCoordinateDecoder.cpp
+    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/CtcCoordinateRecognizer.cpp
     IMao-Core/src/Coordinate/IdentifyWorldCoordinates/CoordinateCandidate.cpp
     IMao-Core/src/Diagnostics/Diagnostics.cpp
     IMao-Core/src/Runtime/RuntimeStatus.cpp
@@ -660,9 +645,7 @@ add_test(NAME IMaoMultiSceneViewportTests COMMAND IMaoVisualRegression --scene-s
 add_executable(IMaoCoordinateRegression
     IMao-Core/tools/CoordinateRegression/main.cpp
     IMao-Core/src/Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.cpp
-    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/CoordinateRowAlignment.cpp
-    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/YoloCoordinateRecognizer.cpp
-    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/YoloCoordinateDecoder.cpp
+    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/CtcCoordinateRecognizer.cpp
     IMao-Core/src/Coordinate/IdentifyWorldCoordinates/CoordinateCandidate.cpp
     IMao-Core/src/Diagnostics/Diagnostics.cpp
     IMao-Core/src/Runtime/RuntimeStatus.cpp
@@ -769,7 +752,7 @@ foreach(_floor_target IN ITEMS IMaoOptimizationTests IMaoLayeredMapTests IMaoVis
         IMao-Core/src/Feature/Match/MappedDescriptorStorage.cpp)
 endforeach()
 
-foreach(_repro_target IN ITEMS IMaoOptimizationTests IMaoOcrDependencyTests
+foreach(_repro_target IN ITEMS IMaoOptimizationTests
     IMaoCoordinateRuntimeTests IMaoLayeredMapTests IMaoVisualRegression IMaoCoordinateRegression)
     target_sources(${_repro_target} PRIVATE IMao-Core/src/Diagnostics/ReproCapture.cpp)
 endforeach()

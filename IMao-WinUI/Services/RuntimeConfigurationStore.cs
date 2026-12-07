@@ -27,10 +27,6 @@ internal sealed class RuntimeConfigurationStore
                 var root = document.RootElement;
                 var value = root.Deserialize<RuntimeConfiguration>()
                     ?? throw new JsonException("配置必须是有效对象");
-                // The experimental combined switch also controlled coordinate OCR.
-                if (value.OcrGpuAcceleration is null && root.TryGetProperty("GpuAcceleration", out var combined) &&
-                    combined.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                    value = value with { OcrGpuAcceleration = combined.GetBoolean() };
                 var hasStoredPerformanceProfile = root.TryGetProperty(nameof(RuntimeConfiguration.PerformanceProfile), out _);
                 value = Migrate(value, StoredSchemaVersion(root), hasStoredPerformanceProfile);
                 value.Validate();

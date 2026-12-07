@@ -1,0 +1,378 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "CtcCoordinateRecognizer.h"
+
+#include "../../Diagnostics/ReproCapture.h"
+#include "CoordinateReadoutRoi.h"
+#include "../../../packages/onnxruntime/include/onnxruntime_c_api.h"
+#include <opencv2/imgproc.hpp>
+#include <Windows.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+constexpr int kCtcH = 32;
+constexpr int kCtcW = 320;
+constexpr int kCtcClasses = 13; // 0=blank, 1..10='0'..'9', 11='-', 12=','
+constexpr char kCtcChars[] = "0123456789-,";
+
+std::string RuntimeErrorUtf8(const std::string& message) {
+    if (message.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, message.data(),
+        static_cast<int>(message.size()), nullptr, 0) > 0) return message;
+    const int count = MultiByteToWideChar(CP_ACP, 0, message.data(), static_cast<int>(message.size()), nullptr, 0);
+    if (count <= 0) return "CPU runtime error (message encoding unavailable)";
+    std::wstring wide(count, L'\0');
+    MultiByteToWideChar(CP_ACP, 0, message.data(), static_cast<int>(message.size()), wide.data(), count);
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide.data(), count, nullptr, 0, nullptr, nullptr);
+    std::string utf8(bytes, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), count, utf8.data(), bytes, nullptr, nullptr);
+    return utf8;
+}
+
+// 按 10:1 高宽比裁切左侧坐标区（自动屏蔽右侧时间戳水印），缩放到 32x320 BGR8。
+cv::Mat PrepareCtcRoi(const cv::Mat& crop, int interp) {
+    cv::Mat bgr;
+    if (crop.channels() == 4) cv::cvtColor(crop, bgr, cv::COLOR_BGRA2BGR);
+    else if (crop.channels() == 1) cv::cvtColor(crop, bgr, cv::COLOR_GRAY2BGR);
+    else bgr = crop;
+    const int targetW = std::max(16, static_cast<int>(std::lround(bgr.rows * 10.0)));
+    cv::Mat roi;
+    if (bgr.cols >= targetW) {
+        roi = bgr(cv::Rect(0, 0, targetW, bgr.rows));
+    } else {
+        cv::copyMakeBorder(bgr, roi, 0, 0, 0, targetW - bgr.cols, cv::BORDER_REPLICATE);
+    }
+    cv::Mat resized;
+    cv::resize(roi, resized, cv::Size(kCtcW, kCtcH), 0, 0, interp);
+    return resized;
+}
+
+// Stage 2 兜底增强：保色 LAB-CLAHE + 轻锐化。
+cv::Mat EnhanceCtcLabClahe(const cv::Mat& bgr320) {
+    cv::Mat lab, out;
+    cv::cvtColor(bgr320, lab, cv::COLOR_BGR2Lab);
+    std::vector<cv::Mat> ch(3);
+    cv::split(lab, ch);
+    auto clahe = cv::createCLAHE(2.5, cv::Size(6, 4));
+    clahe->apply(ch[0], ch[0]);
+    cv::Mat blurL;
+    cv::GaussianBlur(ch[0], blurL, cv::Size(0, 0), 0.9);
+    cv::addWeighted(ch[0], 1.35, blurL, -0.35, 0.0, ch[0]);
+    cv::merge(ch, lab);
+    cv::cvtColor(lab, out, cv::COLOR_Lab2BGR);
+    return out;
+}
+
+// 严格解析单轴整数（允许首位负号，禁止空串/非法字符/越界）。
+bool ParseCtcInt(const std::string& s, int maxDigits, int maxAbs, int& out) {
+    if (s.empty()) return false;
+    size_t pos = 0;
+    bool neg = false;
+    if (s[0] == '-') {
+        neg = true;
+        pos = 1;
+    }
+    const size_t digits = s.size() - pos;
+    if (digits == 0 || static_cast<int>(digits) > maxDigits) return false;
+    int val = 0;
+    for (size_t i = pos; i < s.size(); ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        val = val * 10 + (s[i] - '0');
+    }
+    if (val > maxAbs) return false;
+    out = neg ? -val : val;
+    return true;
+}
+
+bool ParseCtcCoord(const std::string& text, int& x, int& y, int& z) {
+    const size_t c1 = text.find(',');
+    if (c1 == std::string::npos) return false;
+    const size_t c2 = text.find(',', c1 + 1);
+    if (c2 == std::string::npos || text.find(',', c2 + 1) != std::string::npos) return false;
+    return ParseCtcInt(text.substr(0, c1), 5, 20000, x) &&
+           ParseCtcInt(text.substr(c1 + 1, c2 - c1 - 1), 5, 20000, y) &&
+           ParseCtcInt(text.substr(c2 + 1), 4, 5000, z);
+}
+
+struct CtcDecodeOutput {
+    bool valid = false;
+    int x = 0, y = 0, z = 0;
+    double minProb = 0.0;
+    std::string text;
+};
+} // namespace
+
+struct CtcCoordinateRecognizer::State {
+    HMODULE library = nullptr;
+    const OrtApi* api = nullptr;
+    OrtEnv* env = nullptr;
+    OrtSession* session = nullptr;
+    OrtMemoryInfo* memory = nullptr;
+
+    // 镜像负号跳变守卫状态（防止特效或糊帧物理抹除/误判行首负号引发跨半球跳变）。
+    bool hasLastCtc = false;
+    int lastCtcX = 0;
+    int lastCtcY = 0;
+    int mirrorStreak = 0;
+    int mirrorX = 0;
+    int mirrorY = 0;
+    std::chrono::steady_clock::time_point lastCtcAt{};
+
+    void Check(OrtStatus* status) const {
+        if (!status) return;
+        std::string message = api->GetErrorMessage(status);
+        api->ReleaseStatus(status);
+        throw std::runtime_error("coordinate CTC: " + RuntimeErrorUtf8(message));
+    }
+
+    ~State() {
+        if (api) {
+            if (session) api->ReleaseSession(session);
+            if (memory) api->ReleaseMemoryInfo(memory);
+            if (env) api->ReleaseEnv(env);
+        }
+        if (library) FreeLibrary(library);
+    }
+};
+
+cv::Rect CtcCoordinateRecognizer::Region(cv::Size frame) {
+    std::string rejection;
+    return CoordinateReadoutRoi(frame, rejection);
+}
+
+CtcCoordinateRecognizer::~CtcCoordinateRecognizer() = default;
+
+CtcCoordinateRecognizer::CtcCoordinateRecognizer(const std::filesystem::path& directory)
+    : directory_(directory) {
+    wchar_t profile[32]{};
+    const auto len = GetEnvironmentVariableW(L"IMAO_OCR_PROFILE", profile, 32);
+    cloudEnhanced_ = (len > 0 && len < 32 && _wcsicmp(profile, L"cloud") == 0);
+    Initialize();
+}
+
+void CtcCoordinateRecognizer::Initialize() {
+    state_.reset();
+    state_ = std::make_unique<State>();
+    auto& s = *state_;
+
+    // 显式加载应用自带纯 CPU onnxruntime.dll，不搜索系统 PATH，不依赖 DirectML。
+    s.library = LoadLibraryExW(
+        (std::filesystem::absolute(directory_) / L"onnxruntime.dll").c_str(),
+        nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!s.library) {
+        throw std::runtime_error("coordinate CTC runtime DLL unavailable: " + std::to_string(GetLastError()));
+    }
+    const auto entry = reinterpret_cast<const OrtApiBase*(ORT_API_CALL*)()>(GetProcAddress(s.library, "OrtGetApiBase"));
+    if (!entry || (s.api = entry()->GetApi(ORT_API_VERSION)) == nullptr) {
+        throw std::runtime_error("coordinate CTC runtime API unavailable");
+    }
+    s.Check(s.api->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "IMao-coordinate-ctc", &s.env));
+
+    const auto modelPath = directory_ / (cloudEnhanced_ ? L"coord_ctc_v2.onnx" : L"coord_ctc_v1.onnx");
+    if (!std::filesystem::is_regular_file(modelPath)) {
+        throw std::runtime_error("coordinate CTC model missing: " + modelPath.string());
+    }
+
+    OrtSessionOptions* options = nullptr;
+    s.Check(s.api->CreateSessionOptions(&options));
+    try {
+        s.Check(s.api->SetIntraOpNumThreads(options, 4));
+        s.Check(s.api->SetInterOpNumThreads(options, 1));
+        s.Check(s.api->SetSessionGraphOptimizationLevel(options, ORT_ENABLE_ALL));
+        s.Check(s.api->AddSessionConfigEntry(options, "session.intra_op.allow_spinning", "0"));
+        s.Check(s.api->CreateSession(s.env, modelPath.c_str(), options, &s.session));
+    } catch (...) {
+        s.api->ReleaseSessionOptions(options);
+        throw;
+    }
+    s.api->ReleaseSessionOptions(options);
+    s.Check(s.api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &s.memory));
+}
+
+nlohmann::json CtcCoordinateRecognizer::RuntimeInfo() const {
+    return {
+        {"backend", "cpu"},
+        {"requested", cloudEnhanced_ ? "cloud" : "standard"},
+        {"adapter", 0},
+        {"fallback", ""}
+    };
+}
+
+namespace {
+template <typename StateT>
+CtcDecodeOutput RunCtcPass(StateT& s, const cv::Mat& bgr320, double minCharProb) {
+    CtcDecodeOutput res;
+    if (!s.api || !s.session || !s.memory || bgr320.rows != kCtcH || bgr320.cols != kCtcW) return res;
+    std::vector<float> tensor(3 * kCtcH * kCtcW);
+    constexpr int plane = kCtcH * kCtcW;
+    for (int y = 0; y < kCtcH; ++y) {
+        const auto* row = bgr320.ptr<cv::Vec3b>(y);
+        for (int x = 0; x < kCtcW; ++x) {
+            const int idx = y * kCtcW + x;
+            tensor[idx] = row[x][2] * (1.0f / 255.0f);
+            tensor[plane + idx] = row[x][1] * (1.0f / 255.0f);
+            tensor[2 * plane + idx] = row[x][0] * (1.0f / 255.0f);
+        }
+    }
+    OrtValue* input = nullptr;
+    OrtValue* output = nullptr;
+    const int64_t shape[] = {1, 3, kCtcH, kCtcW};
+    s.Check(s.api->CreateTensorWithDataAsOrtValue(
+        s.memory, tensor.data(), tensor.size() * sizeof(float), shape, 4,
+        ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &input));
+    struct Guard {
+        StateT& st;
+        OrtValue*& v;
+        ~Guard() { if (v) st.api->ReleaseValue(v); }
+    } inGuard{s, input}, outGuard{s, output};
+
+    const char* inputName = "input";
+    const char* outputName = "logits";
+    s.Check(s.api->Run(s.session, nullptr, &inputName, &input, 1, &outputName, 1, &output));
+
+    OrtTensorTypeAndShapeInfo* info = nullptr;
+    s.Check(s.api->GetTensorTypeAndShape(output, &info));
+    size_t ndims = 0;
+    s.Check(s.api->GetDimensionsCount(info, &ndims));
+    int64_t dims[3] = {0, 0, 0};
+    if (ndims == 3) s.Check(s.api->GetDimensions(info, dims, 3));
+    s.api->ReleaseTensorTypeAndShapeInfo(info);
+    if (ndims != 3 || dims[0] != 1 || dims[1] <= 0 || dims[2] != kCtcClasses) return res;
+
+    const float* logits = nullptr;
+    s.Check(s.api->GetTensorMutableData(output, reinterpret_cast<void**>(const_cast<float**>(&logits))));
+
+    const int T = static_cast<int>(dims[1]);
+    int prev = 0;
+    double curPeak = 0.0;
+    double minProb = 1.0;
+    bool hasChar = false;
+    std::string decoded;
+    decoded.reserve(24);
+
+    for (int t = 0; t < T; ++t) {
+        const float* row = logits + t * kCtcClasses;
+        float maxLogit = row[0];
+        int bestIdx = 0;
+        for (int c = 1; c < kCtcClasses; ++c) {
+            if (row[c] > maxLogit) {
+                maxLogit = row[c];
+                bestIdx = c;
+            }
+        }
+        double sumExp = 0.0;
+        for (int c = 0; c < kCtcClasses; ++c) {
+            sumExp += std::exp(static_cast<double>(row[c] - maxLogit));
+        }
+        const double prob = 1.0 / sumExp;
+        if (bestIdx != 0) {
+            if (bestIdx != prev) {
+                if (prev != 0) minProb = std::min(minProb, curPeak);
+                decoded.push_back(kCtcChars[bestIdx - 1]);
+                curPeak = prob;
+                hasChar = true;
+            } else {
+                curPeak = std::max(curPeak, prob);
+            }
+        } else if (prev != 0) {
+            minProb = std::min(minProb, curPeak);
+            curPeak = 0.0;
+        }
+        prev = bestIdx;
+    }
+    if (prev != 0) minProb = std::min(minProb, curPeak);
+
+    res.text = std::move(decoded);
+    res.minProb = hasChar ? minProb : 0.0;
+    if (hasChar && res.minProb >= minCharProb && ParseCtcCoord(res.text, res.x, res.y, res.z)) {
+        res.valid = true;
+    }
+    return res;
+}
+
+template <typename StateT>
+bool PassCtcMirrorSignGuard(StateT& s, int x, int y) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!s.hasLastCtc || std::chrono::duration_cast<std::chrono::milliseconds>(now - s.lastCtcAt).count() > 3500) {
+        s.hasLastCtc = true;
+        s.lastCtcX = x;
+        s.lastCtcY = y;
+        s.lastCtcAt = now;
+        s.mirrorStreak = 0;
+        return true;
+    }
+    const bool isMirrorX = (std::abs(x + s.lastCtcX) <= 45 && std::abs(y - s.lastCtcY) <= 45 && std::abs(s.lastCtcX) > 45);
+    const bool isMirrorY = (std::abs(x - s.lastCtcX) <= 45 && std::abs(y + s.lastCtcY) <= 45 && std::abs(s.lastCtcY) > 45);
+    if (isMirrorX || isMirrorY) {
+        if (s.mirrorStreak > 0 && std::abs(x - s.mirrorX) <= 25 && std::abs(y - s.mirrorY) <= 25) {
+            ++s.mirrorStreak;
+        } else {
+            s.mirrorStreak = 1;
+        }
+        s.mirrorX = x;
+        s.mirrorY = y;
+        if (s.mirrorStreak < 6) return false;
+    }
+    s.lastCtcX = x;
+    s.lastCtcY = y;
+    s.lastCtcAt = now;
+    s.mirrorStreak = 0;
+    return true;
+}
+} // namespace
+
+nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool calibrated) {
+    if (crop.empty() || !state_ || !state_->session) return nullptr;
+
+    // 默认通用（原生高清 v1）采用 0.78 门限保证 98.8% 高精度低误读；云游戏增强（v2）采用 0.70 提升糊帧召回。
+    const double minProb = cloudEnhanced_ ? 0.70 : 0.78;
+    const char* engine = cloudEnhanced_ ? "ctc-v2-cloud" : "ctc-v1-native";
+
+    const auto raw320 = PrepareCtcRoi(crop, cv::INTER_LINEAR);
+    auto out = RunCtcPass(*state_, raw320, minProb);
+    const char* channel = "ctc-raw";
+    if (!out.valid) {
+        const auto lab320 = EnhanceCtcLabClahe(PrepareCtcRoi(crop, cv::INTER_CUBIC));
+        auto labOut = RunCtcPass(*state_, lab320, minProb);
+        if (labOut.valid) {
+            out = std::move(labOut);
+            channel = "ctc-lab";
+        }
+    }
+
+    nlohmann::json selected = nullptr;
+    bool mirrorBlocked = false;
+    if (out.valid) {
+        if (PassCtcMirrorSignGuard(*state_, out.x, out.y)) {
+            selected = {
+                {"xy", {out.x, out.y}},
+                {"z", out.z},
+                {"xyScore", out.minProb},
+                {"zScore", out.minProb},
+                {"textXY", std::to_string(out.x) + "," + std::to_string(out.y)},
+                {"text", out.text},
+                {"engine", engine}
+            };
+        } else {
+            mirrorBlocked = true;
+        }
+    }
+
+    ReproCapture::Record("ocr-detections", {
+        {"engine", engine},
+        {"channel", channel},
+        {"calibrated", calibrated},
+        {"text", out.text},
+        {"minProb", out.minProb},
+        {"mirrorBlocked", mirrorBlocked},
+        {"selected", selected}
+    });
+    return selected;
+}

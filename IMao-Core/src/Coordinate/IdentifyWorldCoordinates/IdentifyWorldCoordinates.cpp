@@ -7,7 +7,7 @@
 #include "../../Runtime/OcrBackendOperation.h"
 #include "CoordinateReadoutRoi.h"
 #include "../../Runtime/ReadoutWorkSchedule.h"
-#include "YoloCoordinateRecognizer.h"
+#include "CtcCoordinateRecognizer.h"
 #include <include/ocr_rec.h>
 
 #include <algorithm>
@@ -28,7 +28,7 @@ std::atomic_bool IdentifyWorldCoordinates::isLoaded = false;
 namespace {
 constexpr auto kMinimumSubmissionInterval = ReadoutWorkSchedule::SubmissionInterval();
 
-OcrBackendInfo ReadOcrBackend(const YoloCoordinateRecognizer& recognizer) {
+OcrBackendInfo ReadOcrBackend(const CtcCoordinateRecognizer& recognizer) {
     const auto info = recognizer.RuntimeInfo();
     return {info.value("requested", ""), info.value("backend", "waiting"),
         info.value("adapter", 0), info.value("fallback", "")};
@@ -126,7 +126,7 @@ public:
             // Own only the pixels inference consumes. Keep the original size for
             // HUD calibration; never reinterpret the crop as a small game frame.
             sourceSize = request.snapshot.size();
-            const auto region = YoloCoordinateRecognizer::Region(sourceSize);
+            const auto region = CtcCoordinateRecognizer::Region(sourceSize);
             request.snapshot = region.empty() ? cv::Mat{} : request.snapshot(region).clone();
         } else {
             request.snapshot = request.snapshot.clone();
@@ -173,7 +173,7 @@ public:
         if (yolo_) {
             const bool cropped = !sourceFrameSize.empty();
             const auto originalSize = cropped ? sourceFrameSize : request.snapshot.size();
-            const auto region = YoloCoordinateRecognizer::Region(originalSize);
+            const auto region = CtcCoordinateRecognizer::Region(originalSize);
             if (request.snapshot.empty() || region.empty() || (cropped && request.snapshot.size() != region.size())) {
                 result.status = CoordinateRecognitionStatus::UnsupportedResolution;
                 return result;
@@ -199,7 +199,7 @@ public:
                 result.candidates.push_back(std::move(candidate));
             }
             result.status = result.candidates.empty() ? CoordinateRecognitionStatus::NoCandidate : CoordinateRecognitionStatus::Ready;
-            Diagnostics::Record("coordinate-recognition", "model=own-yolo candidates=" +
+            Diagnostics::Record("coordinate-recognition", "model=ctc candidates=" +
                 std::to_string(result.candidates.size()) + " inferenceMs=" + std::to_string(result.inferenceMilliseconds) +
                 " runtime=" + yolo_->RuntimeInfo().dump());
             return result;
@@ -388,14 +388,14 @@ private:
         // Process-wide samples: active capture/search may allocate concurrently.
         Diagnostics::RecordMemory("ocr-init-before");
         std::unique_ptr<CRNNRecognizer> recognizer;
-        std::unique_ptr<YoloCoordinateRecognizer> yolo;
+        std::unique_ptr<CtcCoordinateRecognizer> yolo;
         std::string failure;
         try {
-            if (std::filesystem::path(modelDirectory).filename() == "coordinate-yolo") {
-                yolo = std::make_unique<YoloCoordinateRecognizer>(std::filesystem::path(modelDirectory));
-                Diagnostics::RecordMemory("ocr-yolo-model-warmup-ready");
+            if (std::filesystem::path(modelDirectory).filename() == "coordinate-ctc") {
+                yolo = std::make_unique<CtcCoordinateRecognizer>(std::filesystem::path(modelDirectory));
+                Diagnostics::RecordMemory("ocr-ctc-model-warmup-ready");
                 Diagnostics::Record("ocr-backend", yolo->RuntimeInfo().dump());
-                if (stopToken.stop_requested()) throw std::runtime_error("YOLO initialization cancelled");
+                if (stopToken.stop_requested()) throw std::runtime_error("CTC initialization cancelled");
             } else {
             const unsigned int hardwareThreads = std::max(1u, std::thread::hardware_concurrency());
             const int inferenceThreads = std::clamp(static_cast<int>(hardwareThreads / 2), 2, 4);
@@ -506,7 +506,7 @@ private:
     std::jthread initThread_;
     std::jthread workerThread_;
     std::unique_ptr<CRNNRecognizer> recognizer_;
-    std::unique_ptr<YoloCoordinateRecognizer> yolo_;
+    std::unique_ptr<CtcCoordinateRecognizer> yolo_;
     bool started_ = false;
     bool initializationComplete_ = false;
     std::string error_;

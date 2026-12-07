@@ -814,8 +814,8 @@ public sealed partial class SettingsPage : Page
     {
         RestoreOverlayScales();
         restoringRuntime = true;
-        OcrGpuAcceleration.IsOn = coreHost.DesiredOcrBackend == "directml";
-        OcrBackendState.Text = coreHost.Status.OcrBackend?.DisplayText ?? "OCR：等待核心报告实际后端";
+        ComboBox_OcrProfile.SelectedIndex = coreHost.Configuration.OcrProfile;
+        OcrBackendState.Text = coreHost.Status.OcrBackend?.DisplayText ?? "坐标识别：等待初始化";
         var value = coreHost.Configuration;
         ComboBox_CaptureMethod.SelectedIndex = value.CaptureWay;
         ComboBox_CaptureMethod.IsEnabled = !coreHost.Status.IsRunning;
@@ -843,10 +843,10 @@ public sealed partial class SettingsPage : Page
         MarkerMergeOverlapPercent.Value = value.MarkerMergeOverlapPercent;
         restoringRuntime = false;
     }
-    private void OcrGpuAcceleration_Toggled(object sender, RoutedEventArgs e)
+    private void OcrProfile_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (restoringRuntime || !IsLoaded) return;
-        bool saved = coreHost.SaveOcrGpuAcceleration(OcrGpuAcceleration.IsOn);
+        if (restoringRuntime || !IsLoaded || ComboBox_OcrProfile.SelectedIndex < 0) return;
+        bool saved = coreHost.SaveOcrProfile(ComboBox_OcrProfile.SelectedIndex);
         OcrPerformanceMessage.Severity = saved ? InfoBarSeverity.Informational : InfoBarSeverity.Error;
         OcrPerformanceMessage.Message = saved ? "已保存。请从托盘完全退出并重新打开软件后生效。" : coreHost.LastFault;
         OcrPerformanceMessage.IsOpen = true;

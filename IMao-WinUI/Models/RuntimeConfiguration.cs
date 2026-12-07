@@ -2,11 +2,8 @@ namespace IMao_WinUI.Models;
 
 public sealed record RuntimeConfiguration
 {
-    // Null preserves the existing CPU/GPU test launcher until the player makes a choice.
-    public bool? OcrGpuAcceleration { get; init; }
-    public string ResolveOcrBackend(string? launchBackend) =>
-        (OcrGpuAcceleration ?? string.Equals(launchBackend, "directml", StringComparison.OrdinalIgnoreCase))
-            ? "directml" : "cpu";
+    // 坐标识别模式：0 = 默认通用（原生高清），1 = 云游戏增强（低码率压缩画面）。
+    public int OcrProfile { get; init; } = 0;
     // Bumped when a stored default changes meaning, or when a new setting is introduced whose default a
     // stored file could not have chosen. Version 2 promoted the capture method; version 3 promoted the
     // overlay presentation to DirectComposition; version 4 takes that promotion back, because the
@@ -112,6 +109,7 @@ public sealed record RuntimeConfiguration
             throw new ArgumentException("图标合并重叠阈值必须在 1–100 之间");
         if (CaptureWay is < 0 or > 1) throw new ArgumentException("截图方式无效");
         if (OverlayPresentMode is < 0 or > 1) throw new ArgumentException("叠加层呈现方式无效");
+        if (OcrProfile is < 0 or > 1) throw new ArgumentException("坐标识别模式无效");
         if (PerformanceProfile is < 0 or > 2) throw new ArgumentException("性能与刷新档位无效");
         if (CaptureMaxFps is < 5 or > 60) throw new ArgumentException("采集帧率上限必须在 5–60 FPS 之间");
         if (OcrUpdateCycle is < 50 or > 1000) throw new ArgumentException("坐标 OCR 识别间隔必须在 50–1000 毫秒之间");

@@ -138,7 +138,7 @@ Test-Requirement (Test-Path -LiteralPath (Join-Path $repoRoot 'IMao-Core\paddleo
 
 # The coordinate recognizer is self-contained: reject LFS pointers, missing DLLs
 # and mismatched model bytes before constructing a client tree.
-$coordinateModelRoot = Join-Path $repoRoot 'Assets/models/coordinate-yolo'
+$coordinateModelRoot = Join-Path $repoRoot 'Assets/models/coordinate-ctc'
 try {
     $coordinateModel = Get-Content -LiteralPath (Join-Path $coordinateModelRoot 'model.json') -Encoding UTF8 -Raw | ConvertFrom-Json
     foreach ($coordinateFile in $coordinateModel.files.PSObject.Properties) {

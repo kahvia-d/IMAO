@@ -1,8 +1,7 @@
 # Shared by the test-tree refresh and its isolated filesystem regression.
 function Assert-MapTestModelSource([string]$ModelsRoot) {
-    foreach ($name in @('coordinate-yolo/coordinate.onnx', 'coordinate-yolo/model.json',
-        'coordinate-yolo/onnxruntime.dll', 'coordinate-yolo/directml/onnxruntime.dll',
-        'coordinate-yolo/directml/onnxruntime_providers_shared.dll', 'coordinate-yolo/directml/DirectML.dll')) {
+    foreach ($name in @('coordinate-ctc/coord_ctc_v1.onnx', 'coordinate-ctc/coord_ctc_v2.onnx',
+        'coordinate-ctc/onnxruntime.dll')) {
         $path = Join-Path $ModelsRoot $name
         if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -lt 1) {
             throw "Required OCR model/runtime missing: $path"

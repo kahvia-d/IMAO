@@ -103,10 +103,9 @@ public sealed class OcrBackendStatus
 
     public string DisplayText => Backend switch
     {
-        "waiting" => "OCR：等待初始化",
-        "failed" => $"OCR：识别不可用 · 请求 {Requested.ToUpperInvariant()} · 显卡编号 {Adapter} · {Fallback}",
-        _ => $"OCR：实际 {Backend.ToUpperInvariant()} · 请求 {Requested.ToUpperInvariant()} · 显卡编号 {Adapter}"
-            + (string.IsNullOrEmpty(Fallback) ? "" : $" · 回退原因：{Fallback}")
+        "waiting" => "坐标识别：等待初始化",
+        "failed" => $"坐标识别：不可用 · {Fallback}",
+        _ => Requested == "cloud" ? "坐标识别：云游戏增强（就绪）" : "坐标识别：默认通用（就绪）"
     };
 }
 

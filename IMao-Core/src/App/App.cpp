@@ -674,7 +674,7 @@ winrt::IAsyncAction App::Start() {
 				if (coordinateTrust.HasScene()) {
 					if (ocrAssistEnabled && !ocrPreloadStarted) {
 						const auto ocrModelDirectory = ResourceSnapshotContext::BaselineRoot() /
-							"models" / "coordinate-yolo";
+							"models" / "coordinate-ctc";
 						IdentifyWorldCoordinates::BeginPreload(ocrModelDirectory.string());
 						ocrPreloadStarted = true;
 						Diagnostics::Record("ocr-preload", "enabled=true trigger=warmup-after-first-lock");
@@ -2274,7 +2274,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const Mat& snapshot, Coordi
 	// in-flight and cadence rules cannot drift apart.
 	auto ensureOcrRuntime = [&]() {
 		const auto ocrModelDirectory = ResourceSnapshotContext::BaselineRoot() /
-			"models" / "coordinate-yolo";
+			"models" / "coordinate-ctc";
 		IdentifyWorldCoordinates::BeginPreload(ocrModelDirectory.string());
 		ocrPreloadStarted = true;
 		Diagnostics::Record("ocr-preload", "enabled=true trigger=minimap-recovery-bootstrap");
