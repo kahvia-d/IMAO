@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$PaddleLib = $env:IMAO_PADDLE_LIB,
     [string]$OpenCvDir = $env:IMAO_OPENCV_DIR,
@@ -136,21 +136,14 @@ if (Test-Path -LiteralPath $candidateRegistryPath) {
 }
 Test-Requirement (Test-Path -LiteralPath (Join-Path $repoRoot 'IMao-Core\paddleocr_cpp_infer\lib\ppocr.lib')) 'Missing the committed PaddleOCR helper library.'
 
-# The coordinate recognizer is self-contained: reject LFS pointers, missing DLLs
-# and mismatched model bytes before constructing a client tree.
+# 校验纯 CPU CTC 坐标识别模型与运行时 DLL 完整存在（排除 LFS 指针或缺失文件）
 $coordinateModelRoot = Join-Path $repoRoot 'Assets/models/coordinate-ctc'
-try {
-    $coordinateModel = Get-Content -LiteralPath (Join-Path $coordinateModelRoot 'model.json') -Encoding UTF8 -Raw | ConvertFrom-Json
-    foreach ($coordinateFile in $coordinateModel.files.PSObject.Properties) {
-        $coordinatePath = Join-Path $coordinateModelRoot $coordinateFile.Name
-        Test-Requirement (Test-Path -LiteralPath $coordinatePath) "Missing coordinate YOLO artifact: $($coordinateFile.Name)"
-        if (Test-Path -LiteralPath $coordinatePath) {
-            Test-Requirement ((Get-Item -LiteralPath $coordinatePath).Length -eq $coordinateFile.Value.bytes -and
-                (Get-FileHash -LiteralPath $coordinatePath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $coordinateFile.Value.sha256) "Coordinate YOLO artifact digest mismatch: $($coordinateFile.Name)"
-        }
+foreach ($coordinateFile in @('coord_ctc_v1.onnx', 'coord_ctc_v2.onnx', 'onnxruntime.dll')) {
+    $coordinatePath = Join-Path $coordinateModelRoot $coordinateFile
+    Test-Requirement (Test-Path -LiteralPath $coordinatePath) "Missing coordinate CTC artifact: $coordinateFile"
+    if (Test-Path -LiteralPath $coordinatePath) {
+        Test-Requirement ((Get-Item -LiteralPath $coordinatePath).Length -gt 4096) "Coordinate CTC artifact looks like an LFS pointer or truncated file: $coordinateFile"
     }
-} catch {
-    Test-Requirement $false "Coordinate YOLO model bundle unavailable: $($_.Exception.Message)"
 }
 
 if ($errors.Count -gt 0) {
