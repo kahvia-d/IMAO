@@ -13,10 +13,12 @@
     "sequence": 57,
     "version": "2026.12.7.1",
     "id": "410ce021e3864423b856923a4027090c",
-    "status": "awaiting-signature",
+    "status": "publishing",
     "requestId": "a9725d99d267bdf992ee8db6c5c87811d47f5ceeaa8daa10d060ca8b79bd0f1d",
     "requestArtifactId": 16039989382,
-    "requestArtifactDigest": "71588f622b807b26750411279efac110eee1b8864de891b427f2ca46912b90d5"
+    "requestArtifactDigest": "71588f622b807b26750411279efac110eee1b8864de891b427f2ca46912b90d5",
+    "responseSha256": "e849e777601bfb3005986fa91fed77cc08bb0a59f2d1bc46006b7248e88488f3",
+    "response": "{\n  \"formatVersion\": 1,\n  \"requestId\": \"a9725d99d267bdf992ee8db6c5c87811d47f5ceeaa8daa10d060ca8b79bd0f1d\",\n  \"keyId\": \"wwmap-production-2026\",\n  \"catalogSha256\": \"032f091bd35338fc8789db8291cad3a75867718c603da115f108e8842a57bb88\",\n  \"approvalSha256\": \"4891d13d59ad1c53eaffbcafa9a6cbd81b5ab465f6347625dff10de0ebc44a16\",\n  \"catalogSignature\": \"Au4KqDcvx0dqdWCcvIIa9R9fzvFl2RLqsQNBKVB8tZyK7kq4Yvgm735EgkQfKRTHOSbh7owc4o3AgMAczTKD6w==\",\n  \"approvalSignature\": \"0HvKl8Ld2HfTCo8T1koNDREKf72RfvfUPU\\u002B2qBXHWoLQlrZFKVsT4XZmnK20qfr1qYczWt/tC7Z8rLRCjZ5F3Q==\"\n}"
   },
   "completed": [
     {
