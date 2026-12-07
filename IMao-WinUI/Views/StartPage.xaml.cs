@@ -578,12 +578,7 @@ public sealed partial class StartPage : Page
     }
 
     // 统一规范官方收集物 ID（与 MapFilterCatalog 保持一致）
-    private static string NormalizeOfficialId(string id) => id switch
-    {
-        "sx·qq" => "sx_qq",
-        "sx·lgn" => "sx_lgn",
-        _ => id
-    };
+    private static string NormalizeOfficialId(string id) => RegionalMapRegionResolver.NormalizeOfficialId(id);
 
     // 后台一次性构建各地区与「收集物」分类点位索引
     private static RegionalMapIndex BuildRegionalMapIndex()
@@ -674,45 +669,8 @@ public sealed partial class StartPage : Page
             new("darkplain", "黯原", 4, "罗伊冰原", 3)
         };
 
-        // 4. 读取大世界（stateId=8）的区域锚点用于精确归属大世界点位
-        var overworldAnchors = new Dictionary<int, List<(double X, double Y, string RegionId)>>();
-        string countryPath = Path.Combine(mapRoot, "country.json");
-        if (File.Exists(countryPath))
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(File.ReadAllBytes(countryPath));
-                if (doc.RootElement.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var country in doc.RootElement.EnumerateArray())
-                    {
-                        int cid = country.TryGetProperty("countryId", out var cEl) && cEl.TryGetInt32(out int v) ? v : 0;
-                        if (!country.TryGetProperty("countrys", out var areas) || areas.ValueKind != JsonValueKind.Array) continue;
-                        if (!overworldAnchors.TryGetValue(cid, out var list))
-                            overworldAnchors[cid] = list = [];
-                        foreach (var area in areas.EnumerateArray())
-                        {
-                            int sid = area.TryGetProperty("stateId", out var sEl) && sEl.TryGetInt32(out int sv) ? sv : 0;
-                            if (sid != 8) continue;
-                            double x = area.TryGetProperty("xPosition", out var xEl) && xEl.TryGetDouble(out double xv) ? xv : 0;
-                            double y = area.TryGetProperty("yPosition", out var yEl) && yEl.TryGetDouble(out double yv) ? yv : 0;
-                            string ms = area.TryGetProperty("mapState", out var mEl) ? mEl.GetString() ?? "" : "";
-                            string regId = ms switch
-                            {
-                                "1" => "jinzhou",
-                                "8" => "mengzhou",
-                                "3" => "laguna",
-                                "4" => "qiqiu",
-                                "6" => "roysurface",
-                                _ => "blackshores"
-                            };
-                            list.Add((x, y, regId));
-                        }
-                    }
-                }
-            }
-            catch { }
-        }
+        // 4. 读取大世界（stateId=8）的全部二级与三级区域锚点，统一按全图坐标归属大世界点位
+        var overworldAnchors = RegionalMapRegionResolver.LoadOverworldAnchors(Path.Combine(mapRoot, "country.json"));
 
         // 5. 遍历 states/state-*.json，仅归集属于「收集物」分类的点位
         var bucket = new Dictionary<string, Dictionary<string, (string Name, int Order, List<string> Keys)>>(StringComparer.Ordinal);
@@ -743,11 +701,11 @@ public sealed partial class StartPage : Page
                             string pid = loc.TryGetProperty("id", out var pEl) ? pEl.GetString() ?? "" : "";
                             if (pid.Length == 0) continue;
                             int sid = loc.TryGetProperty("stateId", out var sEl) && sEl.TryGetInt32(out int sv) ? sv : 8;
-                            int cid = loc.TryGetProperty("countryId", out var cEl) && sEl.ValueKind != JsonValueKind.Null && cEl.TryGetInt32(out int cv) ? cv : 1;
+                            int cid = loc.TryGetProperty("countryId", out var cEl) && cEl.ValueKind != JsonValueKind.Null && cEl.TryGetInt32(out int cv) ? cv : 1;
                             double x = loc.TryGetProperty("x", out var xEl) && xEl.TryGetDouble(out double xv) ? xv : 0;
                             double y = loc.TryGetProperty("y", out var yEl) && yEl.TryGetDouble(out double yv) ? yv : 0;
 
-                            string regionId = ResolveRegionId(typeId, sid, cid, x, y, overworldAnchors);
+                            string regionId = RegionalMapRegionResolver.ResolveRegionId(typeId, sid, cid, x, y, overworldAnchors);
                             if (!bucket.TryGetValue(regionId, out var regGroups)) continue;
                             if (!regGroups.TryGetValue(typeId, out var entry))
                             {
@@ -777,68 +735,5 @@ public sealed partial class StartPage : Page
         }
 
         return new RegionalMapIndex(regions, finalGroups);
-    }
-
-    private static string ResolveRegionId(
-        string normalizedTypeId,
-        int stateId,
-        int countryId,
-        double x,
-        double y,
-        Dictionary<int, List<(double X, double Y, string RegionId)>> overworldAnchors)
-    {
-        if (stateId != 8)
-        {
-            return stateId switch
-            {
-                900 => "tethys",
-                902 => "lowervault",
-                903 => "avinoleum",
-                905 => "fabricatorium",
-                906 => "lahai",
-                909 => "darkplain",
-                910 => "timeriftruins",
-                912 => "mengshutianluo",
-                _ => "jinzhou"
-            };
-        }
-
-        // 修正库街区大世界数据中少量「声匣·拉古那」与「声匣·七丘」countryId 误标为 1 的情况
-        if (normalizedTypeId == "sx_lgn") return "laguna";
-        if (normalizedTypeId == "sx_qq") return "qiqiu";
-
-        return ResolveOverworldRegion(countryId, x, y, overworldAnchors);
-    }
-
-    private static string ResolveOverworldRegion(
-        int countryId,
-        double x,
-        double y,
-        Dictionary<int, List<(double X, double Y, string RegionId)>> overworldAnchors)
-    {
-        if (overworldAnchors.TryGetValue(countryId, out var anchors) && anchors.Count > 0)
-        {
-            string bestRegion = anchors[0].RegionId;
-            double bestDistance = double.MaxValue;
-            foreach (var anchor in anchors)
-            {
-                double dx = anchor.X - x;
-                double dy = anchor.Y - y;
-                double dist = dx * dx + dy * dy;
-                if (dist < bestDistance)
-                {
-                    bestDistance = dist;
-                    bestRegion = anchor.RegionId;
-                }
-            }
-            return bestRegion;
-        }
-        return countryId switch
-        {
-            900 => "blackshores",
-            3 => "laguna",
-            4 => "roysurface",
-            _ => "jinzhou"
-        };
     }
 }

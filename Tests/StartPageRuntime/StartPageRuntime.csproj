@@ -30,6 +30,7 @@
     <Page Include="../../IMao-WinUI/Views/StartPage.xaml" Link="Views/StartPage.xaml" />
     <Compile Include="$(StartPageSource)" Link="Views/StartPage.xaml.cs" />
     <Compile Include="../../IMao-WinUI/Helpers/RegionalProgressReader.cs" Link="Production/RegionalProgressReader.cs" />
+    <Compile Include="../../IMao-WinUI/Helpers/RegionalMapRegionResolver.cs" Link="Production/RegionalMapRegionResolver.cs" />
     <Compile Include="../../IMao-WinUI/Helpers/BoolToVisibilityConverter.cs" Link="Production/BoolToVisibilityConverter.cs" />
     <Compile Include="../../IMao-WinUI/Models/CoreRuntimeStatus.cs" Link="Production/CoreRuntimeStatus.cs" />
     <Compile Include="../../IMao-WinUI/Models/RoutePlanningState.cs" Link="Production/RoutePlanningState.cs" />
