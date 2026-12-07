@@ -3,7 +3,7 @@
   "highestAllocatedSequence": 58,
   "active": {
     "sequence": 58,
-    "releaseId": null,
+    "releaseId": 472794188,
     "sourceCommit": "a143092620769e925dacb10606f32dcec31f4d09",
     "previousChannelSequence": 57,
     "status": "publishing",
