@@ -3,8 +3,7 @@
 #include "pch.h"
 #include <vector>
 #include <thread>
-#include <include/paddleocr.h>
-#include <include/paddlestructure.h>
+
 #include <opencv2/features2d.hpp> 
 #include <Windows.h>
 #include "Coordinate\CoordinateStruct.h"

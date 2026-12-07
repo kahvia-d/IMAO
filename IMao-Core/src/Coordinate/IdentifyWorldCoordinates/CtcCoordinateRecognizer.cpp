@@ -4,7 +4,7 @@
 #include "CtcCoordinateRecognizer.h"
 
 #include "../../Diagnostics/ReproCapture.h"
-#include "CoordinateReadoutRoi.h"
+#include "../HudLayout.h"
 #include "../../../packages/onnxruntime/include/onnxruntime_c_api.h"
 #include <opencv2/imgproc.hpp>
 #include <Windows.h>

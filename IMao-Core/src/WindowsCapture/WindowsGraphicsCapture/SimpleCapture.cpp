@@ -6,9 +6,7 @@
 #include "..\..\Runtime\OverlayPacing.h"
 #include <iostream>
 #include <vector>
-#include "include/paddleocr.h"
 #include <exception>
-using namespace PaddleOCR;
 
 namespace winrt
 {
