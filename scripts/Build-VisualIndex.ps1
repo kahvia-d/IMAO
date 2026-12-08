@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$PaddleLib = $env:IMAO_PADDLE_LIB,
     [string]$OpenCvDir = $env:IMAO_OPENCV_DIR,
@@ -29,7 +29,7 @@ if (-not (Test-Path -LiteralPath $VocabularySource)) {
     throw ("Vocabulary source is missing: $VocabularySource`n" +
         "Pass -VocabularySource with an index whose vocabulary the pack shards already share.")
 }
-if ([string]::IsNullOrWhiteSpace($PaddleLib)) { throw 'Set IMAO_PADDLE_LIB or pass -PaddleLib.' }
+# 已移除旧 PaddleOCR 依赖，仅校验 OpenCV 配置
 if ([string]::IsNullOrWhiteSpace($OpenCvDir)) { throw 'Set IMAO_OPENCV_DIR or pass -OpenCvDir.' }
 
 $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
@@ -39,7 +39,7 @@ if ([string]::IsNullOrWhiteSpace($cmake) -or [string]::IsNullOrWhiteSpace($vcvar
     throw 'Visual Studio CMake or the x64 developer environment is unavailable.'
 }
 
-$configureLine = 'call "' + $vcvars + '" >nul && "' + $cmake + '" --fresh --preset windows-x64-release "-DPADDLE_LIB=' + $PaddleLib + '" "-DOPENCV_DIR=' + $OpenCvDir + '"'
+$configureLine = 'call "' + $vcvars + '" >nul && "' + $cmake + '" --fresh --preset windows-x64-release "-DOPENCV_DIR=' + $OpenCvDir + '"'
 & "$env:SystemRoot\System32\cmd.exe" /d /c $configureLine
 if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
 

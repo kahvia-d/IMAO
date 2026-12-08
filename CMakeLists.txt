@@ -39,7 +39,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
-SET(PADDLE_LIB "" CACHE PATH "Paddle Inference root (contains paddle/ and third_party/)")
 SET(OPENCV_DIR "" CACHE PATH "Directory containing OpenCVConfig.cmake")
 option(IMAO_ENABLE_DIAGNOSTICS "Write bounded runtime screenshots and event logs for map matching diagnostics" OFF)
 option(IMAO_GENERATE_LINK_MAP "Write a link map for native crash offset diagnosis" OFF)
@@ -58,18 +57,10 @@ if(CMAKE_GENERATOR MATCHES "Visual Studio")
     set(CMAKE_CONFIGURATION_TYPES "Release" CACHE STRING "" FORCE)
 endif()
 
-ADD_DEFINITIONS(-DUSE_MKL)
-
-if(PADDLE_LIB STREQUAL "" OR NOT EXISTS "${PADDLE_LIB}/paddle/include/paddle_inference_api.h")
-  message(FATAL_ERROR "Set PADDLE_LIB to the Paddle Inference root containing paddle/include/paddle_inference_api.h.")
-endif()
-
 if(OPENCV_DIR STREQUAL "" OR NOT EXISTS "${OPENCV_DIR}/OpenCVConfig.cmake")
     message(FATAL_ERROR "Set OPENCV_DIR to the directory containing OpenCVConfig.cmake.")
 endif()
 
-include_directories("${PADDLE_LIB}/paddle/include")
-link_directories("${PADDLE_LIB}/paddle/lib")
 find_package(OpenCV REQUIRED PATHS ${OPENCV_DIR} NO_DEFAULT_PATH)
 include_directories(${OpenCV_INCLUDE_DIRS})
 
@@ -100,7 +91,6 @@ if(NOT IMAO_ZLIB_LIBRARIES OR NOT IMAO_ZLIB_INCLUDE_DIRS)
 endif()
 include_directories(${IMAO_ZLIB_INCLUDE_DIRS})
 
-add_definitions("/DGOOGLE_GLOG_DLL_DECL=")
 add_definitions("/DUNICODE" "/D_UNICODE")
 set(FLAG_OPENMP "/openmp")
 set(CMAKE_C_FLAGS_DEBUG   "${CMAKE_C_FLAGS_DEBUG} /bigobj ${FLAG_OPENMP}")
@@ -119,67 +109,17 @@ message("cmake c release flags " ${CMAKE_C_FLAGS_RELEASE})
 message("cmake cxx debug flags " ${CMAKE_CXX_FLAGS_DEBUG})
 message("cmake cxx release flags " ${CMAKE_CXX_FLAGS_RELEASE})
 
-include_directories("${PADDLE_LIB}/third_party/install/protobuf/include")
-include_directories("${PADDLE_LIB}/third_party/install/glog/include")
-include_directories("${PADDLE_LIB}/third_party/install/gflags/include")
-include_directories("${PADDLE_LIB}/third_party/install/xxhash/include")
-include_directories("${PADDLE_LIB}/third_party/install/zlib/include")
-include_directories("${PADDLE_LIB}/third_party/install/onnxruntime/include")
-include_directories("${PADDLE_LIB}/third_party/install/paddle2onnx/include")
-include_directories("${PADDLE_LIB}/third_party/install/yaml-cpp/include")
-include_directories("${PADDLE_LIB}/third_party/boost")
-include_directories("${PADDLE_LIB}/third_party/eigen3")
 include_directories("${CMAKE_SOURCE_DIR}/IMao-Core/packages/nlohmann")
 include_directories("${CMAKE_SOURCE_DIR}/IMao-Core/packages/Microsoft.Windows.ImplementationLibrary.1.0.240803.1/include")
 include_directories("${CMAKE_SOURCE_DIR}/IMao-Core/packages/robmikh.common.0.0.23-beta/include")
-include_directories("${CMAKE_SOURCE_DIR}/IMao-Core/paddleocr_cpp_infer")
 
-include_directories("${PADDLE_LIB}/third_party/install/mklml/include")
-set(MATH_LIB 
-    ${PADDLE_LIB}/third_party/install/mklml/lib/mklml.lib
-    ${PADDLE_LIB}/third_party/install/mklml/lib/libiomp5md.lib
-)
-
-set(MKLDNN_PATH "${PADDLE_LIB}/third_party/install/onednn")
-if(EXISTS ${MKLDNN_PATH})
-    include_directories("${MKLDNN_PATH}/include")
-    set(MKLDNN_LIB ${MKLDNN_PATH}/lib/mkldnn.lib)
-endif()
-
-link_directories("${PADDLE_LIB}/third_party/install/zlib/lib")
-link_directories("${PADDLE_LIB}/third_party/install/protobuf/lib")
-link_directories("${PADDLE_LIB}/third_party/install/glog/lib")
-link_directories("${PADDLE_LIB}/third_party/install/gflags/lib")
-link_directories("${PADDLE_LIB}/third_party/install/xxhash/lib")
-link_directories("${PADDLE_LIB}/third_party/install/onnxruntime/lib")
-link_directories("${PADDLE_LIB}/third_party/install/paddle2onnx/lib")
-link_directories("${PADDLE_LIB}/third_party/install/yaml-cpp/lib")
-link_directories("${PADDLE_LIB}/paddle/lib")
-
+# 核心库仅依赖系统库、OpenCV 与 zlib（已彻底移除旧 PaddleOCR/MKL/oneDNN 依赖）
 set(DEPS
-    ${PADDLE_LIB}/paddle/lib/paddle_inference${CMAKE_STATIC_LIBRARY_SUFFIX}
-    ${MATH_LIB} ${MKLDNN_LIB}
-    glog gflags_static libprotobuf xxhash
     libcmt shlwapi
+    Windowscodecs.lib windowsapp.lib dwmapi.lib d3d11.lib shlwapi.lib bcrypt.lib
+    ${OpenCV_LIBS}
+    ${IMAO_ZLIB_LIBRARIES}
 )
-
-Set(DEPS ${DEPS} ${CMAKE_SOURCE_DIR}/IMao-Core/paddleocr_cpp_infer/lib/ppocr.lib)
-Set(DEPS ${DEPS} Windowscodecs.lib windowsapp.lib dwmapi.lib d3d11.lib shlwapi.lib bcrypt.lib)
-set(DEPS ${DEPS} ${OpenCV_LIBS})
-# The feature binary codec deflates payloads, so every target that links the core
-# library needs zlib as well.
-set(DEPS ${DEPS} ${IMAO_ZLIB_LIBRARIES})
-
-if (EXISTS "${PADDLE_LIB}/third_party/install/snappy/lib")
-    set(DEPS ${DEPS} snappy)
-endif()
-if(EXISTS "${PADDLE_LIB}/third_party/install/snappystream/lib")
-    set(DEPS ${DEPS} snappystream)
-endif()
-
-if (EXISTS "${PADDLE_LIB}/third_party/install/yaml-cpp/lib")
-  set(DEPS ${DEPS} yaml-cpp)
-endif()
 
 file(GLOB_RECURSE CppFiles CONFIGURE_DEPENDS
     "IMao-Core/src/*.cpp"
@@ -248,16 +188,7 @@ set_target_properties(${DEMO_NAME} PROPERTIES
 
 target_include_directories(${DEMO_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
-# The shipped OCR route uses YOLO. Keep the legacy recognizer available,
-# but let its first actual call load Paddle and its transitive oneDNN/MKL DLLs.
-# Do not unload it after use: predictor objects and workers can still own it.
-function(imao_delay_legacy_ocr target)
-    target_link_libraries(${target} PRIVATE delayimp.lib)
-    target_link_options(${target} PRIVATE "/DELAYLOAD:paddle_inference.dll")
-endfunction()
-
 target_link_libraries(${DEMO_NAME} PRIVATE ${DEPS})
-imao_delay_legacy_ocr(${DEMO_NAME})
 
 if(IMAO_GENERATE_LINK_MAP)
     target_link_options(${DEMO_NAME} PRIVATE "/MAP:${CMAKE_SOURCE_DIR}/x64/$<CONFIG>/IMao-CoreHost.map")
@@ -497,7 +428,6 @@ add_executable(IMaoCoordinateRuntimeTests
 target_include_directories(IMaoCoordinateRuntimeTests PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src)
 target_compile_definitions(IMaoCoordinateRuntimeTests PRIVATE NOMINMAX)
 target_link_libraries(IMaoCoordinateRuntimeTests PRIVATE ${DEPS})
-imao_delay_legacy_ocr(IMaoCoordinateRuntimeTests)
 add_test(NAME IMaoOptimizationTests COMMAND IMaoOptimizationTests)
 
 add_executable(IMaoResourceSnapshotTests
@@ -667,11 +597,6 @@ add_custom_command(TARGET ${DEMO_NAME} POST_BUILD
             -DIMAO_DESTINATION_ROOT=${CMAKE_SOURCE_DIR}/x64/$<CONFIG>
             -DIMAO_CONFIGURATION=$<CONFIG>
             -P ${CMAKE_SOURCE_DIR}/cmake/StageAssets.cmake
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PADDLE_LIB}/third_party/install/mklml/lib/mklml.dll ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>/mklml.dll
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PADDLE_LIB}/third_party/install/mklml/lib/libiomp5md.dll ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>/libiomp5md.dll
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PADDLE_LIB}/third_party/install/onednn/lib/mkldnn.dll ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>/mkldnn.dll
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PADDLE_LIB}/paddle/lib/paddle_inference.dll ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>/paddle_inference.dll
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PADDLE_LIB}/paddle/lib/common.dll ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>/common.dll
 )
 
 add_executable(IMaoViewportBudgetTests IMao-Core/tests/ViewportBudgetTests.cpp)

@@ -30,7 +30,6 @@ $taskGenerator = Get-NativeConfiguration 'CMAKE_GENERATOR'
 if ($taskGenerator -ne 'Visual Studio 17 2022') { throw 'This Windows candidate builder requires a validated Visual Studio 2022 native configuration.' }
 $taskInstance = Get-NativeConfiguration 'CMAKE_GENERATOR_INSTANCE'
 $taskToolset = Get-NativeConfiguration 'CMAKE_GENERATOR_TOOLSET'
-$taskPaddle = Get-NativeConfiguration 'PADDLE_LIB'
 $taskOpenCv = Get-NativeConfiguration 'OPENCV_DIR'
 $taskCmake = Get-NativeConfiguration 'CMAKE_COMMAND'
 $taskCxxFlags = Get-NativeConfiguration 'CMAKE_CXX_FLAGS'
@@ -87,7 +86,7 @@ $taskSourcePrefix = $taskRepo.Replace('\','/').TrimEnd('/')
 # mangling (?A0x<hash>@ hashes the source directory); the quotes must reach
 # MSBuild as real quotes, which CMake strips when writing the project file.
 Invoke-CandidateProcess $taskCmake @('-S',$taskRepo,'-B',$taskNativeBuild,'-G',$taskGenerator,'-A','x64','-T',$taskToolset,
-    "-DCMAKE_GENERATOR_INSTANCE=$taskInstance","-DCMAKE_SYSTEM_VERSION=$taskWindowsSdk","-DPADDLE_LIB=$taskPaddle","-DOPENCV_DIR=$taskOpenCv",
+    "-DCMAKE_GENERATOR_INSTANCE=$taskInstance","-DCMAKE_SYSTEM_VERSION=$taskWindowsSdk","-DOPENCV_DIR=$taskOpenCv",
     "-DCMAKE_CXX_FLAGS=$taskCxxFlags /MP$Parallel /Brepro /d1trimfile:`"$taskSourcePrefix`"",
     '-DCMAKE_EXE_LINKER_FLAGS=/Brepro','-DCMAKE_SHARED_LINKER_FLAGS=/Brepro',
     '-DIMAO_ENABLE_DIAGNOSTICS=OFF','-DIMAO_ALLOW_XML_FEATURE_FALLBACK=OFF') 'native-configure.log'
@@ -96,7 +95,8 @@ Invoke-CandidateProcess $taskCmake @('--build',$taskNativeBuild,'--config','Rele
 Assert-ResourceBuildUnchanged $taskSource (Get-ResourceBuildProvenance $taskRepo $SourceCommit)
 $taskNative = Join-Path $OutputRoot 'native'
 [IO.Directory]::CreateDirectory($taskNative) | Out-Null
-foreach ($taskName in @('IMao-CoreHost.exe','paddle_inference.dll','common.dll','mklml.dll','libiomp5md.dll','mkldnn.dll')) {
+# 已移除旧 PaddleOCR/MKL/oneDNN DLL，原生运行期仅打包 IMao-CoreHost 与 OpenCV
+foreach ($taskName in @('IMao-CoreHost.exe')) {
     Copy-Item -LiteralPath (Join-Path $taskNativeOutput $taskName) -Destination $taskNative
 }
 $taskOpenCvRuntimes = @(Get-ChildItem -LiteralPath $taskOpenCv -Recurse -File -Filter 'opencv_world4110.dll')

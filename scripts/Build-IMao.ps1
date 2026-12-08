@@ -95,7 +95,7 @@ try {
         }
     }
     $configureArguments = if ($needsFresh) { '--fresh --preset' } else { '--preset' }
-    Invoke-VisualStudioCommand ('"' + $cmake + '" ' + $configureArguments + ' windows-x64-release "-DPADDLE_LIB=' + $PaddleLib + '" "-DOPENCV_DIR=' + $OpenCvDir + '"')
+    Invoke-VisualStudioCommand ('"' + $cmake + '" ' + $configureArguments + ' windows-x64-release "-DOPENCV_DIR=' + $OpenCvDir + '"')
     Set-Content -LiteralPath $toolchainStamp -Value $toolchainIdentity -Encoding utf8
 
     if ($ConfigureOnly) {

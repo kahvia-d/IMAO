@@ -27,9 +27,8 @@ static class ShardMap
         "launcher-build-info.json", "build-info.json", "appsettings.json", "resources.pri",
         "LICENSE", "ProgramUpdates.md", "README-Updates.md"];
 
-    // The native host and the one shared library it owns outright. Its larger native dependencies
-    // (Paddle, oneDNN, OpenCV, the C runtime) change for unrelated reasons and stay in runtime.
-    static readonly string[] CoreFiles = ["IMao-CoreHost.exe", "common.dll"];
+    // 原生宿主可执行文件归入 core 分片；较大的第三方原生运行时（OpenCV、CRT）归入 runtime 分片。
+    static readonly string[] CoreFiles = ["IMao-CoreHost.exe"];
 
     static readonly string[] MiscFiles = ["Assets/th.jpg", "Assets/WindowIcon.ico"];
 

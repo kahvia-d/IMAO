@@ -5,7 +5,7 @@ $source=Join-Path $root 'source';$run=Join-Path $root 'run';$old=Join-Path $root
 [IO.Directory]::CreateDirectory((Join-Path $run 'Assets'))|Out-Null
 [IO.Directory]::CreateDirectory($old)|Out-Null
 [IO.File]::WriteAllText((Join-Path $old 'keep.txt'),'outside target sentinel')
-foreach($name in @('coordinate-yolo/coordinate.onnx','coordinate-yolo/model.json','coordinate-yolo/onnxruntime.dll','coordinate-yolo/directml/onnxruntime.dll','coordinate-yolo/directml/onnxruntime_providers_shared.dll','coordinate-yolo/directml/DirectML.dll')) {
+foreach($name in @('coordinate-ctc/coord_ctc_v1.onnx','coordinate-ctc/coord_ctc_v2.onnx','coordinate-ctc/onnxruntime.dll')) {
  $path=Join-Path $source $name;[IO.Directory]::CreateDirectory((Split-Path $path))|Out-Null
  [IO.File]::WriteAllText($path,('fixture '+$name))
 }

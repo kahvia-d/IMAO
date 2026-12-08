@@ -64,7 +64,8 @@ foreach ($file in Get-ChildItem -LiteralPath $PublishRoot -Recurse -File) {
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
     Copy-Item -LiteralPath $file.FullName -Destination $dest
 }
-foreach ($name in @('IMao-CoreHost.exe','paddle_inference.dll','common.dll','mklml.dll','libiomp5md.dll','mkldnn.dll','opencv_world4110.dll')) {
+# 已移除旧 PaddleOCR/MKL/oneDNN 运行时 DLL，原生依赖仅保留 CoreHost 与 OpenCV
+foreach ($name in @('IMao-CoreHost.exe','opencv_world4110.dll')) {
     Copy-Item -LiteralPath (Join-Path $NativeRoot $name) -Destination $package
 }
 if ($nativeReceipt) { Assert-NativeBuildProvenance $nativeReceipt $sourceBefore $build (Join-Path $package 'IMao-CoreHost.exe') }

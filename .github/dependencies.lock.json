@@ -14,13 +14,6 @@
       "buildRecipe": "msvc-14.44.35207-sdk-26100-input-only-repro-v3"
     },
     {
-      "name": "paddle",
-      "version": "3.0.0",
-      "url": "https://paddle-inference-lib.bj.bcebos.com/3.0.0/cxx_c/Windows/CPU/x86-64_avx-mkl-vs2019/paddle_inference.zip",
-      "sha256": "01a03d1b4e994f193151975f8bd71954ed9df8ad1ae4fa186371d54f85ccdc26",
-      "size": 83959479
-    },
-    {
       "name": "opencv",
       "version": "4.11.0",
       "url": "https://codeload.github.com/opencv/opencv/zip/refs/tags/4.11.0",

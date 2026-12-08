@@ -71,7 +71,7 @@ try {
             if ($process.ExitCode -ne 0) { throw "Command failed with exit code $($process.ExitCode): $CommandLine" }
         }
 
-        Invoke-VisualStudioCommand ('"' + $cmake + '" -UOpenCV_DIR --preset windows-x64-relwithdebinfo-diagnostics "-DPADDLE_LIB=' + $PaddleLib + '" "-DOPENCV_DIR=' + $OpenCvDir + '"')
+        Invoke-VisualStudioCommand ('"' + $cmake + '" -UOpenCV_DIR --preset windows-x64-relwithdebinfo-diagnostics "-DOPENCV_DIR=' + $OpenCvDir + '"')
         Invoke-VisualStudioCommand ('"' + $cmake + '" --build --preset windows-x64-relwithdebinfo-diagnostics-kuro-builder')
         Write-Host 'KuroMapFeatureBuilder compilation completed.'
         $builder = Join-Path $repoRoot 'x64\RelWithDebInfo\KuroMapFeatureBuilder.exe'

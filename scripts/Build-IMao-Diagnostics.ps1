@@ -54,7 +54,7 @@ Push-Location $repoRoot
 try {
     # A previous failed configure may cache the OpenCV Windows-package directory.
     # Clear only that discovery cache entry so OPENCV_DIR is always authoritative.
-    Invoke-VisualStudioCommand ('"' + $cmake + '" -UOpenCV_DIR --preset windows-x64-relwithdebinfo-diagnostics "-DPADDLE_LIB=' + $PaddleLib + '" "-DOPENCV_DIR=' + $OpenCvDir + '"')
+    Invoke-VisualStudioCommand ('"' + $cmake + '" -UOpenCV_DIR --preset windows-x64-relwithdebinfo-diagnostics "-DOPENCV_DIR=' + $OpenCvDir + '"')
     Invoke-VisualStudioCommand ('"' + $cmake + '" --build --preset windows-x64-relwithdebinfo-diagnostics-core')
 
     if ($BuildOnly) {

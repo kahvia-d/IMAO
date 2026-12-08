@@ -55,13 +55,6 @@ if (-not [string]::IsNullOrWhiteSpace($Dotnet) -and (Test-Path -LiteralPath $Dot
 }
 Test-Requirement $hasCompatibleDotnetSdk 'Missing a .NET SDK version 8 or newer. A runtime alone cannot build the WinUI project.'
 
-Test-Requirement (-not [string]::IsNullOrWhiteSpace($PaddleLib)) 'PADDLE_LIB is unset. Set IMAO_PADDLE_LIB to the Paddle Inference root.'
-if (-not [string]::IsNullOrWhiteSpace($PaddleLib)) {
-    Test-Requirement (Test-Path -LiteralPath (Join-Path $PaddleLib 'paddle\include\paddle_inference_api.h')) 'PADDLE_LIB does not contain paddle/include/paddle_inference_api.h.'
-    Test-Requirement (Test-Path -LiteralPath (Join-Path $PaddleLib 'paddle\lib\paddle_inference.lib')) 'PADDLE_LIB does not contain paddle/lib/paddle_inference.lib.'
-    Test-Requirement (Test-Path -LiteralPath (Join-Path $PaddleLib 'third_party\install\mklml\lib\mklml.lib')) 'PADDLE_LIB is missing the MKL development libraries required by CMakeLists.txt.'
-}
-
 Test-Requirement (-not [string]::IsNullOrWhiteSpace($OpenCvDir)) 'OPENCV_DIR is unset. Set IMAO_OPENCV_DIR to the folder containing OpenCVConfig.cmake.'
 if (-not [string]::IsNullOrWhiteSpace($OpenCvDir)) {
     Test-Requirement (Test-Path -LiteralPath (Join-Path $OpenCvDir 'OpenCVConfig.cmake')) 'OPENCV_DIR does not contain OpenCVConfig.cmake.'
@@ -134,8 +127,6 @@ if (Test-Path -LiteralPath $candidateRegistryPath) {
         Test-Requirement $false "Unable to parse candidate-packs.json: $($_.Exception.Message)"
     }
 }
-Test-Requirement (Test-Path -LiteralPath (Join-Path $repoRoot 'IMao-Core\paddleocr_cpp_infer\lib\ppocr.lib')) 'Missing the committed PaddleOCR helper library.'
-
 # 校验纯 CPU CTC 坐标识别模型与运行时 DLL 完整存在（排除 LFS 指针或缺失文件）
 $coordinateModelRoot = Join-Path $repoRoot 'Assets/models/coordinate-ctc'
 foreach ($coordinateFile in @('coord_ctc_v1.onnx', 'coord_ctc_v2.onnx', 'onnxruntime.dll')) {

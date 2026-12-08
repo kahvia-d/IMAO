@@ -48,11 +48,11 @@ bool Diagnostics::SetCaptureEnabled(bool enabled) {
         {"pixelFormat", "OpenCV BGRA/BGR lossless PNG"},
         {"capturePolicy", "actual delivered frames; ROI validRegions only; no forced full readback"}};
     if (ResourceSnapshotContext::Configured()) metadata["resourceSnapshot"] = ResourceSnapshotContext::Snapshot();
-    const auto model = ResourceSnapshotContext::BaselineRoot() / "models" / "coordinate-yolo" / "coordinate.onnx";
-    try { metadata["modelSha256"] = ModelSha256(model); }
-    catch (const std::exception& error) { metadata["modelHashError"] = error.what(); }
-    try { metadata["modelConfigSha256"] = ModelSha256(model.parent_path() / "model.json"); }
-    catch (const std::exception& error) { metadata["modelConfigHashError"] = error.what(); }
+    const auto modelDir = ResourceSnapshotContext::BaselineRoot() / "models" / "coordinate-ctc";
+    try { metadata["modelV1Sha256"] = ModelSha256(modelDir / "coord_ctc_v1.onnx"); }
+    catch (const std::exception& error) { metadata["modelV1HashError"] = error.what(); }
+    try { metadata["modelV2Sha256"] = ModelSha256(modelDir / "coord_ctc_v2.onnx"); }
+    catch (const std::exception& error) { metadata["modelV2HashError"] = error.what(); }
     return ReproCapture::Start(StructuredLogger::DiagnosticsDirectory(), metadata);
 }
 void Diagnostics::Record(const std::string& eventName, const std::string& details) {

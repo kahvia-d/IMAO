@@ -141,8 +141,8 @@ function Get-FeatureTools {
         return [pscustomobject]@{ Converter = $converter; IndexBuilder = $indexBuilder }
     }
     Write-Host 'Building IMaoFeatureConverter and IMaoVisualIndexBuilder...'
-    if ([string]::IsNullOrWhiteSpace($env:IMAO_PADDLE_LIB) -or [string]::IsNullOrWhiteSpace($env:IMAO_OPENCV_DIR)) {
-        throw 'Set IMAO_PADDLE_LIB and IMAO_OPENCV_DIR (dot-source scripts/Enter-DevEnvironment.ps1) before building the feature tools.'
+    if ([string]::IsNullOrWhiteSpace($env:IMAO_OPENCV_DIR)) {
+        throw 'Set IMAO_OPENCV_DIR (dot-source scripts/Enter-DevEnvironment.ps1) before building the feature tools.'
     }
     $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
     $cmake = & $vswhere -latest -products * -find 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' | Select-Object -First 1
@@ -150,7 +150,7 @@ function Get-FeatureTools {
     if ([string]::IsNullOrWhiteSpace($cmake) -or [string]::IsNullOrWhiteSpace($vcvars)) {
         throw 'Visual Studio CMake or the x64 developer environment is unavailable.'
     }
-    $configure = 'call "' + $vcvars + '" >nul && "' + $cmake + '" --fresh --preset windows-x64-release "-DPADDLE_LIB=' + $env:IMAO_PADDLE_LIB + '" "-DOPENCV_DIR=' + $env:IMAO_OPENCV_DIR + '"'
+    $configure = 'call "' + $vcvars + '" >nul && "' + $cmake + '" --fresh --preset windows-x64-release "-DOPENCV_DIR=' + $env:IMAO_OPENCV_DIR + '"'
     & "$env:SystemRoot\System32\cmd.exe" /d /c $configure
     if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
     $build = 'call "' + $vcvars + '" >nul && "' + $cmake + '" --build out\build\windows-x64-release --target IMaoFeatureConverter IMaoVisualIndexBuilder'

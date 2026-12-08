@@ -715,8 +715,8 @@ static partial class Publisher
             if (ShardMap.IdFor(stamped) != ShardMap.Ui) throw new Exception($"A file that changes with every release is not in the ui shard: {stamped}");
         foreach (var required in ProgramPackageValidation.RequiredFiles)
             if (ShardMap.IdFor(required) is null) throw new Exception($"Required file has no shard rule: {required}");
-        if (ShardMap.IdFor("IMao-CoreHost.exe") != ShardMap.Core || ShardMap.IdFor("common.dll") != ShardMap.Core) throw new Exception("CoreHost shard mapping changed.");
-        if (ShardMap.IdFor("System.Private.CoreLib.dll") != ShardMap.Runtime || ShardMap.IdFor("paddle_inference.dll") != ShardMap.Runtime) throw new Exception("Native runtime payload must map to the runtime shard.");
+        if (ShardMap.IdFor("IMao-CoreHost.exe") != ShardMap.Core) throw new Exception("CoreHost shard mapping changed.");
+        if (ShardMap.IdFor("System.Private.CoreLib.dll") != ShardMap.Runtime || ShardMap.IdFor("opencv_world4110.dll") != ShardMap.Runtime) throw new Exception("Native runtime payload must map to the runtime shard.");
         if (ShardMap.IdFor("zh-CN/Microsoft.ui.xaml.dll.mui") != ShardMap.Runtime || ShardMap.IdFor("Microsoft.UI.Xaml/foo.xbf") != ShardMap.Runtime) throw new Exception("Locale and Windows App SDK payload must map to the runtime shard.");
         if (ShardMap.IdFor("Assets/FeaturesDatas/KuroTilePacks/Darkplain/features.imf") != ShardMap.AssetsTiles || ShardMap.IdFor("Assets/FeaturesDatas/kuro-tile-packs.json") != ShardMap.AssetsTiles)
             throw new Exception("Tile packs and their registry must map to the tile shard.");
@@ -733,7 +733,7 @@ static partial class Publisher
             throw new Exception("Unclassified files must not be assigned to a shard.");
         passed.Add("shard table pins every release-changing file to the smallest shard and refuses unknown paths");
         var shardApp = Path.Combine(root, "shard-app");
-        foreach (var sample in new[] { "IMao-WinUI.exe", "IMao-CoreHost.exe", "common.dll", "System.Private.CoreLib.dll", "paddle_inference.dll", "zh-CN/app.mui",
+        foreach (var sample in new[] { "IMao-WinUI.exe", "IMao-CoreHost.exe", "System.Private.CoreLib.dll", "opencv_world4110.dll", "zh-CN/app.mui",
             "Assets/KuroMap/points.json", "Assets/KuroMapIcons/icons/a.png", "Assets/FeaturesDatas/KuroTilePacks/Darkplain/features.imf",
             "Assets/FeaturesDatas/kuro-tile-packs.json", "Assets/models/ocr.json", "Assets/Fonts/a.ttf", "Assets/th.jpg" })
         {
@@ -755,7 +755,7 @@ static partial class Publisher
         // A shard program release inventories the staged root itself and only signs after reassembling the
         // shards it will upload, so the fixture needs the descriptors the real staging writes.
         var shardReleaseApp = Path.Combine(root, "shard-release-app");
-        foreach (var sample in new[] { "IMao-WinUI.exe", "IMao-WinUI.dll", "IMao-Launcher.exe", "IMao-CoreHost.exe", "common.dll", "System.Private.CoreLib.dll", "paddle_inference.dll",
+        foreach (var sample in new[] { "IMao-WinUI.exe", "IMao-WinUI.dll", "IMao-Launcher.exe", "IMao-CoreHost.exe", "System.Private.CoreLib.dll", "opencv_world4110.dll",
             "zh-CN/app.mui", "Assets/KuroMap/points.json", "Assets/KuroMapIcons/icons/a.png", "Assets/FeaturesDatas/KuroTilePacks/Darkplain/features.imf",
             "Assets/models/ocr.json", "Assets/Fonts/a.ttf", "Assets/th.jpg" })
         {
