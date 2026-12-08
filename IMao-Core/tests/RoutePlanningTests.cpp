@@ -1264,7 +1264,13 @@ void AutoReplanTests() {
     p.fixSequence=2;p.fixCapturedAt=p.latestCaptureAt=now+100ms;stable.Observe(p,now+100ms);
     p.fixSequence=3;p.fixCapturedAt=p.latestCaptureAt=now+200ms;stable.Observe(p,now+200ms);
     Expect(stable.Ready(now+200ms),"three independent visual fixes spanning 200ms permit evaluation while moving");
-    Expect(!stable.Ready(now+451ms),"freshness also requires a current capture, not just a retained player fix");
+    Expect(stable.Ready(now+500ms),"平衡档位 300ms 间隔在 500ms 默认有效期内仍应保持有效");
+    Expect(!stable.Ready(now+701ms),"超过动态有效期后必须失效");
+    // 慢速自定义档位：随帧传入更大的 maximumAge（如 1000ms）时不应误判过期。
+    p.maximumAge=1000ms;stable.Observe(p,now+200ms);
+    Expect(stable.Ready(now+1100ms),"自定义慢速档位在帧自带的 1000ms 有效期内应保持有效");
+    Expect(!stable.Ready(now+1201ms),"超过帧自带的 1000ms 有效期后必须失效");
+    p.maximumAge=AutoRoute::DefaultCaptureMaximumAge;
     p.visual=false;stable.Observe(p,now+200ms);
     Expect(!stable.Ready(now+200ms),"OCR-only fixes cannot trigger automatic target changes");
     p.visual=true;p.continuityGeneration=2;stable.Observe(p,now+200ms);
@@ -1288,7 +1294,11 @@ void AutoReplanTests() {
     Expect(!proximity.Observe(q,q.capturedAt)&&!proximity.nearby,"10px itself is outside the original strict completion radius");
     q.distancePixels=1;q.sourceFrameId=8;q.capturedAt=q.presentedAt=now+700ms;proximity.Observe(q,q.capturedAt);
     q.sourceFrameId=9;q.capturedAt=q.presentedAt=now+1000ms;
-    Expect(!proximity.Observe(q,q.capturedAt),"a capture gap longer than 250ms restarts arrival confirmation");
+    Expect(!proximity.Observe(q,q.capturedAt)&&proximity.since==now+700ms,"300ms 刷新间隔在 500ms 有效期内不应打断到达确认");
+    q.sourceFrameId=10;q.capturedAt=q.presentedAt=now+1200ms;
+    Expect(proximity.Observe(q,q.capturedAt),"300ms 间隔延续累计满 500ms 后应完成到达确认");
+    q.sourceFrameId=11;q.capturedAt=q.presentedAt=now+1800ms;
+    Expect(!proximity.Observe(q,q.capturedAt)&&proximity.since==now+1800ms,"超过当前帧有效期的采样间隔会重置到达确认");
     q.valid=false;Expect(!proximity.Observe(q,q.capturedAt)&&!proximity.nearby,"lost localization is never arrival");
     Expect(Near(AutoRoute::TargetDistancePixels({15,0},{0,0},{100,100},1,{1,{-10,0}}),5),
         "nearby projection transforms the target but keeps the HUD player center fixed");
@@ -1348,53 +1358,8 @@ void Benchmark() {
     std::cout << "routePlanner targets=500 trials=20 p95Ms=" << p95 << " maxMs=" << elapsed.back() << '\n';
     Expect(p95 <= 1000, "500-target solve P95 is at most 1 second");
 }
-// The farming mode's one decision: has this target been reached, or did the player merely
-// walk past it? Everything else about the mode (which categories, which ledger) is tested
-// where it lives; this pins the dwell rule that decides whether a point gets marked at all.
+// 刷怪采集模式配置与观测距离测试（已按需求移除 0.5 秒驻留计时）。
 void FarmModeTests() {
-    const FarmMode::Clock::time_point t0{};
-    using std::chrono::milliseconds;
-    {
-        FarmMode::Confirmation confirmation;
-        Expect(confirmation.Observe({"8:a"}, t0).empty(), "a single frame in range must not mark anything");
-        Expect(confirmation.Observe({"8:a"}, t0 + milliseconds(200)).empty(),
-            "part of the dwell must not mark anything");
-        const auto due = confirmation.Observe({"8:a"}, t0 + FarmMode::Dwell);
-        Expect(due.size() == 1 && due.front() == "8:a", "a full dwell in range must mark the target");
-        // Marked once and then forgotten: the caller's completion state decides what happens
-        // next, and a repeated observation must not write the same point twice.
-        Expect(confirmation.Observe({"8:a"}, t0 + FarmMode::Dwell + milliseconds(100)).empty(),
-            "the same approach must not mark the target a second time");
-    }
-    {
-        FarmMode::Confirmation confirmation;
-        confirmation.Observe({"8:a"}, t0);
-        Expect(confirmation.Observe({"8:a"}, t0 + milliseconds(400)).empty(), "fixture must still be dwelling");
-        // Leaving the range starts the dwell over: evidence from an earlier pass must never
-        // accumulate into a mark.
-        Expect(confirmation.Observe({}, t0 + milliseconds(500)).empty(), "leaving the range must mark nothing");
-        Expect(confirmation.Tracked() == 0, "leaving the range must forget the dwell");
-        Expect(confirmation.Observe({"8:a"}, t0 + milliseconds(600)).empty(), "a re-entry must start a new dwell");
-        Expect(confirmation.Observe({"8:a"}, t0 + milliseconds(900)).empty(), "300 ms after re-entry is short of the dwell");
-        Expect(confirmation.Observe({"8:a"}, t0 + milliseconds(1100)).size() == 1,
-            "a continuous dwell after re-entry must mark the target");
-    }
-    {
-        // A cluster keeps one dwell per target, and one target leaving does not reset another.
-        FarmMode::Confirmation confirmation;
-        confirmation.Observe({"8:a", "8:b"}, t0);
-        Expect(confirmation.Observe({"8:b"}, t0 + milliseconds(400)).empty(), "fixture must keep one key dwelling");
-        const auto due = confirmation.Observe({"8:b"}, t0 + FarmMode::Dwell);
-        Expect(due.size() == 1 && due.front() == "8:b", "only the target that stayed in range may be marked");
-    }
-    {
-        // A clock that goes backwards must restart the dwell rather than produce an instant mark.
-        FarmMode::Confirmation confirmation;
-        confirmation.Observe({"8:a"}, t0 + milliseconds(1000));
-        Expect(confirmation.Observe({"8:a"}, t0).empty(), "a backwards clock must not mark anything");
-        Expect(confirmation.Observe({"8:a"}, t0 + FarmMode::Dwell).size() == 1,
-            "the dwell restarted at the earlier instant and must now be due");
-    }
     {
         FarmMode::Range::Apply(30);
         Expect(FarmMode::Range::Pixels() == 30, "the farming range must be settable");

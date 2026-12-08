@@ -3402,8 +3402,10 @@ void App::PublishPresentedOverlay(PresentedOverlayFrame frame) {
             const auto& source=*frame.source;const auto& player=source.routePlayer;
             observation.sessionId=player.sessionId;observation.sceneId=player.sceneId;
             observation.sourceFrameId=source.frameId;observation.capturedAt=source.capturedAt;
+            observation.maximumAge=source.maximumAge;
+            // 直接以小地图当前帧的新鲜度、可见性与可靠度为准，不再叠加额外的硬编码短过期门禁。
             observation.valid=frame.Fresh()&&frame.minimapVisible&&source.minimapMotion.reliable&&
-                player.Fresh(std::chrono::steady_clock::now())&&player.profileId==route.profileId&&
+                player.valid&&player.profileId==route.profileId&&
                 player.sceneId==route.active->sceneId&&overlayVisibility.Read()->AllowsMinimap(source.frameId)&&
                 DrawItemBase::IsMarkerGameFocused(hwnd);
             observation.distancePixels=AutoRoute::TargetDistancePixels(target.itemMapROC,
@@ -3543,7 +3545,8 @@ void App::PublishOverlayFrame(const CapturedFrame& requestedCapture, const MapVi
         playerCurrentSceneId,RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate,playerCurrentSceneId),
         routeFixCapturedAt,captured.capturedAt,routeVisualFix,
         frame.minimapVisible&&frame.minimapMotion.reliable&&frame.focused&&playerLocationLock.valid&&
-        playerLocationLock.sceneId==playerCurrentSceneId&&DrawItemBase::IsMarkerGameFocused(hwnd)};
+        playerLocationLock.sceneId==playerCurrentSceneId&&DrawItemBase::IsMarkerGameFocused(hwnd),
+        frame.maximumAge};
     RoutePlanningService::ObservePlayer(frame.routePlayer);
     const bool mapRequested = isOpenMap.load() && enabledMapShowItem.load();
     const bool minimapRequested = isExistMinMap.load() && !isOpenMap.load() && enabledMinMapShowItem.load();

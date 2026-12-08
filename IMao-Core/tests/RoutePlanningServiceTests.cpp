@@ -717,20 +717,20 @@ void VerifyFarmMode(){
     Check(keyOf("near-a").empty()==false&&keyOf("near-b").empty()==false&&keyOf("chest").empty()==false,
         "the farming fixture must hold every target it plans to check");
 
-    // One observation of the whole cluster from one player position, exactly as the overlay
-    // builds it: the current target plus every later target of the same route.
-    const auto observe=[&](double x){
+    // 构造与小地图渲染一致的靠近观测，支持指定源帧耗时与动态有效期。
+    const auto observe=[&](double x,std::chrono::milliseconds captureAge=0ms,std::chrono::milliseconds maxAge=500ms){
         const auto now=Clock::now();const auto seq=++sequence;
+        const auto capturedAt=now-captureAge;
         RoutePlanningService::UpdatePlayer({1,{x,0},"playerSnapshot",0,1,true});
         RoutePlanningService::SetPlayerAvailable(true);
-        RoutePlanningService::ObservePlayer({"local",1,1,seq,1,{x,0},now,now,true,true});
+        RoutePlanningService::ObservePlayer({"local",1,1,seq,1,{x,0},capturedAt,capturedAt,true,true,maxAge});
         const auto view=RoutePlanningService::View();
         if(!view.active||view.currentTargetIndex<0)return;
         AutoRoute::ProximityObservation value;
         value.profileId="local";value.routeId=view.active->id;
         value.targetKey=AutoRoute::Key(view.active->stops[view.currentTargetIndex]);
         value.sessionId=1;value.orderRevision=view.orderRevision;value.sourceFrameId=seq;
-        value.sceneId=1;value.capturedAt=now;value.presentedAt=now;value.valid=true;
+        value.sceneId=1;value.capturedAt=capturedAt;value.presentedAt=now;value.valid=true;value.maximumAge=maxAge;
         value.distancePixels=AutoRoute::TargetDistancePixels(view.active->stops[view.currentTargetIndex].itemMapROC,
             {x,0},{100,100},1,{});
         for(std::size_t index=static_cast<std::size_t>(view.currentTargetIndex);index<view.active->stops.size();++index){
@@ -740,15 +740,10 @@ void VerifyFarmMode(){
         }
         RoutePlanningService::ObserveProximity(value);
     };
-    const auto dwell=[&](double x,std::chrono::milliseconds total){
-        const auto until=Clock::now()+total;
-        do{observe(x);std::this_thread::sleep_for(60ms);}while(Clock::now()<until);
-    };
 
-    // Mode off: a full dwell sitting on a refreshable target still marks nothing. This is the
-    // promise the toolbar keeps printing whenever the mode is off.
+    // 模式关闭时，即使在目标范围内也不得自动标记。
     const auto baseline=RoutePlanningService::View().completed;
-    dwell(100,700ms);
+    observe(100);
     Check(RoutePlanningService::View().completed==baseline,
         "a full dwell with the farming mode off must mark nothing at all");
 
@@ -757,28 +752,23 @@ void VerifyFarmMode(){
     Check(RoutePlanningService::View().completed==baseline,"arming the mode must not mark anything by itself");
     const auto serialBefore=RoutePlanningService::View().farmNoticeSerial;
 
-    // One frame in range is not a decision: the player may be running past the point.
-    observe(100);
-    Check(!RoutePlanningService::View().completed.contains(keyOf("near-a")),
-        "one frame in range must not mark a target");
-
-    // A sustained dwell marks the refreshable targets of the cluster, and only those.
-    dwell(100,700ms);
+    // 回归验证：平衡模式 300ms 源帧龄（在 500ms 动态有效期内）进入范围时应立即自动标记当前目标，不再受 250ms 硬过期和 500ms 驻留计时阻塞。
+    observe(100,300ms,500ms);
     const auto after=RoutePlanningService::View();
     Check(after.completed.contains(keyOf("near-a"))&&!after.completed.contains(keyOf("near-b")),
-        "a dwell marks only the current target; the successor starts its own dwell");
+        "进入范围应立即标记当前可刷新目标，并留待下一帧推进后继目标");
     Check(!after.completed.contains(keyOf("chest")),
         "a target that is not a daily-refresh point must never be auto-marked");
     Check(!after.completed.contains(keyOf("far")),"a target out of range must not be marked");
     Check(after.farmNotice=="刷怪采集模式自动标记 1 个","the toolbar must report the batch it just marked");
     Check(after.farmNoticeSerial!=serialBefore,"a new batch must be distinguishable from the last one shown");
 
-    dwell(110,700ms);
-    Check(RoutePlanningService::View().completed.contains(keyOf("near-b")),"the successor completes after its own dwell");
+    // 回归验证：自定义慢速档位（如 800ms 源帧龄、1000ms 动态有效期）同样正常触发后继目标自动标记。
+    observe(110,800ms,1000ms);
+    Check(RoutePlanningService::View().completed.contains(keyOf("near-b")),"自定义慢速档位在帧有效期内应立即标记后继可刷新目标");
 
-    // The remaining target is the one-off collectible, so nothing further happens even though
-    // the player is standing inside its range.
-    dwell(120,700ms);
+    // 剩余目标为一次性收集物，进入范围也不得自动标记。
+    observe(120);
     Check(!RoutePlanningService::View().completed.contains(keyOf("chest")),
         "a route that ends on a collectible must not be advanced by the farming mode");
 

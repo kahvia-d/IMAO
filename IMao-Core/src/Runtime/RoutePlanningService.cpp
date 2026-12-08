@@ -97,7 +97,6 @@ struct Runtime {
     bool farmMode=false;
     std::string farmNotice;
     std::uint64_t farmNoticeSerial=0;
-    FarmMode::Confirmation farmConfirmation;
     std::atomic_uint64_t autoEpoch{1};
     std::uint64_t orderRevision=0;
     AutoRoute::StablePlayer stablePlayer;
@@ -132,7 +131,7 @@ std::string NewId(){
 }
 void InvalidateAutoLocked(bool clearComparison=false){
     auto& r=R();++r.autoEpoch;r.autoDirty=true;r.autoComputing=false;r.candidateTarget.clear();r.candidateSince={};
-    if(clearComparison){r.farmConfirmation.Reset();r.previousTarget.reset();r.nearConfirmation.Reset();r.proximity={};++r.orderRevision;}
+    if(clearComparison){r.previousTarget.reset();r.nearConfirmation.Reset();r.proximity={};++r.orderRevision;}
     r.autoWake.notify_all();
 }
 void InvalidateLocked(){auto& r=R();++r.epoch;r.pending.reset();r.computing=false;++r.revision;InvalidateAutoLocked();}
@@ -141,7 +140,7 @@ void StopNavigationLocked(){
     InvalidateAutoLocked(true);
     // Farming mode belongs to the navigation it was switched on for. Leaving the navigation
     // turns it off rather than letting it wait for a route the player has put away.
-    r.farmMode=false;r.farmConfirmation.Reset();r.farmNotice.clear();
+    r.farmMode=false;r.farmNotice.clear();
     r.enabled=false;r.pendingNew=false;r.tool="pan";
     for(auto& [scene,draft]:r.drafts)draft.preview.reset();
 }
@@ -360,7 +359,7 @@ void HandleHandDrawnLocked(const std::string& action,const Json& command){
         const auto plan=r.store->Load(r.profile,command.at("routeId").get<std::string>(),ResolveLocked);
         if(plan.sceneId!=r.scene)throw std::invalid_argument("请先在大地图打开路线所属区域："+Scene::SceneIdToName(plan.sceneId));
         ValidateTypedRoute(plan);r.handDraft.Edit(plan);r.handEditWasRunning=false;
-        if(r.active&&r.active->id==plan.id){r.handEditWasRunning=r.runRequested;r.runRequested=false;r.farmConfirmation.Reset();}
+        if(r.active&&r.active->id==plan.id){r.handEditWasRunning=r.runRequested;r.runRequested=false;}
         InvalidateLocked();r.enabled=false;r.tool="pan";r.handTypeChoosing=false;r.message="正在修改路线：点击加点，按住点位拖拽连线，Esc 结束编辑";return;
     }
     if(action=="handConnect"){
@@ -414,12 +413,12 @@ void HandleHandDrawnLocked(const std::string& action,const Json& command){
         if(!r.handDraft.Pending()&&!r.handDraft.Active())throw std::runtime_error("当前没有待保存的手绘路线");
         const bool restore=r.handEditWasRunning&&r.handDraft.EditingSaved()&&r.active&&r.active->id==r.handDraft.RouteId();
         InvalidateLocked();r.handDraft.Cancel();r.handTypeChoosing=false;r.handEditWasRunning=false;if(restore)r.runRequested=true;
-        r.farmConfirmation.Reset();r.message="已放弃本次手绘修改";return;
+        r.message="已放弃本次手绘修改";return;
     }
     if(action=="handCancel"){
         const bool restore=r.handEditWasRunning&&r.handDraft.EditingSaved()&&r.active&&r.active->id==r.handDraft.RouteId();
         InvalidateLocked();r.handDraft.Cancel();r.handTypeChoosing=false;r.handEditWasRunning=false;if(restore)r.runRequested=true;
-        r.farmConfirmation.Reset();r.message="已放弃本次手绘修改";return;
+        r.message="已放弃本次手绘修改";return;
     }
     if(action=="handUndo"){
         if(!r.handDraft.Active()&&!r.handDraft.Pending())throw std::runtime_error("当前没有正在绘制的手绘路线");
@@ -492,7 +491,7 @@ void HandleHandDrawnLocked(const std::string& action,const Json& command){
             r.saved=priorSaved;r.collections=priorCollections;throw;
         }
         if(original&&r.active&&r.active->id==plan.id){r.active=plan;r.skipHistory=plan.skipHistory;r.farmMode=plan.farmMode;r.runRequested=false;InvalidateAutoLocked(true);}
-        InvalidateLocked();r.handDraft.Cancel();r.handTypeChoosing=false;r.handEditWasRunning=false;r.farmConfirmation.Reset();
+        InvalidateLocked();r.handDraft.Cancel();r.handTypeChoosing=false;r.handEditWasRunning=false;
         RefreshCompletedLocked();
         // The drawing is saved, not started: the player asked to keep it, and quietly switching
         // what they are following would be a different decision than the one they made.
@@ -526,7 +525,7 @@ std::string NavigationLocked(){
 void ApplySavedRouteLocked(const AutoRoute::Plan& next,bool start){
     auto& r=R();r.store->Save(next,true);InvalidateLocked();r.active=next;r.runRequested=start;
     r.skipHistory=next.skipHistory;r.enabled=false;r.tool="pan";r.farmMode=next.farmMode;
-    r.farmConfirmation.Reset();r.farmNotice.clear();InvalidateAutoLocked(true);r.hasAutoPosition=false;
+    r.farmNotice.clear();InvalidateAutoLocked(true);r.hasAutoPosition=false;
     for(auto& [scene,draft]:r.drafts)if(draft.preview&&draft.preview->id==next.id)draft.preview.reset();
     RefreshCompletedLocked();
 }
@@ -535,7 +534,7 @@ void RotateCompletedRouteLocked(){
     const auto named=AutoRoute::NormalizeCollectionId(r.active->collection);
     const auto collection=AutoRoute::RouteCollections::Exists(r.collections,named)?named:std::string{AutoRoute::DefaultCollectionId};
     if(!r.collections.autoRotate.contains(collection)||!r.collections.autoRotate.at(collection))return;
-    r.runRequested=false;r.farmConfirmation.Reset();
+    r.runRequested=false;
     const auto found=r.collections.orders.find(collection);if(found==r.collections.orders.end())return;
     const auto order=found->second;const auto from=std::find_if(order.begin(),order.end(),[&](const auto& id){return AutoRoute::SameRouteId(id,current);});
     if(from==order.end())return;std::size_t broken=0;
@@ -676,7 +675,7 @@ void SyncProfileLocked(){
     }
     InvalidateLocked();r.profile=profile;r.enabled=false;r.pendingNew=false;r.drafts.clear();r.active.reset();r.skipHistory.clear();
     InvalidateAutoLocked(true);r.stablePlayer.Reset();r.hasAutoPosition=false;
-    r.farmMode=false;r.farmConfirmation.Reset();r.farmNotice.clear();
+    r.farmMode=false;r.farmNotice.clear();
     // The other profile's collections must not survive the switch even if reading the new index
     // fails below: a list built from the wrong profile's collections would look like data loss.
     r.collections={};r.currentCollection=AutoRoute::DefaultCollectionId;r.saved=Json::array();r.deletionRecoveryPending=true;
@@ -693,7 +692,7 @@ void SyncProfileLocked(){
             // resumes, because the mode itself only acts while the navigation is running.
             r.farmMode=r.active->farmMode;}}
     catch(const std::exception& e){r.message=std::string("自动路线暂停：")+e.what();r.active.reset();}
-    r.farmConfirmation.Reset();r.farmNotice.clear();
+    r.farmNotice.clear();
     RefreshCompletedLocked();
 }
 void RememberSelectionLocked(Draft& draft){
@@ -772,8 +771,9 @@ bool ProximityValidLocked(Clock::time_point now){
     const auto& r=R();const auto& p=r.proximity;const int target=TargetIndexLocked();
     return p.valid&&r.active&&target>=0&&p.profileId==r.profile&&p.routeId==r.active->id&&
         p.orderRevision==r.orderRevision&&p.targetKey==AutoRoute::Key(r.active->stops[target])&&
-        p.sceneId==r.active->sceneId&&p.sessionId==r.stablePlayer.last.sessionId&&
-        now>=p.capturedAt&&now-p.capturedAt<=AutoRoute::CaptureLifetime&&now>=p.presentedAt&&
+        p.sceneId==r.active->sceneId&&
+        (r.stablePlayer.last.sessionId==0||p.sessionId==r.stablePlayer.last.sessionId)&&
+        now>=p.capturedAt&&now-p.capturedAt<=p.EffectiveMaximumAge()&&now>=p.presentedAt&&
         now-p.presentedAt<std::chrono::milliseconds(100)&&std::isfinite(p.distancePixels);
 }
 void AutoWorker(){
@@ -1151,7 +1151,7 @@ void RoutePlanningService::MapClosed(){
 }
 void RoutePlanningService::CaptureMapStart(const AutoRoute::Start& start){
     auto& r=R();{std::scoped_lock lock(r.mutex);r.mapStart=start;r.playerAvailable=false;
-        r.stablePlayer.Reset();r.proximity={};r.nearConfirmation.Reset();r.farmConfirmation.Reset();
+        r.stablePlayer.Reset();r.proximity={};r.nearConfirmation.Reset();
         InvalidateLocked();
         // A generated preview has an explicit fixed start. Only unsolved drafts
         // adopt the new map-entry position; the active route is never rewritten.
@@ -1160,11 +1160,11 @@ void RoutePlanningService::CaptureMapStart(const AutoRoute::Start& start){
         ++r.revision;}Emit();
 }
 void RoutePlanningService::UpdatePlayer(const AutoRoute::Start& position){
-    auto& r=R();bool changed;{std::scoped_lock lock(r.mutex);const auto before=NavigationLocked();r.player=position;r.playerAvailable=position.valid;if(!position.valid)r.farmConfirmation.Reset();
+    auto& r=R();bool changed;{std::scoped_lock lock(r.mutex);const auto before=NavigationLocked();r.player=position;r.playerAvailable=position.valid;
         changed=before!=NavigationLocked();if(changed)++r.revision;}if(changed)Emit();
 }
 void RoutePlanningService::SetPlayerAvailable(bool available){
-    auto& r=R();bool changed;{std::scoped_lock lock(r.mutex);const auto before=NavigationLocked();r.playerAvailable=available&&r.player.valid;if(!r.playerAvailable)r.farmConfirmation.Reset();
+    auto& r=R();bool changed;{std::scoped_lock lock(r.mutex);const auto before=NavigationLocked();r.playerAvailable=available&&r.player.valid;
         changed=before!=NavigationLocked();if(changed)++r.revision;}if(changed)Emit();
 }
 void RoutePlanningService::SetGapFillModeEnabled(bool enabled){
@@ -1186,7 +1186,7 @@ void RoutePlanningService::ObservePlayer(const AutoRoute::PlayerObservation& obs
     r.stablePlayer.Observe(next,Clock::now());
     if(had&&(!r.stablePlayer.count||prior.sessionId!=next.sessionId||prior.sceneId!=next.sceneId||
         prior.continuityGeneration!=next.continuityGeneration)){
-        InvalidateAutoLocked();r.proximity={};r.nearConfirmation.Reset();r.farmConfirmation.Reset();
+        InvalidateAutoLocked();r.proximity={};r.nearConfirmation.Reset();
     }
 }
 void RoutePlanningService::ObserveProximity(const AutoRoute::ProximityObservation& observation){
@@ -1197,17 +1197,19 @@ void RoutePlanningService::ObserveProximity(const AutoRoute::ProximityObservatio
         if(!r.active||target<0||observation.profileId!=r.profile||observation.routeId!=r.active->id||
             observation.orderRevision!=r.orderRevision||observation.targetKey!=AutoRoute::Key(r.active->stops[target]))return;
         r.proximity=observation;const auto now=Clock::now();
-        r.proximity.valid=r.proximity.valid&&r.stablePlayer.last.Fresh(now)&&ProximityValidLocked(now);
+        const bool proximityValid=ProximityValidLocked(now);
+        r.proximity.valid=r.proximity.valid&&r.stablePlayer.last.Fresh(now)&&proximityValid;
         if(r.nearConfirmation.Observe(r.proximity,now)&&r.previousTarget){
-            r.previousTarget.reset();++r.orderRevision;++r.revision;r.proximity={};r.nearConfirmation.Reset();r.farmConfirmation.Reset();changed=true;
+            r.previousTarget.reset();++r.orderRevision;++r.revision;r.proximity={};r.nearConfirmation.Reset();changed=true;
         }
-        const auto& item=r.active->stops[target];const auto key=AutoRoute::Key(item);
+        const auto& item=r.active->stops[target];
         const bool eligible=AutoRoute::IsFreeStop(item)?item.freeCategory==FreePointCategory::Daily:
             DrawItemBase::IsRefreshablePoint(item.nameId)||DrawItemBase::IsRefreshablePointId(item.itemId);
-        const bool inRange=r.farmMode&&NavigationLocked()=="navigating"&&r.proximity.valid&&eligible&&
+        // 刷怪采集直接以当前小地图帧的可靠性与动态有效期为准，进入触发范围即自动标记。
+        const bool inRange=r.farmMode&&NavigationLocked()=="navigating"&&proximityValid&&eligible&&
             !(r.handDraft.EditingSaved()&&r.handDraft.RouteId()==r.active->id)&&
-            std::isfinite(r.proximity.distancePixels)&&r.proximity.distancePixels<FarmMode::Range::Pixels();
-        if(!r.farmConfirmation.Observe(inRange?std::vector<std::string>{key}:std::vector<std::string>{},now).empty()){
+            std::isfinite(observation.distancePixels)&&observation.distancePixels<FarmMode::Range::Pixels();
+        if(inRange){
             // Persistence does not publish while this lock owns the current target identity.
             try {
                 profile=r.profile;freePoint=AutoRoute::IsFreeStop(item);
@@ -1215,7 +1217,7 @@ void RoutePlanningService::ObserveProximity(const AutoRoute::ProximityObservatio
                 if(result.value("accepted",false))completion=result.at("data").at("point");
                 else r.message=result.value("message",std::string{"自动完成保存失败"});
             }catch(const std::exception& error){r.message=error.what();}
-            r.farmConfirmation.Reset();++r.revision;changed=true;
+            ++r.revision;changed=true;
             if(!completion.is_null()){r.farmNotice="刷怪采集模式自动标记 1 个";++r.farmNoticeSerial;}
         }
     }
@@ -1302,7 +1304,7 @@ Json RoutePlanningService::Command(const Json& command){
             RefreshCompletedLocked();r.store->Save(plan,true);r.active=plan;r.skipHistory.clear();r.runRequested=true;r.enabled=false;r.tool="pan";
             // The route brings its own farming setting: a route built to sweep monsters and
             // herbs switches the mode on by itself every time it is started again.
-            r.farmMode=r.active->farmMode;r.farmConfirmation.Reset();r.farmNotice.clear();
+            r.farmMode=r.active->farmMode;r.farmNotice.clear();
             InvalidateAutoLocked(true);r.hasAutoPosition=false;
             draft.preview.reset();
             ReloadSavedLocked();r.message="自动路线已保存到「"+CollectionNameLocked(plan.collection)+"」并开始导航";
@@ -1611,9 +1613,9 @@ Json RoutePlanningService::Command(const Json& command){
             StructuredLogger::Record("info","routes","route-bundle-imported",
                 "mode="+mode+" collectionId="+target+" routes="+std::to_string(written)+
                 " skipped="+std::to_string(skipped)+" path="+AutoRoute::Utf8Text(path));
-        }else if(action=="pause"){r.runRequested=false;r.farmConfirmation.Reset();InvalidateAutoLocked();r.message="导航已暂停；如需隐藏并结束路线，请退出导航";}
+        }else if(action=="pause"){r.runRequested=false;InvalidateAutoLocked();r.message="导航已暂停；如需隐藏并结束路线，请退出导航";}
         else if(action=="resume"){
-            if(!r.active)throw std::runtime_error("请先加载或生成路线");if(r.handDraft.EditingSaved()&&r.handDraft.RouteId()==r.active->id)throw std::runtime_error("请先保存或放弃当前路线修改");InvalidateLocked();r.farmConfirmation.Reset();r.runRequested=true;r.enabled=false;r.tool="pan";r.message="已继续导航";
+            if(!r.active)throw std::runtime_error("请先加载或生成路线");if(r.handDraft.EditingSaved()&&r.handDraft.RouteId()==r.active->id)throw std::runtime_error("请先保存或放弃当前路线修改");InvalidateLocked();r.runRequested=true;r.enabled=false;r.tool="pan";r.message="已继续导航";
         }else if(action=="skip"||action=="undoSkip"){
             if(!r.active)throw std::runtime_error("当前没有活动路线");auto next=*r.active;std::string key;
             if(action=="skip"){const int target=TargetIndexLocked();if(target<0)throw std::runtime_error("路线已结束");key=AutoRoute::Key(next.stops[target]);next.skipped.insert(key);}
@@ -1633,7 +1635,7 @@ Json RoutePlanningService::Command(const Json& command){
                 auto next=*r.active;next.farmMode=enabled;
                 r.store->Save(next,false);
                 r.active=std::move(next);
-                r.farmMode=enabled;r.farmConfirmation.Reset();r.farmNotice.clear();
+                r.farmMode=enabled;r.farmNotice.clear();
             }
             r.message=enabled?"刷怪采集模式已开启：走到路线目标附近会自动标记采集物和敌人（已记在这条路线上）":
                 "刷怪采集模式已关闭：路线目标仍需手动标记完成";
@@ -1681,7 +1683,7 @@ Json RoutePlanningService::Command(const Json& command){
             if(!r.active||!command.contains("routeId")||!command.value("confirmed",false))throw std::runtime_error("请先选择路线并确认重置");
             if(r.handDraft.Active()||r.handDraft.Pending()||r.computing)throw std::runtime_error("请先完成路线编辑或计算，再重置完成状态");
             if(!std::any_of(r.active->stops.begin(),r.active->stops.end(),DailyResettable))throw std::runtime_error("当前路线没有可重置的点位");
-            const auto reconcile=[&]{RefreshCompletedLocked();InvalidateAutoLocked(true);r.farmConfirmation.Reset();};
+            const auto reconcile=[&]{RefreshCompletedLocked();InvalidateAutoLocked(true);};
             std::size_t changed=0;
             try{changed=DrawItemBase::ResetRouteDailyCompletions(r.profile,Scene::SceneIdToName(r.active->sceneId),r.active->stops);}
             catch(...){reconcile();throw;}

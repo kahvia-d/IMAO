@@ -10,7 +10,7 @@ using ReplanClock = std::chrono::steady_clock;
 inline constexpr auto ReplanPeriod = std::chrono::milliseconds(2000);
 inline constexpr auto TargetSwitchCooldown = std::chrono::milliseconds(8000);
 inline constexpr auto PlayerFixLifetime = std::chrono::milliseconds(750);
-inline constexpr auto CaptureLifetime = std::chrono::milliseconds(250);
+inline constexpr auto DefaultCaptureMaximumAge = std::chrono::milliseconds(500);
 inline constexpr double NearbyPixels = 10.0;
 
 // Empty result permits the switch; nonempty results are user-visible wait states.
@@ -39,10 +39,17 @@ struct PlayerObservation {
     Coordinate roc;
     ReplanClock::time_point fixCapturedAt{}, latestCaptureAt{};
     bool visual = false, valid = false;
+    // 跟随小地图当前帧的动态有效期，避免平衡或自定义慢速档位被硬编码阈值误判过期。
+    std::chrono::milliseconds maximumAge = DefaultCaptureMaximumAge;
+    std::chrono::milliseconds EffectiveMaximumAge() const {
+        return maximumAge > std::chrono::milliseconds::zero() ? maximumAge : DefaultCaptureMaximumAge;
+    }
     bool Fresh(ReplanClock::time_point now) const {
+        const auto captureAgeLimit = EffectiveMaximumAge();
+        const auto fixAgeLimit = PlayerFixLifetime > captureAgeLimit ? PlayerFixLifetime : captureAgeLimit;
         return valid && visual && sessionId && fixSequence && sceneId > 0 &&
             std::isfinite(roc.x) && std::isfinite(roc.y) && now >= fixCapturedAt && now >= latestCaptureAt &&
-            now - fixCapturedAt <= PlayerFixLifetime && now - latestCaptureAt <= CaptureLifetime;
+            now - fixCapturedAt <= fixAgeLimit && now - latestCaptureAt <= captureAgeLimit;
     }
 };
 struct ProximityObservation {
@@ -52,6 +59,11 @@ struct ProximityObservation {
     ReplanClock::time_point capturedAt{}, presentedAt{};
     double distancePixels = std::numeric_limits<double>::infinity();
     bool valid = false;
+    // 跟随小地图源帧动态有效期（至少 500ms 或 2 倍更新周期）。
+    std::chrono::milliseconds maximumAge = DefaultCaptureMaximumAge;
+    std::chrono::milliseconds EffectiveMaximumAge() const {
+        return maximumAge > std::chrono::milliseconds::zero() ? maximumAge : DefaultCaptureMaximumAge;
+    }
     // The current target and every later target of the same route, each with its own
     // distance, measured from the one position the frame was based on. The farming mode
     // needs the whole cluster the player is standing in, not only the head of the route,
@@ -71,10 +83,11 @@ struct StablePlayer {
     void Reset() { last = {}; since = {}; count = 0; }
     void Observe(const PlayerObservation& p, ReplanClock::time_point now) {
         if (!p.Fresh(now)) { Reset(); return; }
+        const auto maxGap = p.EffectiveMaximumAge();
         const bool same = count && last.profileId == p.profileId && last.sessionId == p.sessionId &&
             last.sceneId == p.sceneId && last.continuityGeneration == p.continuityGeneration &&
             p.fixSequence >= last.fixSequence && p.fixCapturedAt >= last.fixCapturedAt &&
-            p.fixCapturedAt - last.fixCapturedAt <= CaptureLifetime;
+            p.fixCapturedAt - last.fixCapturedAt <= maxGap;
         if (!same) { count = 1; since = p.fixCapturedAt; }
         else if (last.fixSequence != p.fixSequence) ++count;
         last = p;
@@ -89,13 +102,14 @@ struct NearbyConfirmation {
     bool nearby = false;
     void Reset() { *this = {}; }
     bool Observe(const ProximityObservation& p, ReplanClock::time_point now) {
+        const auto maxAge = p.EffectiveMaximumAge();
         if (!p.valid || !p.sourceFrameId || !std::isfinite(p.distancePixels) || p.distancePixels < 0 ||
-            now < p.capturedAt || now < p.presentedAt || now - p.capturedAt > CaptureLifetime ||
+            now < p.capturedAt || now < p.presentedAt || now - p.capturedAt > maxAge ||
             now - p.presentedAt >= std::chrono::milliseconds(100) || p.distancePixels >= NearbyPixels) {
             Reset(); return false;
         }
         if (p.sourceFrameId == frameId) return nearby && last - since >= std::chrono::milliseconds(500);
-        if (!nearby || p.sourceFrameId < frameId || p.capturedAt <= last || p.capturedAt - last > CaptureLifetime)
+        if (!nearby || p.sourceFrameId < frameId || p.capturedAt <= last || p.capturedAt - last > maxAge)
             since = p.capturedAt;
         nearby = true; frameId = p.sourceFrameId; last = p.capturedAt;
         return last - since >= std::chrono::milliseconds(500);
