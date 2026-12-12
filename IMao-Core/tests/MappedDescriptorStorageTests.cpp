@@ -19,6 +19,26 @@ int main() {
     std::filesystem::create_directories(directory);
     try {
         CheckDistinctRows(check);
+        for (const int type : { CV_8UC1, CV_32FC1 }) {
+            MappedDescriptorStorage::Batch batch(directory);
+            cv::Mat expected, output; std::string error;
+            for (int n : {1, 9, 5200, 31}) {
+                cv::Mat storage(n, 143, type);
+                cv::randu(storage, 0, 90);
+                auto part = storage.colRange(3, 131);
+                expected.push_back(part);
+                check(batch.Append(part, error), "streamed descriptor shard verifies before release");
+                storage.setTo(cv::Scalar::all(0));
+            }
+            check(batch.Finish(output, error) && MappedDescriptorStorage::IsMapped(output) &&
+                output.isContinuous() && cv::norm(expected, output, cv::NORM_INF) == 0,
+                "one verified view preserves shard order, padding and exact bytes after releasing sources");
+            check(!batch.Finish(output, error) && !error.empty(), "completed writer cannot publish twice");
+            MappedDescriptorStorage::Batch rejected(directory);
+            check(rejected.Append(expected, error) && !rejected.Append(expected.colRange(0,127),error) &&
+                !error.empty() && !rejected.Finish(output,error) && cv::norm(expected,output,cv::NORM_INF) == 0,
+                "invalid shard cannot publish a partial mapping or destroy a good output");
+        }
         {
             cv::Mat warm(65536, 256, CV_8UC1, cv::Scalar(73)), idle;
             std::string error;

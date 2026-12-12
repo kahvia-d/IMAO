@@ -104,18 +104,27 @@ KuroTileFeaturePackStatus Failure(KuroTileFeaturePackStatus status, const std::s
 }
 }
 
-std::vector<KuroTileFeaturePackStatus> KuroTileFeaturePack::LoadRegistered(const std::string& featureDataRoot, bool keepQuantized) {
+std::vector<KuroTileFeaturePackStatus> KuroTileFeaturePack::LoadRegistered(const std::string& featureDataRoot,
+    bool keepQuantized, const Consumer& consume) {
+    std::vector<KuroTileFeaturePackStatus> result;
+    auto add = [&](KuroTileFeaturePackStatus status) {
+        if (consume) consume(status);
+        result.push_back(std::move(status));
+    };
     if (ResourceSnapshotContext::Configured()) {
-        std::vector<KuroTileFeaturePackStatus> result;
         for (const auto& package : ResourceSnapshotContext::Snapshot().at("packages")) {
             if (package.at("kind") == "tile")
-                result.push_back(LoadDirectory(ResourceSnapshotContext::Path(package.at("directory").get<std::string>()), keepQuantized));
+                add(LoadDirectory(ResourceSnapshotContext::Path(package.at("directory").get<std::string>()), keepQuantized));
         }
         return result;
     }
     const std::filesystem::path featureRoot(featureDataRoot);
     const auto registryPath = featureRoot / "kuro-tile-packs.json";
-    if (!std::filesystem::exists(registryPath)) return { LoadPack(featureDataRoot, "Dreamzhou", keepQuantized) };
+    if (!std::filesystem::exists(registryPath)) {
+        add(LoadPack(featureDataRoot, "Dreamzhou", keepQuantized));
+        return result;
+    }
+    std::vector<std::string> directories;
     try {
         std::ifstream input(registryPath);
         if (!input) throw std::runtime_error("tile-pack registry cannot be opened");
@@ -123,17 +132,13 @@ std::vector<KuroTileFeaturePackStatus> KuroTileFeaturePack::LoadRegistered(const
         if (registry.value("formatVersion", 0) != 1 || !registry.contains("packs") || !registry.at("packs").is_array()) {
             throw std::runtime_error("tile-pack registry format is invalid");
         }
-        std::vector<std::string> directories;
-        std::vector<KuroTileFeaturePackStatus> result;
         for (const auto& value : registry.at("packs")) {
             const std::string directory = value.get<std::string>();
             if (!IsSafeDirectoryName(directory) || std::find(directories.begin(), directories.end(), directory) != directories.end()) {
                 throw std::runtime_error("tile-pack registry contains an invalid or duplicate directory");
             }
             directories.push_back(directory);
-            result.push_back(LoadPack(featureDataRoot, directory, keepQuantized));
         }
-        return result;
     }
     catch (const std::exception& exception) {
         KuroTileFeaturePackStatus status;
@@ -142,6 +147,8 @@ std::vector<KuroTileFeaturePackStatus> KuroTileFeaturePack::LoadRegistered(const
         status.error = exception.what();
         return { std::move(status) };
     }
+    for (const auto& directory : directories) add(LoadPack(featureDataRoot, directory, keepQuantized));
+    return result;
 }
 
 KuroTileFeaturePackStatus KuroTileFeaturePack::LoadPack(const std::string& featureDataRoot,

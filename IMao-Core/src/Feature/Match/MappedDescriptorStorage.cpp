@@ -65,10 +65,7 @@ bool Write(HANDLE file, const unsigned char* data, size_t bytes, std::string& er
     }
     return true;
 }
-bool Build(const cv::Mat& source, cv::Mat& output, std::string& error, const std::filesystem::path& directory) {
-    if (source.empty() || source.dims != 2 || (source.type() != CV_8UC1 && source.type() != CV_32FC1)) {
-        error = "descriptor mapping requires nonempty 2D uint8/float32 rows"; return false;
-    }
+bool Open(std::unique_ptr<Mapping>& owner, std::string& error, const std::filesystem::path& directory) {
     std::filesystem::path root = directory;
     if (root.empty()) {
         wchar_t buffer[MAX_PATH + 1]{};
@@ -85,31 +82,35 @@ bool Build(const cv::Mat& source, cv::Mat& output, std::string& error, const std
     name += L".tmp";
     const auto filename = root / name;
     if (filename.native().size() >= MAX_PATH) { error = "descriptor temporary path is too long"; return false; }
-    auto owner = std::make_unique<Mapping>();
+    owner = std::make_unique<Mapping>();
     // Atomic creation with DELETE_ON_CLOSE: even abrupt process exit cannot
     // leave a file created before a later ownership/open step.
     owner->file = CreateFileW(filename.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE,
         nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (owner->file == INVALID_HANDLE_VALUE) { error = WinError("descriptor file create"); return false; }
+    return true;
+}
+bool WriteVerified(Mapping& mapping, const cv::Mat& source, std::string& error) {
     const size_t rowBytes = source.cols * source.elemSize();
-    owner->bytes = source.total() * source.elemSize();
+    const size_t bytes = source.total() * source.elemSize();
     if (source.isContinuous()) {
-        if (!Write(owner->file, source.data, owner->bytes, error)) return false;
+        if (!Write(mapping.file, source.data, bytes, error)) return false;
     } else {
         for (int row = 0; row < source.rows; ++row)
-            if (!Write(owner->file, source.ptr(row), rowBytes, error)) return false;
+            if (!Write(mapping.file, source.ptr(row), rowBytes, error)) return false;
     }
-    if (!FlushFileBuffers(owner->file)) { error = WinError("descriptor flush"); return false; }
+    if (!FlushFileBuffers(mapping.file)) { error = WinError("descriptor flush"); return false; }
     LARGE_INTEGER beginning{};
-    if (!SetFilePointerEx(owner->file, beginning, nullptr, FILE_BEGIN)) { error = WinError("descriptor verify seek"); return false; }
+    beginning.QuadPart = static_cast<LONGLONG>(mapping.bytes);
+    if (!SetFilePointerEx(mapping.file, beginning, nullptr, FILE_BEGIN)) { error = WinError("descriptor verify seek"); return false; }
     // Verify every byte before exposing a read-only view. No resource-file hash
     // or global row identity changes; noncontinuous inputs are packed row-wise.
-    std::vector<unsigned char> check(std::min<size_t>(owner->bytes, 1024 * 1024));
+    std::vector<unsigned char> check(std::min<size_t>(bytes, 1024 * 1024));
     size_t offset = 0;
-    while (offset < owner->bytes) {
-        const DWORD chunk = static_cast<DWORD>(std::min(check.size(), owner->bytes - offset));
+    while (offset < bytes) {
+        const DWORD chunk = static_cast<DWORD>(std::min(check.size(), bytes - offset));
         DWORD received = 0;
-        if (!ReadFile(owner->file, check.data(), chunk, &received, nullptr) || received != chunk) { error = WinError("descriptor verify read"); return false; }
+        if (!ReadFile(mapping.file, check.data(), chunk, &received, nullptr) || received != chunk) { error = WinError("descriptor verify read"); return false; }
         size_t compared = 0;
         while (compared < chunk) {
             const size_t at = offset + compared, row = at / rowBytes, column = at % rowBytes;
@@ -121,11 +122,15 @@ bool Build(const cv::Mat& source, cv::Mat& output, std::string& error, const std
         }
         offset += chunk;
     }
+    mapping.bytes += bytes;
+    return true;
+}
+bool Publish(std::unique_ptr<Mapping> owner, int rows, int cols, int type, cv::Mat& output, std::string& error) {
     owner->section = CreateFileMappingW(owner->file, nullptr, PAGE_READONLY, 0, 0, nullptr);
     if (!owner->section) { error = WinError("descriptor file mapping"); return false; }
     owner->view = MapViewOfFile(owner->section, FILE_MAP_READ, 0, 0, 0);
     if (!owner->view) { error = WinError("descriptor read-only view"); return false; }
-    cv::Mat mapped(source.rows, source.cols, source.type(), owner->view);
+    cv::Mat mapped(rows, cols, type, owner->view);
     auto data = std::make_unique<cv::UMatData>(&StorageAllocator());
     data->data = data->origdata = static_cast<unsigned char*>(owner->view);
     data->size = owner->bytes;
@@ -140,13 +145,53 @@ bool Build(const cv::Mat& source, cv::Mat& output, std::string& error, const std
     return true;
 }
 }
-bool Create(const cv::Mat& source, cv::Mat& output, std::string& error, const std::filesystem::path& directory) {
+struct Batch::State {
+    std::filesystem::path directory;
+    std::unique_ptr<Mapping> owner;
+    int rows = 0, cols = 0, type = -1;
+};
+Batch::Batch(const std::filesystem::path& directory) : state_(std::make_unique<State>()) {
+    state_->directory = directory;
+}
+Batch::~Batch() = default;
+
+bool Batch::Append(const cv::Mat& source, std::string& error) {
     error.clear();
     try {
-        if (Build(source, output, error, directory)) return true;
+        if (!state_) error = "descriptor batch is closed";
+        else if (source.empty() || source.dims != 2 || (source.type() != CV_8UC1 && source.type() != CV_32FC1))
+            error = "descriptor mapping requires nonempty 2D uint8/float32 rows";
+        else if (state_->rows && (state_->cols != source.cols || state_->type != source.type()))
+            error = "incompatible descriptor shard";
+        else if (source.rows > (std::numeric_limits<int>::max)() - state_->rows)
+            error = "descriptor row count exceeds OpenCV limits";
+        else if ((state_->owner || Open(state_->owner, error, state_->directory)) &&
+                 WriteVerified(*state_->owner, source, error)) {
+            state_->rows += source.rows;
+            state_->cols = source.cols;
+            state_->type = source.type();
+            return true;
+        }
+    } catch (const std::exception& e) { error = std::string("descriptor append: ") + e.what(); }
+    state_.reset();
+    failures.fetch_add(1);
+    return false;
+}
+
+bool Batch::Finish(cv::Mat& output, std::string& error) {
+    error.clear();
+    auto batch = std::move(state_);
+    try {
+        if (!batch || !batch->rows) error = "descriptor batch is empty or closed";
+        else if (Publish(std::move(batch->owner), batch->rows, batch->cols, batch->type, output, error)) return true;
     } catch (const std::exception& e) { error = std::string("descriptor mapping: ") + e.what(); }
     failures.fetch_add(1);
     return false;
+}
+
+bool Create(const cv::Mat& source, cv::Mat& output, std::string& error, const std::filesystem::path& directory) {
+    Batch batch(directory);
+    return batch.Append(source, error) && batch.Finish(output, error);
 }
 bool IsMapped(const cv::Mat& image) noexcept { return image.u && image.u->currAllocator == &StorageAllocator(); }
 bool ReopenIdleView(cv::Mat& image, std::string& error) {

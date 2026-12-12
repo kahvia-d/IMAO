@@ -25,6 +25,50 @@ long long ElapsedMilliseconds(const std::chrono::steady_clock::time_point start)
         std::chrono::steady_clock::now() - start).count();
 }
 
+// Tile-only layouts can write one verified shard at a time. Legacy atlases,
+// heterogeneous descriptor types and unavailable temporary storage retain the
+// ordinary merge path, including its conversion and heap fallback rules.
+std::vector<KuroTileFeaturePackStatus> LoadRuntimeTiles(const std::string& root, bool stream,
+    std::stop_token stopToken, ImageFeatureData& combined) {
+    if (stream) {
+        MappedDescriptorStorage::Batch batch;
+        ImageFeatureData staged;
+        size_t totalRows = 0;
+        std::string fallback;
+        auto packs = KuroTileFeaturePack::LoadRegistered(root, true, [&](KuroTileFeaturePackStatus& pack) {
+            if (stopToken.stop_requested()) throw std::runtime_error("feature preload cancelled");
+            if (!pack.loaded || !pack.runtimeApproved || !fallback.empty()) return;
+            auto& source = pack.featureData;
+            if (source.imgKeypoints.size() > static_cast<size_t>((std::numeric_limits<int>::max)()) -
+                totalRows) throw std::runtime_error("tile descriptor row count overflow");
+            if (!batch.Append(source.imgDescriptors, fallback)) return;
+            const auto base = static_cast<int>(totalRows);
+            for (const auto& encoding : source.descriptorEncoding)
+                staged.descriptorEncoding.push_back({base + encoding.endRow, encoding.scale, encoding.offset});
+            totalRows += source.imgKeypoints.size();
+            source.imgDescriptors.release();
+        });
+        if (fallback.empty() && !totalRows) return packs;
+        if (fallback.empty() && batch.Finish(staged.imgDescriptors, fallback)) {
+            // Grow once at the exact final size. These keypoints stay resident
+            // for the lifetime of the shared retrieval index.
+            staged.imgKeypoints.reserve(totalRows);
+            for (auto& pack : packs) {
+                if (!pack.loaded || !pack.runtimeApproved) continue;
+                auto& points = pack.featureData.imgKeypoints;
+                staged.imgKeypoints.insert(staged.imgKeypoints.end(), points.begin(), points.end());
+                pack.featureData.Release();
+            }
+            combined = std::move(staged);
+            return packs;
+        }
+        // Never publish incomplete storage. Re-read the local packs through
+        // the same integrity checks after releasing this attempt's owners.
+        Diagnostics::Record("descriptor-stream-fallback", "mode=local-batch error=" + fallback);
+    }
+    return KuroTileFeaturePack::LoadRegistered(root, true);
+}
+
 bool MergeVisualShard(MapVisualIndex& base, const MapVisualIndex& shard,
     std::uint32_t featureRowBase, std::string& error) {
     // Every shard is built against the one shared vocabulary, so the first shard of a layout
@@ -236,9 +280,15 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
 
         RuntimeStatus::SetMessage("正在加载扩展地图特征包，请稍候");
         const auto kuroLoadStart = std::chrono::steady_clock::now();
-        const auto kuroPacks = KuroTileFeaturePack::LoadRegistered(featureRoot.string(), true);
+        wchar_t mappingFlag[4]{};
+        const bool mappingDisabled = GetEnvironmentVariableW(L"IMAO_DESCRIPTOR_MAPPING", mappingFlag, 4) == 1 && mappingFlag[0] == L'0';
+        ImageFeatureData streamed;
+        const auto kuroPacks = LoadRuntimeTiles(featureRoot.string(), !mappingDisabled && !baselineRows &&
+            loaded->map.imgDescriptors.empty(), stopToken, streamed);
+        const bool streamReady = !streamed.imgDescriptors.empty();
         Diagnostics::Record("resource-load", "stage=kuro-feature-packs durationMs=" +
-            std::to_string(ElapsedMilliseconds(kuroLoadStart)) + " packs=" + std::to_string(kuroPacks.size()));
+            std::to_string(ElapsedMilliseconds(kuroLoadStart)) + " packs=" + std::to_string(kuroPacks.size()) +
+            " streamed=" + std::to_string(streamReady));
         std::vector<const ImageFeatureData*> mapFeatureAdditions;
         std::uint32_t mergedFeatureRows = static_cast<std::uint32_t>(loaded->map.imgKeypoints.size());
         const auto approvedKuroPackCount = static_cast<std::size_t>(std::count_if(
@@ -251,6 +301,7 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
                 ++loadedKuroPack;
                 RuntimeStatus::SetMessage("正在整合扩展地图索引：" + kuro.directoryName + "（" +
                     std::to_string(loadedKuroPack) + "/" + std::to_string(approvedKuroPackCount) + "）");
+                const auto packRows = static_cast<std::uint32_t>(kuro.keypointCount);
                 const auto kuroMergeStart = std::chrono::steady_clock::now();
                 const auto rowBase = mergedFeatureRows;
                 MapVisualIndex shard;
@@ -258,7 +309,7 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
                 std::string shardError;
                 const bool shardReady =
                     MapVisualIndexCodec::Load(kuro.directoryPath / "visual-index.imx",
-                        kuro.sourceSha256, static_cast<std::uint32_t>(kuro.featureData.imgKeypoints.size()),
+                        kuro.sourceSha256, packRows,
                         shard, shardError, nullptr, vocabularySource) &&
                     MergeVisualShard(loaded->visualIndex, shard, rowBase, shardError);
                 if (!shardReady) {
@@ -273,17 +324,17 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
                     // repository would report no visual index at all and disable locating.
                     loaded->visualIndexReady = true;
                 }
-                if (kuro.featureData.imgKeypoints.size() >
+                if (packRows >
                     std::numeric_limits<std::uint32_t>::max() - mergedFeatureRows) {
                     throw std::runtime_error("Kuro tile feature row count overflow");
                 }
                 ApplyLegacyFeatureExclusions(*loaded, kuro.directoryPath / "manifest.json", sourceImfSha, baselineRows);
-                mapFeatureAdditions.push_back(&kuro.featureData);
-                mergedFeatureRows += static_cast<std::uint32_t>(kuro.featureData.imgKeypoints.size());
+                if (!streamReady) mapFeatureAdditions.push_back(&kuro.featureData);
+                mergedFeatureRows += packRows;
                 Diagnostics::Record("kuro-tile-feature-index", "id=" + kuro.packId +
                     " durationMs=" + std::to_string(ElapsedMilliseconds(kuroMergeStart)) +
                     " visualIndexReady=" + std::to_string(shardReady) +
-                    " keypoints=" + std::to_string(kuro.featureData.imgKeypoints.size()) +
+                    " keypoints=" + std::to_string(packRows) +
                     " error=" + shardError);
             }
             Diagnostics::Record("kuro-tile-feature-pack", "id=" + kuro.packId +
@@ -295,6 +346,12 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
         }
 
         RuntimeStatus::SetMessage("正在加载候选地图定位资源");
+        if (streamReady) {
+            if (streamed.imgKeypoints.size() != mergedFeatureRows ||
+                streamed.imgDescriptors.rows != static_cast<int>(mergedFeatureRows))
+                throw std::runtime_error("streamed feature rows do not match index offsets");
+            loaded->map = std::move(streamed);
+        }
         const auto candidateLoadStart = std::chrono::steady_clock::now();
         const auto candidates = CandidateFeaturePack::LoadRegisteredCandidates(featureRoot.string());
         Diagnostics::Record("resource-load", "stage=candidate-feature-packs durationMs=" +
@@ -422,11 +479,9 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
         if (!indexDisabled && !indexPacked) Diagnostics::Record("runtime-index-storage-error", "fallback=heap error=" + indexStorageError);
         if (stopToken.stop_requested()) throw std::runtime_error("feature preload cancelled");
         const auto storageStarted = std::chrono::steady_clock::now();
-        wchar_t mappingFlag[4]{};
-        const bool mappingDisabled = GetEnvironmentVariableW(L"IMAO_DESCRIPTOR_MAPPING", mappingFlag, 4) == 1 && mappingFlag[0] == L'0';
-        bool mapped = false;
+        bool mapped = MappedDescriptorStorage::IsMapped(loaded->map.imgDescriptors);
         std::string storageError;
-        if (!mappingDisabled) {
+        if (!mappingDisabled && !mapped) {
             cv::Mat stored;
             mapped = MappedDescriptorStorage::Create(loaded->map.imgDescriptors, stored, storageError);
             if (mapped) loaded->map.imgDescriptors = std::move(stored);

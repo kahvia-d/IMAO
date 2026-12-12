@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -28,7 +29,11 @@ struct KuroTileFeaturePackStatus {
 
 class KuroTileFeaturePack {
 public:
-    static std::vector<KuroTileFeaturePackStatus> LoadRegistered(const std::string& featureDataRoot, bool keepQuantized = false);
+    // The runtime may consume each verified pack before the next decode.
+    // Without a consumer, the caller receives the original owning statuses.
+    using Consumer = std::function<void(KuroTileFeaturePackStatus&)>;
+    static std::vector<KuroTileFeaturePackStatus> LoadRegistered(const std::string& featureDataRoot,
+        bool keepQuantized = false, const Consumer& consume = {});
     static KuroTileFeaturePackStatus LoadPack(const std::string& featureDataRoot,
         const std::string& directoryName, bool keepQuantized = false);
     static KuroTileFeaturePackStatus LoadDirectory(const std::filesystem::path& packDirectory, bool keepQuantized = false);
