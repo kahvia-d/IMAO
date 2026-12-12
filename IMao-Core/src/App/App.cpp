@@ -1608,11 +1608,8 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 	// player is still standing in the known floor's cave.
     {
         LocalizationLatencyTrace::Scope phase(localizationLatency, "layered-observe", snapshotFrameId);
-        if (LayeredMap::NeedsMinimapClassification(playerCurrentSceneId,
-            lastPlayerImgMapCoordinate.x, lastPlayerImgMapCoordinate.y)) {
-            LayeredMap::QueueMinimap(minMapFeatureData, playerCurrentSceneId, coordinateSessionId, coordinateUiGeneration,
-                lastPlayerImgMapCoordinate.x, lastPlayerImgMapCoordinate.y);
-        }
+        LayeredMap::QueueMinimapIfNeeded(minMapFeatureData, playerCurrentSceneId, coordinateSessionId,
+            coordinateUiGeneration, lastPlayerImgMapCoordinate.x, lastPlayerImgMapCoordinate.y);
     }
 	if (std::chrono::steady_clock::now() - lastMinimapFeatureReportAt >= std::chrono::seconds(2)) {
 		lastMinimapFeatureReportAt = std::chrono::steady_clock::now();
@@ -2456,7 +2453,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
                 Diagnostics::Record("readout-visual-probe", "accepted=false reason=stale-envelope");
             } else {
                 normalizedMinimap = probe.normalized;
-                minMapFeatureData = probe.features;
+                minMapFeatureData = std::move(probe.features);
                 minimapDiagnostics = probe.diagnostics;
                 minimapFeaturesReady = probe.prepared;
                 RuntimeStatus::SetMinimapFeatureStats(minimapDiagnostics.rawKeypointCount,
@@ -2465,11 +2462,8 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
                 const auto layerStarted = CoordinateHandoff::Clock::now();
                 {
                     LocalizationLatencyTrace::Scope layerPhase(localizationLatency, "layered-observe", snapshotFrameId);
-                    if (LayeredMap::NeedsMinimapClassification(playerCurrentSceneId,
-                        probe.source.center.x, probe.source.center.y)) {
-                        LayeredMap::QueueMinimap(minMapFeatureData, playerCurrentSceneId, coordinateSessionId, coordinateUiGeneration,
-                            probe.source.center.x, probe.source.center.y);
-                    }
+                    LayeredMap::QueueMinimapIfNeeded(minMapFeatureData, playerCurrentSceneId, coordinateSessionId,
+                        coordinateUiGeneration, probe.source.center.x, probe.source.center.y);
                 }
                 const auto layerEnded = CoordinateHandoff::Clock::now();
                 bool committed = false;
@@ -2493,7 +2487,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
                     request.sessionId = coordinateSessionId; request.uiGeneration = coordinateUiGeneration;
                     request.frameId = probe.source.frame; request.requestId = nextVisualRequestId++;
                     request.hintVersion = latestOcrHints.empty() ? 0 : visualHintVersion; request.normalizedMinimap = probe.normalized;
-                    request.minimapFeatures = probe.features; request.ocrHints = latestOcrHints;
+                    request.minimapFeatures = std::move(minMapFeatureData); request.ocrHints = latestOcrHints;
                     request.requireOcrHint = !latestOcrHints.empty();
                     const auto id = request.requestId;
                     if (GlobalVisualLocalizer::Submit(std::move(request))) {

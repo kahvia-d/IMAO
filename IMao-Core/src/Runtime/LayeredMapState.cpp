@@ -690,8 +690,8 @@ void CancelPending() {
     lastAsyncSubmitAt = {};
 }
 
-bool NeedsMinimapClassification(int scene, double x, double y) {
-    std::lock_guard lock(stateMutex);
+namespace {
+bool NeedsMinimapClassificationLocked(int scene, double x, double y) {
     if (entries->empty()) return false;
     // 冷启动未知场景、当前已激活楼层或处于共享地面时，必须保持分类运行。
     if (scene == 0 || current.active || current.sharedGround) return true;
@@ -703,7 +703,8 @@ bool NeedsMinimapClassification(int scene, double x, double y) {
     return false;
 }
 
-bool QueueMinimap(const ImageFeatureData& features, int scene, std::uint64_t session, std::uint64_t generation, double x, double y) {
+bool TryQueueMinimap(const ImageFeatureData& features, int scene, std::uint64_t session, std::uint64_t generation, double x, double y,
+    bool checkCoverage) {
     if (features.imgDescriptors.empty() || !classifier.CanSubmit()) return false;
     const auto now = std::chrono::steady_clock::now();
     ClassificationRequest request;
@@ -711,6 +712,7 @@ bool QueueMinimap(const ImageFeatureData& features, int scene, std::uint64_t ses
         std::lock_guard lock(stateMutex);
         const auto interval = scene == 0 || current.active ? kMinimumInterval : kIdleInterval;
         if (entries->empty() || (lastAsyncSubmitAt.time_since_epoch().count() != 0 && now - lastAsyncSubmitAt < interval)) return false;
+        if (checkCoverage && !NeedsMinimapClassificationLocked(scene, x, y)) return false;
         request.index = entries;
     }
     // Only descriptors are needed by Classify. Clone the small query, never the floor index.
@@ -721,6 +723,20 @@ bool QueueMinimap(const ImageFeatureData& features, int scene, std::uint64_t ses
     if (!classifier.Submit(std::move(request))) return false;
     lastAsyncSubmitAt = now;
     return true;
+}
+} // namespace
+
+bool NeedsMinimapClassification(int scene, double x, double y) {
+    std::lock_guard lock(stateMutex);
+    return NeedsMinimapClassificationLocked(scene, x, y);
+}
+
+bool QueueMinimap(const ImageFeatureData& features, int scene, std::uint64_t session, std::uint64_t generation, double x, double y) {
+    return TryQueueMinimap(features, scene, session, generation, x, y, false);
+}
+
+bool QueueMinimapIfNeeded(const ImageFeatureData& features, int scene, std::uint64_t session, std::uint64_t generation, double x, double y) {
+    return TryQueueMinimap(features, scene, session, generation, x, y, true);
 }
 
 bool ConsumeMinimap(int scene, double x, double y, std::uint64_t session, std::uint64_t generation) {

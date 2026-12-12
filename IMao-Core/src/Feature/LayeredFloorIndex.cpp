@@ -185,31 +185,22 @@ bool Load(const std::filesystem::path& packDirectory, Index& index, std::string&
         // cold start compares against every floor in the game - see sampleFeatures' comment for the
         // measurement that made this split necessary (a 600-descriptor sample picked the wrong
         // floor in 下层金库 where the full set picked the right one).
-        entry.sampleFeatures = entry.features;
         // Which of those descriptors came from this layer's own art rather than the surface base
         // plate the composite carries underneath it. See FloorEntry::ownArt for why the distinction
         // is the whole point; absent on an old index, which Classify reads as "all of them".
         entry.ownArt = DecodeOwnMask(node, entry.features.imgKeypoints.size());
-        entry.sampleOwnArt = entry.ownArt;
         if (maxKeypointsPerFloor > 0 &&
             entry.features.imgKeypoints.size() > static_cast<std::size_t>(maxKeypointsPerFloor)) {
-            const std::size_t stride = (entry.features.imgKeypoints.size() +
-                static_cast<std::size_t>(maxKeypointsPerFloor) - 1) / static_cast<std::size_t>(maxKeypointsPerFloor);
-            std::vector<cv::KeyPoint> keypoints;
-            std::vector<float> descriptors;
-            keypoints.reserve(entry.features.imgKeypoints.size() / stride + 1);
-            descriptors.reserve(keypoints.capacity() * 128);
-            for (std::size_t i = 0; i < entry.features.imgKeypoints.size(); i += stride) {
-                keypoints.push_back(entry.features.imgKeypoints[i]);
-                const auto start = descriptors.size();
-                descriptors.resize(start + entry.features.imgDescriptors.cols);
-                entry.features.CopyDescriptorRowTo(static_cast<int>(i), descriptors.data() + start);
+            const auto count = entry.features.imgKeypoints.size();
+            const auto stride = (count + maxKeypointsPerFloor - 1) / maxKeypointsPerFloor;
+            const auto rows = (count + stride - 1) / stride;
+            auto& sample = entry.sampleFeatures;
+            sample.imgKeypoints.reserve(rows);
+            sample.imgDescriptors.create(static_cast<int>(rows), entry.features.imgDescriptors.cols, CV_32F);
+            for (std::size_t i = 0; i < count; i += stride) {
+                sample.imgKeypoints.push_back(entry.features.imgKeypoints[i]);
+                entry.features.CopyDescriptorRowTo(static_cast<int>(i), sample.imgDescriptors.ptr<float>(static_cast<int>(i / stride)));
             }
-            entry.sampleFeatures.descriptorEncoding.clear();
-            entry.sampleFeatures.imgKeypoints = std::move(keypoints);
-            entry.sampleFeatures.imgDescriptors = cv::Mat(
-                static_cast<int>(entry.sampleFeatures.imgKeypoints.size()),
-                entry.features.imgDescriptors.cols, CV_32F, descriptors.data()).clone();
             // The mask has to be cut down by the SAME stride, or the flags stop lining up with the
             // descriptors they describe and the cold-start vote would read another descriptor's bit.
             if (!entry.ownArt.empty()) {
@@ -220,6 +211,9 @@ bool Load(const std::filesystem::path& packDirectory, Index& index, std::string&
                 }
                 entry.sampleOwnArt = std::move(sampled);
             }
+        } else {
+            entry.sampleFeatures = entry.features;
+            entry.sampleOwnArt = entry.ownArt;
         }
         if (entry.features.imgKeypoints.empty() ||
             entry.features.imgDescriptors.rows != static_cast<int>(entry.features.imgKeypoints.size())) {
@@ -545,6 +539,11 @@ Classification Classify(const ImageFeatureData& query, const std::vector<const F
     if (query.imgDescriptors.empty() || query.imgDescriptors.rows < 2 || floors.empty()) return result;
 
     cv::BFMatcher matcher(cv::NORM_L2);
+    // knnMatch finishes before the next vote. Reuse only within this call,
+    // leaving no decoded floor in a worker cache between classifications.
+    cv::Mat decoded;
+    std::vector<std::vector<cv::DMatch>> knn;
+    result.votes.reserve(floors.size());
     for (std::size_t index = 0; index < floors.size(); ++index) {
         const auto* floor = floors[index];
         if (floor == nullptr) continue;
@@ -559,9 +558,17 @@ Classification Classify(const ImageFeatureData& query, const std::vector<const F
         // which is exactly the behaviour that shipped before the distinction was made.
         const auto& own = sampled ? floor->sampleOwnArt : floor->ownArt;
         const bool hasOwn = own.size() == static_cast<std::size_t>(source.imgDescriptors.rows);
-        std::vector<std::vector<cv::DMatch>> knn;
+        knn.clear();
         FrameStorage::Scope owner(FrameStorage::Origin::FloorDescriptors);
-        const auto descriptors = source.FloatDescriptors();
+        cv::Mat descriptors = source.imgDescriptors;
+        if (descriptors.type() != CV_32FC1) {
+            const int rows = descriptors.rows;
+            if (decoded.rows < rows || decoded.cols != descriptors.cols)
+                decoded.create(rows, descriptors.cols, CV_32FC1);
+            descriptors = decoded.rowRange(0, rows);
+            for (int row = 0; row < rows; ++row)
+                source.CopyDescriptorRowTo(row, descriptors.ptr<float>(row));
+        }
         matcher.knnMatch(query.imgDescriptors, descriptors, knn, 2);
         FloorVote vote;
         vote.layerId = floor->layerId;

@@ -243,7 +243,53 @@ int main() {
         Require(!LayeredMap::NeedsMinimapClassification(1, 0, 0), "已知场景且不在任何分层轮廓内时应跳过暴力匹配");
         Require(LayeredMap::NeedsMinimapClassification(1, x, y), "进入分层轮廓内时应立即启用楼层分类");
         Require(LayeredMap::NeedsMinimapClassification(0, 0, 0), "冷启动未知场景时必须保留楼层分类");
+        const auto query = QueryWithDescriptors(10);
+        Require(!LayeredMap::QueueMinimapIfNeeded(query, 1, 1, 2, 0, 0),
+            "coverage gate skips empty known-scene ground without consuming the time slot");
+        Require(LayeredMap::QueueMinimapIfNeeded(query, 1, 1, 2, x, y),
+            "covered ground can still submit immediately");
+        LayeredMap::WaitAsyncForTest();
+        Require(LayeredMap::ConsumeMinimap(1, x, y, 1, 2), "covered vote consumed");
+        LayeredMap::CancelPending();
+        Require(LayeredMap::QueueMinimapIfNeeded(query, 0, 1, 2, 0, 0),
+            "a cold start still runs outside known footprints");
+        LayeredMap::WaitAsyncForTest();
         LayeredMap::Reset();
+    }
+    {
+        const auto query = QueryWithDescriptors(16);
+        std::vector<LayeredFloors::FloorEntry> encoded, decoded;
+        for (int rows : {9, 4, 12, 3, 7}) {
+            auto& floor = encoded.emplace_back();
+            floor.floorId = std::to_string(rows);
+            floor.layerId = rows;
+            floor.ownArt.resize(rows);
+            for (int row = 0; row < rows; ++row) floor.ownArt[row] = row % 2;
+            auto& data = floor.features;
+            data.imgDescriptors = OneHotDescriptors(rows);
+            if (rows != 3) {
+                data.imgDescriptors.convertTo(data.imgDescriptors, CV_8U, 8, 2);
+                data.descriptorEncoding = {{rows / 2, 0.125f, -2}, {rows, 0.125f, -2}};
+            }
+            auto& reference = decoded.emplace_back(floor);
+            reference.features.imgDescriptors = data.FloatDescriptors();
+            reference.features.descriptorEncoding.clear();
+        }
+        const auto classify = [&](const auto& source) {
+            std::vector<const LayeredFloors::FloorEntry*> floors;
+            for (const auto& floor : source) floors.push_back(&floor);
+            return LayeredFloors::Classify(query, floors, 4, 1.2);
+        };
+        const auto actual = classify(encoded), reference = classify(decoded);
+        Require(actual.identified && actual.floorId == "12" && actual.votes.size() == encoded.size(),
+            "classification preserves the winner across mixed sizes and formats");
+        for (size_t i = 0; i < actual.votes.size(); ++i) {
+            const auto& a = actual.votes[i];
+            const auto& b = reference.votes.at(i);
+            Require(a.sourceIndex == b.sourceIndex && a.matches == a.layerId &&
+                a.matches == b.matches && a.ownMatches == b.ownMatches && a.ownMatches == a.layerId/2,
+                "every reused descriptor range preserves exact votes and own-art flags");
+        }
     }
         // No floor known: nothing changes, layered markers keep their badge.
         LayeredMap::SetForTest({});
