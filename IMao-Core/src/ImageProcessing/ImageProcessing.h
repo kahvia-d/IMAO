@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "../Runtime/CapturePixels.h"
 #include <opencv2/opencv.hpp>
 #include "../pch.h"
 #include <vector>
@@ -18,11 +19,11 @@ class ImageProcessing {
 		static cv::Mat CropToShowWorldCoordinateAreaImg(const cv::Mat& snapshot, const RECT& w_Rect);
 		static cv::Mat CropToShowWorldCoordinateAreaImg(const cv::Mat& snapshot, const HWND hwnd);
 
-		static cv::Mat CropToMinMapAreaImg(const cv::Mat& snapshot, const RECT& w_Rect, Coordinate& minMapBottomPoint);
-		//static cv::Mat CropToMinMapAreaImg(const cv::Mat& snapshot, HWND& hwnd);
+		static cv::Mat CropToMinMapAreaImg(const CapturePixels& snapshot, const RECT& w_Rect, Coordinate& minMapBottomPoint);
+		//static cv::Mat CropToMinMapAreaImg(const CapturePixels& snapshot, HWND& hwnd);
 
-		static cv::Mat CropToRegion_IconTask(const cv::Mat& snapshot, const RECT& w_Rect);
-		static cv::Mat CropToRegion_IconWavePlateCrystal(const cv::Mat& snapshot, const RECT& w_Rect);
-		static cv::Mat CropToMapCenterArea(const cv::Mat& snapshot, const RECT& w_Rect);
+		static cv::Mat CropToRegion_IconTask(const CapturePixels& snapshot, const RECT& w_Rect);
+		static cv::Mat CropToRegion_IconWavePlateCrystal(const CapturePixels& snapshot, const RECT& w_Rect);
+		static cv::Mat CropToMapCenterArea(const CapturePixels& snapshot, const RECT& w_Rect);
 		static cv::Mat CropToWindowsClientArea(const cv::Mat& snapshot,const NonClientRegion& nonClientRegion,const RECT& rect);
 };

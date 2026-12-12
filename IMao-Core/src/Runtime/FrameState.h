@@ -1,4 +1,5 @@
 #pragma once
+#include "CapturePixels.h"
 #include "../Domain/MapData.h"
 #include "OverlayMotion.h"
 #include "AutoReplanPolicy.h"
@@ -9,7 +10,7 @@
 
 struct CapturedFrame {
     uint64_t frameId = 0;
-    cv::Mat image;
+    CapturePixels image;
     RECT clientRect{};
     std::chrono::steady_clock::time_point capturedAt{};
     std::chrono::milliseconds maximumAge{500};

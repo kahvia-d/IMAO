@@ -62,16 +62,16 @@ public:
         return ctc_ != nullptr;
     }
 
-    bool Submit(CoordinateRecognitionRequest request) {
+    bool Submit(CoordinateRecognitionRequest request, const CapturePixels& source) {
         std::scoped_lock lock(mutex_);
         const auto now = std::chrono::steady_clock::now();
         if (!started_ || !initializationComplete_ || ctc_ == nullptr ||
             (lastSubmittedAt_ != std::chrono::steady_clock::time_point{} &&
                 now - lastSubmittedAt_ < (request.deadlineScheduled ? std::chrono::milliseconds(50) : kMinimumSubmissionInterval))) return false;
-        const size_t sourceBytes = request.snapshot.total() * request.snapshot.elemSize();
-        const cv::Size sourceSize = request.snapshot.size();
+        const size_t sourceBytes = source.Storage().total() * source.Storage().elemSize();
+        const cv::Size sourceSize = source.size();
         const auto region = CtcCoordinateRecognizer::Region(sourceSize);
-        request.snapshot = region.empty() ? cv::Mat{} : request.snapshot(region).clone();
+        request.snapshot = region.empty() ? cv::Mat{} : source(region).clone();
         if (inputStorageTraces_++ < 16)
             Diagnostics::Record("ocr-input-storage", "sourceBytes=" + std::to_string(sourceBytes) +
                 " ownedBytes=" + std::to_string(request.snapshot.total() * request.snapshot.elemSize()) +
@@ -350,7 +350,12 @@ bool IdentifyWorldCoordinates::AwaitReady(std::string& error) {
 }
 
 bool IdentifyWorldCoordinates::Submit(CoordinateRecognitionRequest request) {
-    return Runtime().Submit(std::move(request));
+    const CapturePixels source(std::move(request.snapshot));
+    return Submit(std::move(request), source);
+}
+
+bool IdentifyWorldCoordinates::Submit(CoordinateRecognitionRequest request, const CapturePixels& source) {
+    return Runtime().Submit(std::move(request), source);
 }
 
 bool IdentifyWorldCoordinates::TryTakeLatestResult(CoordinateRecognitionResult& result) {

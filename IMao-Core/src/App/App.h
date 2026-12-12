@@ -477,7 +477,7 @@ private:
 	std::atomic<float> imguiWindowsWidth{0};
 
 private:
-	winrt::IAsyncAction GetMatSnapshot(bool isTaketAsync, cv::Mat& result, uint64_t* frameSequence = nullptr,
+	winrt::IAsyncAction GetMatSnapshot(bool isTaketAsync, CapturePixels& result, uint64_t* frameSequence = nullptr,
         const RECT* captureRect = nullptr, std::chrono::steady_clock::time_point* capturedAt = nullptr,
         WgcFrameDelivery* delivery = nullptr);
     void Thread_Capture();
@@ -492,20 +492,20 @@ private:
 	winrt::IAsyncAction Start();
 	void Thread_DetectGameState();
 	bool Init();
-	bool IsOpenMap(const cv::Mat& snapshot, const RECT& captureRect, int* goodMatchSize, bool useMapFeatureFallback,
+	bool IsOpenMap(const CapturePixels& snapshot, const RECT& captureRect, int* goodMatchSize, bool useMapFeatureFallback,
 		bool* comparable = nullptr);
-	MapCompassDetection IsBigMapCompass(const cv::Mat& snapshot, const RECT& captureRect);
+	MapCompassDetection IsBigMapCompass(const CapturePixels& snapshot, const RECT& captureRect);
 	int ValidateCoordinateCandidate(const Coordinate& identifyCoordinate, const Mat& minMapImg,
 		const ImageFeatureData& minMapFeatureData, int preferredSceneId, bool searchAllScenes,
 		bool commitPosition, std::size_t* outSupportingMatchCount = nullptr);
-	bool IsExistMinMap(const cv::Mat& snapshot, const RECT& captureRect, int* goodMatchSize);
+	bool IsExistMinMap(const CapturePixels& snapshot, const RECT& captureRect, int* goodMatchSize);
 
-	winrt::IAsyncOperation<bool> GetMinMapPlayerROC(const Mat& snapshot, Coordinate& outPlayerROC, float& outMinMapRadius);
+	winrt::IAsyncOperation<bool> GetMinMapPlayerROC(const CapturePixels& snapshot, Coordinate& outPlayerROC, float& outMinMapRadius);
 	void SuspendPlayerLocationForMapTransition();
 	void BeginMinimapReacquisition();
 	void BeginMapViewportSession();
-	void ProcessMapViewportResult(const cv::Mat& currentSnapshot);
-	bool SubmitMapViewportSearch(const cv::Mat& currentSnapshot, MapViewportSearchScope scope,
+	void ProcessMapViewportResult(const CapturePixels& currentSnapshot);
+	bool SubmitMapViewportSearch(const CapturePixels& currentSnapshot, MapViewportSearchScope scope,
 		const std::optional<WorldSearchPrior>& prior);
 	void CommitMapViewportResult(const MapViewportLocalizationResult& result,
 		std::chrono::steady_clock::time_point anchoredAt, const cv::Mat& mapCrop);

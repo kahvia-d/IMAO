@@ -104,11 +104,11 @@ Mat ImageProcessing::CropToShowWorldCoordinateAreaImg(const Mat& snapshot, const
 }
 
 
-Mat ImageProcessing::CropToMinMapAreaImg(const Mat& snapshot, const RECT& w_Rect, Coordinate& minMapBottomPoint) {
+Mat ImageProcessing::CropToMinMapAreaImg(const CapturePixels& snapshot, const RECT& w_Rect, Coordinate& minMapBottomPoint) {
 	Mat circularRegionImg;
 
 	const Rect roi = ScreenCoordinate::ScreenRect(w_Rect, hud::kMinimap);
-	Mat croppedImage = ImageProcessing::cropImageWithRect(snapshot, roi);
+	Mat croppedImage = snapshot(roi);
 	if (croppedImage.empty()) return circularRegionImg;
 	// The circle has to be described in the crop's own terms: centre = (columns/2, rows/2) and a
 	// radius the shorter side can hold. Swapping the two and taking the radius from the columns alone
@@ -123,7 +123,7 @@ Mat ImageProcessing::CropToMinMapAreaImg(const Mat& snapshot, const RECT& w_Rect
 }
 
 
-//Mat ImageProcessing::CropToMinMapAreaImg(const Mat& snapshot, HWND& hwnd) {
+//Mat ImageProcessing::CropToMinMapAreaImg(const CapturePixels& snapshot, HWND& hwnd) {
 //	Mat circularRegionImg;
 //	RECT w_Rect;
 //	GetClientRect(hwnd, &w_Rect);
@@ -133,26 +133,26 @@ Mat ImageProcessing::CropToMinMapAreaImg(const Mat& snapshot, const RECT& w_Rect
 //}
 
 
-Mat ImageProcessing::CropToRegion_IconTask(const Mat& snapshot,const RECT& w_Rect) {
+Mat ImageProcessing::CropToRegion_IconTask(const CapturePixels& snapshot,const RECT& w_Rect) {
 
 	const Rect roi = ScreenCoordinate::ScreenRect(w_Rect, hud::kTaskIcon);
-	Mat croppedImage = ImageProcessing::cropImageWithRect(snapshot, roi);
+	Mat croppedImage = snapshot(roi);
 
 	return croppedImage;
 }
 
-Mat ImageProcessing::CropToRegion_IconWavePlateCrystal(const Mat& snapshot, const RECT& w_Rect) {
+Mat ImageProcessing::CropToRegion_IconWavePlateCrystal(const CapturePixels& snapshot, const RECT& w_Rect) {
 
 	const Rect roi = ScreenCoordinate::ScreenRect(w_Rect, hud::kWavePlateCrystal);
-	Mat croppedImage = ImageProcessing::cropImageWithRect(snapshot, roi);
+	Mat croppedImage = snapshot(roi);
 	
 	return croppedImage;
 }
 
-Mat ImageProcessing::CropToMapCenterArea(const Mat& snapshot, const RECT& w_Rect) {
+Mat ImageProcessing::CropToMapCenterArea(const CapturePixels& snapshot, const RECT& w_Rect) {
 	
 	const Rect roi = ScreenCoordinate::ScreenRect(w_Rect, hud::kMapCenterArea);
-	Mat croppedImage = ImageProcessing::cropImageWithRect(snapshot, roi);
+	Mat croppedImage = snapshot(roi);
 
 	return croppedImage;
 }

@@ -562,25 +562,6 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
     }
 }
 
-namespace {
-// The regions ordinary exploration actually samples, as reference boxes from HudLayout.h. Each one is
-// read by a named consumer, and this list is the contract the ROI readback rests on:
-//   minimap        CropToMinMapAreaImg (localization), frame.motionImage (motion anchoring), terrain mask
-//   task icon      IsExistMinMap (SURF) and MinimapHudEvidence::Observe
-//   compass        MapUiVisualDetector::DetectBigMapCompass
-//   zoom strip     MapUiVisualDetector::DetectBigMapControlLayout
-//   coordinate     GetCoordinateRegion (the OCR readout)
-// Everything else - the map canvas, the wave-plate glyph, the viewport - is only used while the big map
-// is open, and the caller keeps those frames on the full readback.
-constexpr hud::Box kRoiReferenceBoxes[] = {
-    hud::kMinimap,
-    hud::kTaskIcon,
-    hud::kBigMapCompass,
-    hud::kBigMapZoomStrip,
-    hud::kCoordinateReadout,
-};
-}
-
 bool SimpleCapture::EnsureRoiStaging(ID3D11Texture2D* source)
 {
     if (source == nullptr) return false;
@@ -605,9 +586,8 @@ bool SimpleCapture::EnsureRoiStaging(ID3D11Texture2D* source)
 
     std::vector<RoiSlot> slots;
     UINT widest = 0, totalRows = 0;
-    for (const auto& reference : kRoiReferenceBoxes)
+    for (const auto& box : hud::CaptureRegions(layout))
     {
-        const cv::Rect box = hud::MapBox(layout, reference);
         const LONG left = originX + box.x;
         const LONG top = originY + box.y;
         const LONG right = left + box.width;

@@ -1,4 +1,5 @@
 #pragma once
+#include "../Runtime/CapturePixels.h"
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
@@ -21,7 +22,7 @@ struct MinimapHudObservation {
 class MinimapHudEvidence {
 public:
     template<class StrongProbe>
-    MinimapHudObservation ObserveFast(const cv::Mat& snapshot, const cv::Rect& iconRoi,
+    MinimapHudObservation ObserveFast(const CapturePixels& snapshot, const cv::Rect& iconRoi,
         bool focused, bool definiteBigMap, StrongProbe&& strongProbe) {
         // Verify the independently learned glyph on CURRENT pixels before
         // asking for expensive descriptors. Template success never relearns.
@@ -37,7 +38,7 @@ public:
         snapshotSize_ = {}; iconRoi_ = {};
     }
 
-    MinimapHudObservation Observe(const cv::Mat& snapshot, const cv::Rect& iconRoi,
+    MinimapHudObservation Observe(const CapturePixels& snapshot, const cv::Rect& iconRoi,
         bool strongSurfEvidence, bool focused, bool definiteBigMap) {
         MinimapHudObservation result;
         if (!focused || definiteBigMap || snapshot.empty() || snapshot.depth() != CV_8U ||

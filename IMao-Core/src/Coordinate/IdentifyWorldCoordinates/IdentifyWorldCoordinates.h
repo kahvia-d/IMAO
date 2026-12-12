@@ -1,4 +1,5 @@
 #pragma once
+#include "../../Runtime/CapturePixels.h"
 
 #include "CoordinateCandidate.h"
 #include "../../Runtime/LocalizationSignal.h"
@@ -37,6 +38,7 @@ public:
         const std::string& characterDictionaryPath = {});
     static bool AwaitReady(std::string& error);
     static bool Submit(CoordinateRecognitionRequest request);
+    static bool Submit(CoordinateRecognitionRequest request, const CapturePixels& source);
     static bool TryTakeLatestResult(CoordinateRecognitionResult& result);
     static bool HasLatestResult();
     static CoordinateRecognitionResult RecognizeCropForDiagnostics(const cv::Mat& coordinateCrop,

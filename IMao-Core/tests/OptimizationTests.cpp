@@ -1,6 +1,7 @@
 #include "EncodedCandidateTests.h"
 #include "WgcFrameDeliveryTests.h"
 #include "WgcCompassTests.h"
+#include "WgcClientPixelsTests.h"
 #include "StructuredLoggerTests.h"
 #include <opencv2/imgcodecs.hpp>
 #include "CoarseSearchCoverageTests.h"
@@ -1415,6 +1416,7 @@ int main(int argc, char** argv) {
     TestOverlayPacing(Expect);
     TestWgcFrameDelivery(Expect);
     TestWgcCompass(Expect);
+    TestWgcClientPixels(Expect);
     TestGamepadContext(Expect);
     TestGamepadCursorTargets(Expect);
     TestGamepadWorldActions(Expect);

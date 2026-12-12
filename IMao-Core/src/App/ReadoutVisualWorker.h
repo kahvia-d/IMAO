@@ -1,4 +1,5 @@
 #pragma once
+#include "../Runtime/CapturePixels.h"
 #include "../Coordinate/VisualLocalization/GlobalVisualLocalizer.h"
 #include "../Runtime/LatestTaskWorker.h"
 #include "../Runtime/LocalizationSignal.h"
@@ -6,7 +7,8 @@
 struct ReadoutVisualRequest : VisualProbeEnvelope {
  std::uint64_t globalRequest=0;int scene=0;
  Coordinate center;double terrainScale=0;
- cv::Mat snapshot,minimap,trustedReference;
+ CapturePixels snapshot;
+ cv::Mat minimap,trustedReference;
  std::shared_ptr<const RuntimeFeatureResources> resources;
  std::optional<VisualLocalizationCandidate> globalHint;
 };

@@ -814,7 +814,7 @@ int ImGuiOverWindows::start()
         if (buildOverlayFrame) {
             const auto frame = markerFrame;
             const auto capture = app.ReadCapturedFrame();
-            auto captureReadTrace = FrameStorage::Observe(capture->image, FrameStorage::ReaderRole::Renderer, capture->frameId);
+            auto captureReadTrace = FrameStorage::Observe(capture->image.Storage(), FrameStorage::ReaderRole::Renderer, capture->frameId);
             const auto visibility = app.ReadOverlayVisibility();
             ++renderedFrames;
             if (frame->frameId != lastObservedFrame) { ++observedFrames; lastObservedFrame = frame->frameId; }

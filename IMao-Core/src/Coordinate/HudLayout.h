@@ -28,6 +28,7 @@
 //
 // A min-scale layout also keeps every widget inside the client by construction, which is what lets
 // the callers use the mapped rectangle as an unchecked OpenCV ROI.
+#include <array>
 #include <algorithm>
 #include <cmath>
 #include <opencv2/core.hpp>
@@ -133,6 +134,17 @@ inline cv::Rect MapBox(const Layout& layout, const Box& box) {
 
 inline cv::Rect MapBox(const cv::Size& client, const Box& box) {
     return MapBox(Layout::For(client), box);
+}
+
+// Include the compass template's complete search neighbourhood.
+inline constexpr int kCompassSearchRadius = 2;
+inline std::array<cv::Rect, 5> CaptureRegions(const Layout& layout) {
+    auto compass = MapBox(layout, kBigMapCompass);
+    compass += cv::Size(2 * kCompassSearchRadius, 2 * kCompassSearchRadius);
+    compass -= cv::Point(kCompassSearchRadius, kCompassSearchRadius);
+    compass &= cv::Rect(0, 0, cvRound(layout.width), cvRound(layout.height));
+    return {MapBox(layout, kMinimap), MapBox(layout, kTaskIcon), compass,
+        MapBox(layout, kBigMapZoomStrip), MapBox(layout, kCoordinateReadout)};
 }
 
 /// The scale a consumer gets after normalising a client crop by dividing through by `layout.scale`.

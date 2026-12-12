@@ -192,7 +192,7 @@ bool App::Init() {
 
 	RuntimeStatus::SetMessage("正在验证游戏画面捕获");
 	const auto initialCaptureStart = std::chrono::steady_clock::now();
-	Mat snapshot;
+	CapturePixels snapshot;
 	GetMatSnapshot(true, snapshot).get();
 
 	const bool isReady = !snapshot.empty();
@@ -259,7 +259,7 @@ void App::Thread_Capture() {
                 RuntimeStatus::SetCoreState("faulted", "游戏窗口已关闭或不可用");break;
             }
             const auto geometryRevision=GameCaptureTarget::Revision();
-            cv::Mat image;
+            CapturePixels image;
             uint64_t sequence = 0;
             auto capturedAt = start;
             try {
@@ -351,9 +351,9 @@ void App::Thread_Capture() {
                     const auto publishedPixels = capturedFrames.Read();
                     const auto cursorPixels = GamepadCursorGeometry::Shared().Read();
                     const cv::Mat noPixels;
-                    const cv::Mat& presentedPixels = presented->capture ? presented->capture->image : noPixels;
-                    const cv::Mat& cursorImage = cursorPixels && cursorPixels->capture ? cursorPixels->capture->image : noPixels;
-                    FrameStorage::Report("capture-cadence", publishedPixels->image, presentedPixels, cursorImage,
+                    const cv::Mat& presentedPixels = presented->capture ? presented->capture->image.Storage() : noPixels;
+                    const cv::Mat& cursorImage = cursorPixels && cursorPixels->capture ? cursorPixels->capture->image.Storage() : noPixels;
+                    FrameStorage::Report("capture-cadence", publishedPixels->image.Storage(), presentedPixels, cursorImage,
                         featureResources ? featureResources->map.imgDescriptors : noPixels);
                 }
                 Diagnostics::Record("capture-cadence", "fps=" + std::to_string(published /
@@ -421,7 +421,7 @@ winrt::IAsyncAction App::Start() {
         localizationLatency.SetStage("capture-read", lastLocalizedFrame);
         const auto latest = capturedFrames.Read();
         localizationLatency.SetStage("service-check", latest->frameId);
-        auto captureReadTrace = FrameStorage::Observe(latest->image, FrameStorage::ReaderRole::Localizer, latest->frameId);
+        auto captureReadTrace = FrameStorage::Observe(latest->image.Storage(), FrameStorage::ReaderRole::Localizer, latest->frameId);
         const auto serviceNow = CoordinateHandoff::Clock::now();
         const bool newCapture = latest->frameId != lastLocalizedFrame;
         const bool serviceContext = lastCoordinateVisible && !isOpenMap.load() && isExistMinMap.load() &&
@@ -462,7 +462,7 @@ winrt::IAsyncAction App::Start() {
         const bool geometryChanged=snapshotGeometryRevision!=captured.geometryRevision;
         snapshotGeometryRevision=captured.geometryRevision;
         rect = captured.clientRect;
-        const Mat currentSnapshot = captured.image;
+        const auto& currentSnapshot = captured.image;
         MapViewportPrediction renderedViewport;
         const bool captureFresh = captured.geometryRevision==GameCaptureTarget::Revision() && !currentSnapshot.empty() &&
             std::chrono::steady_clock::now() - captured.capturedAt < captured.maximumAge;
@@ -811,7 +811,7 @@ winrt::IAsyncAction App::Start() {
 	}
 }
 
-winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, Mat& result, uint64_t* frameSequence,
+winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, CapturePixels& result, uint64_t* frameSequence,
     const RECT* requestedRect, std::chrono::steady_clock::time_point* capturedAt, WgcFrameDelivery* delivery) {
 	FrameStorage::Scope allocationOrigin(FrameStorage::Origin::CaptureDelivery);
 	const auto waitStart = std::chrono::steady_clock::now();
@@ -831,7 +831,7 @@ winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, Mat& result, uint64_t
 	if (bitBltCapture.has_value()) {
         const auto cloud = GameCaptureTarget::Read();
         if (cloud) {
-            result.release();
+            result = {};
             if (capturedAt) *capturedAt = waitStart;
             RECT area{};
             std::optional<RECT> content;
@@ -864,7 +864,7 @@ winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, Mat& result, uint64_t
 			? graphicsCapture->WaitForFirstFrame(temp, std::chrono::milliseconds(1500), sequenceOutput, readbackOutput)
 			: graphicsCapture->GetLatestFrame(temp, sequenceOutput, capturedAt, readbackOutput, delivery);
 		if (!captured || temp.empty()) {
-			result.release();
+			result = {};
 			if (isTaketAsync) {
 				Diagnostics::Record("first-frame-wait", "capture=wgc durationMs=" + std::to_string(
 					std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - waitStart).count()) +
@@ -877,17 +877,23 @@ winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, Mat& result, uint64_t
 		const auto directory = ReproCapture::Active() ? Diagnostics::SessionDirectory() : std::string{};
 		const bool recordPixels = !directory.empty() && (directory != diagnosticLastDirectory ||
 			*sequenceOutput != diagnosticLastSourceSequence);
+        const auto* packedLayout = delivery && !isTaketAsync && !delivery->Layout().slots.empty()
+            ? &delivery->Layout() : nullptr;
+        const auto frameSize = packedLayout ? packedLayout->size : temp.size();
 		if (recordPixels) {
 			diagnosticLastDirectory = directory;
 			diagnosticLastSourceSequence = *sequenceOutput;
-			ReproCapture::ImageShared("wgc", temp, readbackInfo);
+            cv::Mat recording;
+            if (packedLayout) packedLayout->Expand(temp, recording);
+            else recording = temp;
+            ReproCapture::ImageShared("wgc", recording, readbackInfo);
 		}
         ClientCapture::Geometry geometry;
         std::string geometryError;
         const auto rejectCrop = [&](const std::string& reason) {
-            result.release();
+            result = {};
             Diagnostics::Record("capture-frame-rejected", reason +
-                " frame=" + std::to_string(temp.cols) + "x" + std::to_string(temp.rows) +
+                " frame=" + std::to_string(frameSize.width) + "x" + std::to_string(frameSize.height) +
                 " client=" + std::to_string(captureRect.right) + "x" + std::to_string(captureRect.bottom));
             if (recordPixels) ReproCapture::Record("client-crop-rejected", {{"reason",reason},{"readback",readbackInfo}});
         };
@@ -902,8 +908,8 @@ winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, Mat& result, uint64_t
             geometry.clientRect.right,geometry.clientRect.bottom,geometryError);
         if (!desired) { rejectCrop(geometryError);co_return; }
         if(const auto cloud=GameCaptureTarget::Read()) {
-            auto rawClient=ClientCapture::Resolve(geometry,temp.cols,temp.rows,geometry.clientRect.right,geometry.clientRect.bottom,geometryError);
-            if(!rawClient || readbackInfo.value("partial",false)) {rejectCrop("browser geometry requires full frame");co_return;}
+            auto rawClient=ClientCapture::Resolve(geometry,frameSize.width,frameSize.height,geometry.clientRect.right,geometry.clientRect.bottom,geometryError);
+            if(!rawClient || packedLayout || readbackInfo.value("partial",false)) {rejectCrop("browser geometry requires full frame");co_return;}
             const auto client = temp(cv::Rect(rawClient->x,rawClient->y,rawClient->width,rawClient->height));
             std::optional<RECT> content;
             if (!BrowserFrame::Inspect(client,*cloud,content) || !checkBrowser(*cloud,content,*sequenceOutput)) {
@@ -916,7 +922,7 @@ winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, Mat& result, uint64_t
         if (desiredGame.width!=captureRect.right || desiredGame.height!=captureRect.bottom) { rejectCrop("game viewport size changed");co_return; }
         if (auto capture = graphicsCapture->Getcapture())
             capture->SetClientGeometry(desiredGame.x,desiredGame.y,desiredGame.width,desiredGame.height);
-        auto crop = ClientCapture::Resolve(geometry,temp.cols,temp.rows,
+        auto crop = ClientCapture::Resolve(geometry,frameSize.width,frameSize.height,
             geometry.clientRect.right,geometry.clientRect.bottom,geometryError);
         if (!crop) { rejectCrop(geometryError);co_return; }
         crop=ClientCapture::Crop{crop->x+gameArea.left,crop->y+gameArea.top,desiredGame.width,desiredGame.height};
@@ -938,7 +944,8 @@ winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, Mat& result, uint64_t
                 {"frameBounds", {bounds.left, bounds.top, bounds.right, bounds.bottom}},
                 {"capturedSteadyMs", capturedAt ? std::chrono::duration_cast<std::chrono::milliseconds>(capturedAt->time_since_epoch()).count() : 0}});
         }
-        result = temp(clientRoi); // The capture getter already returned an owned immutable image.
+        result = packedLayout ? packedLayout->ClientView(temp, clientRoi) : CapturePixels(temp(clientRoi));
+        if (result.empty()) { rejectCrop("invalid packed client storage"); co_return; }
 		if (isTaketAsync) {
 			Diagnostics::Record("first-frame-wait", "capture=wgc durationMs=" + std::to_string(
 				std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - waitStart).count()) +
@@ -1004,7 +1011,7 @@ void App::Thread_DetectGameState() {
 		// std::thread would then terminate the whole WinUI process.
 		try {
         const auto captured = capturedFrames.Read();
-        auto captureReadTrace = FrameStorage::Observe(captured->image, FrameStorage::ReaderRole::StateDetector, captured->frameId);
+        auto captureReadTrace = FrameStorage::Observe(captured->image.Storage(), FrameStorage::ReaderRole::StateDetector, captured->frameId);
         const bool liveCapture = !captured->image.empty() && captured->frameId != 0 &&
             std::chrono::steady_clock::now() - captured->capturedAt < captured->maximumAge;
         if (!liveCapture || captured->frameId == lastObservedFrame) {
@@ -1040,7 +1047,7 @@ void App::Thread_DetectGameState() {
             continue;
         }
         lastObservedFrame = captured->frameId;
-        const Mat stateSnapshot = captured->image;
+        const auto& stateSnapshot = captured->image;
         const RECT stateRect = captured->clientRect;
 		ReproCapture::Scope reproState({{"captureRun", coordinateSessionId}, {"frameId", captured->frameId},
 			{"stage", "game-state"}});
@@ -1305,7 +1312,7 @@ void App::Thread_DetectGameState() {
 				(void)firstExitMeasured;
 			}
 			if (MapUiStateController::IsStableGameplay(update.current)) FrameStorage::Mark("gameplay");
-			Diagnostics::SaveImage("state-change-full", stateSnapshot);
+			if (ReproCapture::Active()) Diagnostics::SaveImage("state-change-full", stateSnapshot.Full());
 			if (!MapUiStateController::IsStableBigMap(update.current)) {
 				DrawItemOnGameMap::ClearNearItemsData();
 				Diagnostics::Record("map-marker-cache", "cleared because big map is no longer confirmed");
@@ -1395,7 +1402,7 @@ void App::Thread_DetectGameState() {
 	}
 }
 
-bool App::IsExistMinMap(const Mat& snapshot, const RECT& captureRect, int* goodMatchSize) {
+bool App::IsExistMinMap(const CapturePixels& snapshot, const RECT& captureRect, int* goodMatchSize) {
 	if (goodMatchSize == nullptr) return false;
 	*goodMatchSize = 0;
 	if (snapshot.empty() || !featureResources || captureRect.right <= captureRect.left ||
@@ -1431,11 +1438,11 @@ bool App::IsExistMinMap(const Mat& snapshot, const RECT& captureRect, int* goodM
 	return false;
 }
 
-MapCompassDetection App::IsBigMapCompass(const Mat& snapshot, const RECT& captureRect) {
+MapCompassDetection App::IsBigMapCompass(const CapturePixels& snapshot, const RECT& captureRect) {
 	return MapUiVisualDetector::DetectBigMapCompass(snapshot, captureRect);
 }
 
-bool App::IsOpenMap(const Mat& snapshot, const RECT& captureRect, int* goodMatchSize, bool useMapFeatureFallback,
+bool App::IsOpenMap(const CapturePixels& snapshot, const RECT& captureRect, int* goodMatchSize, bool useMapFeatureFallback,
 	bool* comparable) {
 	if (comparable != nullptr) *comparable = false;
 	const auto controls = MapUiVisualDetector::DetectBigMapControlLayout(snapshot, captureRect);
@@ -1558,7 +1565,7 @@ int App::ValidateCoordinateCandidate(const Coordinate& identifyCoordinate, const
 	return 0;
 }
 
-winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const Mat& snapshot, Coordinate& outPlayerROC, float& outMinMapRadius) {
+winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapshot, Coordinate& outPlayerROC, float& outMinMapRadius) {
     LayeredMap::ConsumeMinimap(playerCurrentSceneId, lastPlayerImgMapCoordinate.x,
         lastPlayerImgMapCoordinate.y, coordinateSessionId, coordinateUiGeneration);
     LocalizationLatencyTrace::Scope positionPhase(localizationLatency, "minimap-crop", snapshotFrameId);
@@ -2332,7 +2339,6 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const Mat& snapshot, Coordi
         ocrRequest.capturedAt = snapshotCapturedAt;
         ocrRequest.completionSignal = localizationSignal;
         ocrRequest.deadlineScheduled = coordinateHandoff.ReadoutActive();
-		ocrRequest.snapshot = snapshot;
 		ocrRequest.clientRect = rect;
 		if (playerLocationLock.valid && now - playerLocationLock.confirmedAt < std::chrono::seconds(2))
 			ocrRequest.previousTrusted = identifyCoordinate;
@@ -2343,7 +2349,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const Mat& snapshot, Coordi
 		// 所以让另一条路线也读一次，只接受两条路线读出来的同一个位置。有新鲜锁时不必花这第二次
 		// 推理——位移预算在那种情况下是有效的（2026-09-30 实测的那次丢负号正是"锁旧 + 走远了"）。
 		ocrRequest.crossCheckRoutes = !ocrRequest.previousTrusted.has_value();
-		if (!IdentifyWorldCoordinates::Submit(std::move(ocrRequest))) return;
+		if (!IdentifyWorldCoordinates::Submit(std::move(ocrRequest), snapshot)) return;
 		++ocrAttemptsForRecovery;
 		lastOcrSubmitAt = submitNow;
         lastOcrSubmittedFrame = snapshotFrameId;
@@ -2962,7 +2968,7 @@ void App::BeginMapViewportSession() {
 	}
 }
 
-bool App::SubmitMapViewportSearch(const Mat& currentSnapshot, MapViewportSearchScope scope,
+bool App::SubmitMapViewportSearch(const CapturePixels& currentSnapshot, MapViewportSearchScope scope,
 	const std::optional<WorldSearchPrior>& prior) {
 	if (!isOpenMap.load() || !MapViewportLocalizer::IsReady()) return false;
     if (mapViewportRequestInFlight.has_value()) return false;
@@ -3133,7 +3139,7 @@ void App::CommitMapViewportResult(const MapViewportLocalizationResult& result,
 	RuntimeStatus::SetLocalization("mapTracking", {}, "大地图定位正常");
 }
 
-void App::ProcessMapViewportResult(const Mat& currentSnapshot) {
+void App::ProcessMapViewportResult(const CapturePixels& currentSnapshot) {
     MapViewportLocalizationResult result;
     if (!MapViewportLocalizer::TryTakeLatestResult(result)) return;
     ReproCapture::Scope reproViewportResult({{"captureRun", result.sessionId}, {"frameId", result.frameId},
@@ -3253,7 +3259,7 @@ void App::ProcessMapViewportResult(const Mat& currentSnapshot) {
 				Diagnostics::Record("map-viewport-result", "accepted=true reason=second-frame-confirmation revision=" +
 					std::to_string(result.viewportRevision));
 				pendingMapViewportAnchor.reset();
-				CommitMapViewportResult(result, snapshotCapturedAt, currentSnapshot);
+				CommitMapViewportResult(result, snapshotCapturedAt, currentSnapshot.Full());
 			}
 			else {
                 FrameStorage::Scope allocationOrigin(FrameStorage::Origin::ViewportAnchor);
@@ -3265,7 +3271,7 @@ void App::ProcessMapViewportResult(const Mat& currentSnapshot) {
 			return;
 		}
 		pendingMapViewportAnchor.reset();
-		CommitMapViewportResult(result, snapshotCapturedAt, currentSnapshot);
+		CommitMapViewportResult(result, snapshotCapturedAt, currentSnapshot.Full());
 		return;
 	}
 	Diagnostics::Record("map-viewport-result", "accepted=false scope=" +

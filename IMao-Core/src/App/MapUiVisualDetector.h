@@ -1,4 +1,5 @@
 #pragma once
+#include "../Runtime/CapturePixels.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -75,10 +76,10 @@ struct MapCompassTemplateInfo {
 // pixels the game actually draws them at.
 class MapUiVisualDetector {
 public:
-    static MapCompassDetection DetectBigMapCompass(const cv::Mat& snapshot, const RECT& clientRect);
+    static MapCompassDetection DetectBigMapCompass(const CapturePixels& snapshot, const RECT& clientRect);
     // Independent UI evidence, usable before any player coordinate is known.
-    static bool DetectBigMapControls(const cv::Mat& snapshot, const RECT& clientRect);
-    static MapControlDetection DetectBigMapControlLayout(const cv::Mat& snapshot, const RECT& clientRect);
-    static MapPanelDetection DetectMapPanel(const cv::Mat& snapshot, const RECT& clientRect);
+    static bool DetectBigMapControls(const CapturePixels& snapshot, const RECT& clientRect);
+    static MapControlDetection DetectBigMapControlLayout(const CapturePixels& snapshot, const RECT& clientRect);
+    static MapPanelDetection DetectMapPanel(const CapturePixels& snapshot, const RECT& clientRect);
     static MapCompassTemplateInfo CompassTemplateInfo();
 };

@@ -1,4 +1,5 @@
 #pragma once
+#include "../../Runtime/CapturePixels.h"
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -15,6 +16,18 @@ struct WgcRoiLayout {
     cv::Size size;
     std::vector<Slot> slots;
     bool operator==(const WgcRoiLayout&) const = default;
+
+    CapturePixels ClientView(const cv::Mat& pixels, const cv::Rect& client) const {
+        if (slots.empty()) return CapturePixels(pixels)(client);
+        if (client.empty() || (client & cv::Rect({}, size)) != client) return {};
+        std::vector<cv::Rect> boxes;
+        boxes.reserve(slots.size());
+        for (const auto& slot : slots) {
+            boxes.emplace_back(static_cast<int>(slot.x) - client.x, static_cast<int>(slot.y) - client.y,
+                static_cast<int>(slot.width), static_cast<int>(slot.height));
+        }
+        return CapturePixels::Packed(pixels, client.size(), std::move(boxes));
+    }
 
     cv::Size PackedSize() const {
         size_t pixels = 0;
@@ -99,6 +112,8 @@ private:
 // Consumers take read-only views, including crops and asynchronous recordings.
 class WgcFrameDelivery {
 public:
+    const WgcRoiLayout& Layout() const { return layout_; }
+
     void DiscardPixels() {
         pixels_.release();
         canvases_ = {};
@@ -119,7 +134,7 @@ public:
 
 private:
     cv::Mat ReadImpl(const cv::Mat& latest, std::uint64_t sequence, const WgcRoiLayout& layout, bool published) {
-        if (sequence != 0 && sequence == sequence_ && !pixels_.empty()) {
+        if (sequence != 0 && sequence == sequence_ && published == published_ && !pixels_.empty()) {
             ++copiesAvoided;
             bytesAvoided += latest.total() * latest.elemSize();
             return pixels_;
@@ -130,7 +145,7 @@ private:
             canvases_ = {};
             layout_ = layout;
         }
-        if (published && layout.slots.empty()) pixels_ = latest;
+        if (published) pixels_ = latest;
         else if (!layout.slots.empty()) {
             // The pool owns one Mat reference. OpenCV crops, published frames
             // and asynchronous recorders all retain the same UMatData. No new
@@ -145,10 +160,12 @@ private:
         }
         // All pooled canvases busy, or a full frame: return an independent copy.
         if (pixels_.empty()) layout.Expand(latest, pixels_);
+        published_ = published;
         sequence_ = sequence;
         return pixels_;
     }
 
+    bool published_ = false;
     WgcRoiLayout layout_;
     std::array<cv::Mat, 2> canvases_;
     cv::Mat pixels_;

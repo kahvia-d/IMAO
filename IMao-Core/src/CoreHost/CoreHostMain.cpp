@@ -350,7 +350,7 @@ GamepadCursorTargets::View ReadCursorTargets(const GamepadContextRead& current) 
             targets.Clear("地图显示帧已过期或定位尚未确认"); return read(ReadGamepadContext());
         }
         if (detectedCapture != frame->capture) {
-            const auto decoded = GamepadMapCursorDetector::Detect(frame->capture->image,frame->capture->clientRect);
+            const auto decoded = GamepadMapCursorDetector::Detect(frame->capture->image.Full(),frame->capture->clientRect);
             detection = decoded;
             detectedCapture = frame->capture;
         }

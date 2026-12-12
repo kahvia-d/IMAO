@@ -7,7 +7,7 @@ ReadoutVisualWorker::ReadoutVisualWorker(std::weak_ptr<LocalizationSignal> signa
   [signal]{if(auto wake=signal.lock())wake->NotifyResult();}){}
 ReadoutVisualResult ReadoutVisualWorker::Compute(ReadoutVisualRequest request){
  const auto start=std::chrono::steady_clock::now();ReadoutVisualResult result;result.source=std::move(request);
- auto captureReadTrace=FrameStorage::Observe(result.source.snapshot,FrameStorage::ReaderRole::ReadoutWorker,result.source.frame);
+ auto captureReadTrace=FrameStorage::Observe(result.source.snapshot.Storage(),FrameStorage::ReaderRole::ReadoutWorker,result.source.frame);
  const auto& source=result.source;
  ReproCapture::Scope repro({{"captureRun",source.session},{"frameId",source.frame},
   {"requestId",source.globalRequest},{"stage","readout-visual"}});

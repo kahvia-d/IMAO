@@ -16,7 +16,7 @@
 namespace {
 // The box decides where the widget is; the frame's own size decides the scale. A frame that lags a
 // window resize is mapped with its own dimensions, which is what its pixels were drawn for.
-cv::Rect ScaleCrop(const cv::Mat& snapshot, const hud::Box& box) {
+cv::Rect ScaleCrop(const CapturePixels& snapshot, const hud::Box& box) {
     if (snapshot.empty()) return {};
     const cv::Rect requested = hud::MapBox(hud::Layout::For(snapshot.cols, snapshot.rows), box);
     return requested & cv::Rect(0, 0, snapshot.cols, snapshot.rows);
@@ -41,7 +41,7 @@ cv::Rect ScaleCrop(const cv::Mat& snapshot, const hud::Box& box) {
 // The map is compiled in rather than shipped as an asset because RuntimeFeatureRepository::Load treats a
 // missing FeaturesDatas file as a resource-load failure, and the MapTest delivery tree carries no loose
 // feature files at all.
-constexpr int kTemplateSearchRadius = 2;
+constexpr int kTemplateSearchRadius = hud::kCompassSearchRadius;
 constexpr double kTemplateMinAgreement = 0.65;
 constexpr double kTemplateMinCoverage = 0.40;
 
@@ -195,7 +195,7 @@ CompassTemplateVerdict VerifyCompassTemplate(const cv::Mat& bgr, const cv::Rect&
 }
 }  // namespace
 
-MapCompassDetection MapUiVisualDetector::DetectBigMapCompass(const cv::Mat& snapshot, const RECT& clientRect) {
+MapCompassDetection MapUiVisualDetector::DetectBigMapCompass(const CapturePixels& snapshot, const RECT& clientRect) {
     MapCompassDetection result;
     // The crop admits the complete compass but excludes the gameplay player's yellow minimap arrow at
     // the right edge.
@@ -204,7 +204,7 @@ MapCompassDetection MapUiVisualDetector::DetectBigMapCompass(const cv::Mat& snap
 
     cv::Mat bgr;
     cv::Rect localCrop=crop;
-    if (snapshot.channels() == 3) bgr = snapshot;
+    if (snapshot.channels() == 3) bgr = snapshot.Full();
     else if (snapshot.channels() == 4) {
         // Template matching searches around the nominal crop. Retain exactly
         // that border while avoiding an entire game-frame conversion.
@@ -277,7 +277,7 @@ constexpr int kPanelEdgeLookback = 12;      // pixels the step is measured acros
 constexpr double kPanelMinEdgeFraction = 0.65;
 }  // namespace
 
-MapPanelDetection MapUiVisualDetector::DetectMapPanel(const cv::Mat& snapshot, const RECT& clientRect) {
+MapPanelDetection MapUiVisualDetector::DetectMapPanel(const CapturePixels& snapshot, const RECT& clientRect) {
     (void)clientRect;
     MapPanelDetection result;
     if (snapshot.channels()!=3 && snapshot.channels()!=4) return result;
@@ -353,7 +353,7 @@ MapPanelDetection MapUiVisualDetector::DetectMapPanel(const cv::Mat& snapshot, c
     return result;
 }
 
-MapControlDetection MapUiVisualDetector::DetectBigMapControlLayout(const cv::Mat& snapshot, const RECT& clientRect) {
+MapControlDetection MapUiVisualDetector::DetectBigMapControlLayout(const CapturePixels& snapshot, const RECT& clientRect) {
     MapControlDetection result;
     if (snapshot.empty() || (snapshot.channels() != 3 && snapshot.channels() != 4) ||
         snapshot.depth() != CV_8U || snapshot.cols != clientRect.right - clientRect.left ||
@@ -484,7 +484,7 @@ MapControlDetection MapUiVisualDetector::DetectBigMapControlLayout(const cv::Mat
     return result;
 }
 
-bool MapUiVisualDetector::DetectBigMapControls(const cv::Mat& snapshot, const RECT& clientRect) {
+bool MapUiVisualDetector::DetectBigMapControls(const CapturePixels& snapshot, const RECT& clientRect) {
     return DetectBigMapControlLayout(snapshot, clientRect).visible;
 }
 
