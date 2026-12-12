@@ -338,9 +338,8 @@ public sealed class ProgramUpdateStore
     /// <summary>
     /// Copies one shard's files from the program this installation is running. A file the supplier already
     /// wrote is not this shard's business at all - it was checked against its own signed record as it landed -
-    /// so only the remaining files are asked for, and a shard the supplier and this machine cover between them
-    /// is never fetched. Returns false - after removing whatever it already wrote - so the caller downloads
-    /// that shard instead.
+    /// so only the remaining files are asked for. Keep verified siblings when a shard needs downloading.
+    /// ExtractEntriesAsync verifies any existing file and never overwrites a link to the running version.
     ///
     /// The bytes are known before the first file is opened, so this stage reports real progress: with a mirror
     /// supplying the files that changed it is now the stage that does the bulk of the work, and a static line
@@ -353,33 +352,31 @@ public sealed class ProgramUpdateStore
         var declared = package.Files.ToDictionary(f => f.Path, StringComparer.OrdinalIgnoreCase);
         List<string> wanted = supplied is null ? shard.Files : shard.Files.Where(path => !supplied.Contains(path)).ToList();
         if (wanted.Count == 0) return true;
+        bool complete = true;
         if (known is not null)
         {
-            foreach (var path in wanted)
-            {
-                if (!declared.TryGetValue(path, out var file) || !known.TryGetValue(path, out var was) ||
-                    was.Size != file.Size || !was.Sha256.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase)) return false;
-            }
+            var required = wanted.Count;
+            wanted = wanted.Where(path => known.TryGetValue(path, out var was) && was.Size == declared[path].Size &&
+                was.Sha256.Equals(declared[path].Sha256, StringComparison.OrdinalIgnoreCase)).ToList();
+            complete = wanted.Count == required;
+            if (wanted.Count == 0) return false;
         }
         var stage = "复用本机文件 " + shard.Id;
         var total = wanted.Sum(path => declared[path].Size);
         progress?.Report(new UpdateProgress(stage, 0, total, LocalSource));
         long copied = 0;
-        var written = new List<string>(wanted.Count);
         foreach (var path in wanted)
         {
             ct.ThrowIfCancellationRequested();
             if (await TryReuseVerifiedAsync(UpdateStorage.SafeChild(reuseRoot, path), UpdateStorage.SafeChild(app, path), declared[path], ct))
             {
-                written.Add(path);
                 copied += declared[path].Size;
                 progress?.Report(new UpdateProgress(stage, copied, total, LocalSource));
                 continue;
             }
-            foreach (var done in written) TryDelete(UpdateStorage.SafeChild(app, done));
-            return false;
+            complete = false;
         }
-        return true;
+        return complete;
     }
 
     /// <summary>

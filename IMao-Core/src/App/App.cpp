@@ -343,14 +343,11 @@ void App::Thread_Capture() {
                     : OverlayPacing::CaptureScenario::Idle);
             const auto pacing = CurrentEffectivePacing();
             const auto baseCapturePeriod = OverlayPacing::ResolveBaseCapturePeriod(pacing, scenario, captureRect.bottom);
-            if (graphicsCapture) {
-                if (auto capture = graphicsCapture->Getcapture()) {
-                    capture->SetMinUpdateInterval(baseCapturePeriod);
-                }
-            }
+            auto capture = graphicsCapture ? graphicsCapture->Getcapture() : nullptr;
+            const bool sourcePaced = capture && capture->SetMinUpdateInterval(baseCapturePeriod);
             const auto capturePeriod = OverlayPacing::ResolveScenarioCapturePeriod(pacing, scenario, slowCapture, captureRect.bottom);
             if (now - reportAt >= std::chrono::seconds(2)) {
-                if (FrameStorage::ActiveAllocator()) {
+                if (FrameStorage::verboseTrace && FrameStorage::ActiveAllocator()) {
                     const auto publishedPixels = capturedFrames.Read();
                     const auto cursorPixels = GamepadCursorGeometry::Shared().Read();
                     const cv::Mat noPixels;
@@ -376,7 +373,17 @@ void App::Thread_Capture() {
                 emptyCaptures = 0; unpublishedCaptures = 0;
                 delivery.copiesAvoided = delivery.bytesAvoided = 0;
             }
-            pacer.WaitUntil(start + capturePeriod);
+            const auto deadline = start + capturePeriod;
+            // With WGC pacing the OCR source, polling on a second independent
+            // timer can leave a new frame idle for an entire readout interval.
+            // Keep the original timer for backoff, unsupported sessions, cloud
+            // capture and other scenarios. A timeout still runs freshness checks.
+            if (sourcePaced && scenario == OverlayPacing::CaptureScenario::MinimapReadout &&
+                !slowCapture && sequence != 0 && !GameCaptureTarget::Read()) {
+                capture->WaitForAdvance(sequence, deadline);
+            } else {
+                pacer.WaitUntil(deadline);
+            }
         }
     } catch (const std::exception& error) {
         Diagnostics::Record("capture-worker-error", error.what());
@@ -560,21 +567,13 @@ winrt::IAsyncAction App::Start() {
 
 			if (!mapViewportRequestInFlight.has_value() &&
 				now - lastMapViewportSubmitAt >= std::chrono::milliseconds(250)) {
-				std::optional<WorldSearchPrior> correctionPrior;
-				MapViewportSearchScope scope = MapViewportSearchScope::Global;
 				// 仅当当前帧仍被帧间光流稳定锚定、且未出现剧烈缩放跳变时才尝试 Local512；
 				// 光流已跟丢或大幅缩放时直接跳过注定扑空的 Local512，一步直达 Global 省去 200~350 ms 冤枉路。
 				const bool abruptZoomJump = framePredictionChanged && std::abs(predictionScale - 1.0) > 0.12;
-				if (Scene::IsRuntimeApproved(prediction.sceneId) && prediction.confidence >= 2 &&
-					viewportFrameAnchored && !abruptZoomJump && featureResources) {
-					correctionPrior = worldSearchPriorIndex.Build(*featureResources,
-						prediction.centerMapCoordinate, 512.0, prediction.sceneId);
-					scope = MapViewportSearchScope::Local512;
-				}
-				else if (activeWorldSearchPrior.has_value() && viewportFrameAnchored && !abruptZoomJump) {
-					correctionPrior = activeWorldSearchPrior;
-					scope = MapViewportSearchScope::Local512;
-				}
+				const bool usePrediction = Scene::IsRuntimeApproved(prediction.sceneId) && prediction.confidence >= 2 &&
+					viewportFrameAnchored && !abruptZoomJump && featureResources;
+				const bool usePrior = activeWorldSearchPrior.has_value() && viewportFrameAnchored && !abruptZoomJump;
+				const auto scope = usePrediction || usePrior ? MapViewportSearchScope::Local512 : MapViewportSearchScope::Global;
 				// The full-screen rung waits for the map to stop; the local one does not, and it is
 				// the rung that keeps the position alive during the drag.
 				const bool mapSettled = lastMapViewportMotionAt == std::chrono::steady_clock::time_point{} ||
@@ -616,7 +615,18 @@ winrt::IAsyncAction App::Start() {
 							now - mapViewportGlobalDeferredSince).count()));
 					mapViewportGlobalDeferredSince = {};
 				}
-				if (searchNow) SubmitMapViewportSearch(currentSnapshot, scope, correctionPrior);
+				if (searchNow) {
+					// Building the prior scans map tiles. Skip it on frames suppressed by the pacing gate.
+					std::optional<WorldSearchPrior> correctionPrior;
+					if (usePrediction) {
+						correctionPrior = worldSearchPriorIndex.Build(*featureResources,
+							prediction.centerMapCoordinate, 512.0, prediction.sceneId);
+					}
+					else if (usePrior) {
+						correctionPrior = activeWorldSearchPrior;
+					}
+					SubmitMapViewportSearch(currentSnapshot, scope, correctionPrior);
+				}
 			}
 
             mapSearchMs = std::chrono::duration<double, std::milli>(
@@ -1281,6 +1291,7 @@ void App::Thread_DetectGameState() {
 			// player sat on that map. Both directions are marked once, because the cost may be attached to
 			// entering rather than to being there.
 			if (MapUiStateController::IsStableBigMap(update.current) && !MapUiStateController::IsStableBigMap(update.previous)) {
+				FrameStorage::Mark("map-open");
 				static const bool firstEntryMeasured = [] { Diagnostics::RecordMemory("bigmap-entered"); return true; }();
 				(void)firstEntryMeasured;
 			}
@@ -1289,9 +1300,11 @@ void App::Thread_DetectGameState() {
 			// session takes, 429 MB, and a search that frees what it allocated looks very different from one
 			// that keeps it once the map is closed.
 			if (!MapUiStateController::IsStableBigMap(update.current) && MapUiStateController::IsStableBigMap(update.previous)) {
+				FrameStorage::Mark("map-left");
 				static const bool firstExitMeasured = [] { Diagnostics::RecordMemory("bigmap-left"); return true; }();
 				(void)firstExitMeasured;
 			}
+			if (MapUiStateController::IsStableGameplay(update.current)) FrameStorage::Mark("gameplay");
 			Diagnostics::SaveImage("state-change-full", stateSnapshot);
 			if (!MapUiStateController::IsStableBigMap(update.current)) {
 				DrawItemOnGameMap::ClearNearItemsData();
@@ -1739,6 +1752,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const Mat& snapshot, Coordi
 			// "Unknown" status-bar result.
 			candidate.quality = VisualLocalizationQuality::Marginal;
 		}
+		if (playerCurrentSceneId && playerCurrentSceneId != candidate.sceneId) FrameStorage::Mark("scene-change");
 		playerCurrentSceneId = candidate.sceneId;
 		lastTrustedConfirmAt = now;
 		// Independent fixes are the ones that compared the minimap against the map itself: a global
@@ -3021,6 +3035,8 @@ void App::CommitMapViewportResult(const MapViewportLocalizationResult& result,
 	}
 	{
 		std::scoped_lock lock(mapViewportMutex);
+		if (hasMapViewport && mapViewportSceneId && mapViewportSceneId != sceneId)
+            FrameStorage::Mark("map-scene-change");
 		captrueCorners = result.captureCorners;
 		hasMapViewport = true;
 		mapViewportSceneId = sceneId;

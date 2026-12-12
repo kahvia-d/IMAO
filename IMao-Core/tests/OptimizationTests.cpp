@@ -1,5 +1,7 @@
 #include "EncodedCandidateTests.h"
 #include "WgcFrameDeliveryTests.h"
+#include "WgcCompassTests.h"
+#include "StructuredLoggerTests.h"
 #include <opencv2/imgcodecs.hpp>
 #include "CoarseSearchCoverageTests.h"
 #include "VisualRecoveryHintsTests.h"
@@ -1275,6 +1277,7 @@ void TestVisualIndexRetrieval() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 1) TestStructuredLogger(Expect);
     if (argc == 2 && std::string(argv[1]) == "--encoded-benchmark") return BenchmarkEncodedCandidates();
     if (argc == 3 && std::string(argv[1]) == "--descriptor-storage") return CompareDescriptorStorage(argv[2]);
     if (argc == 5 && std::string(argv[1]) == "--map-minimap") {
@@ -1411,6 +1414,7 @@ int main(int argc, char** argv) {
     TestFramePacer(Expect);
     TestOverlayPacing(Expect);
     TestWgcFrameDelivery(Expect);
+    TestWgcCompass(Expect);
     TestGamepadContext(Expect);
     TestGamepadCursorTargets(Expect);
     TestGamepadWorldActions(Expect);

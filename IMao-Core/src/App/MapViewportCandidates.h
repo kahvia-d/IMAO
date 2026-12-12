@@ -15,6 +15,7 @@
 #include "../Feature/RuntimeFeatureRepository.h"
 #include "../Feature/VisualIndex/MapVisualIndex.h"
 #include "WorldSearchPrior.h"
+#include "ViewportRowSet.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -66,19 +67,20 @@ inline std::vector<std::uint32_t> SelectSceneTileIndices(const RuntimeFeatureRes
 inline std::vector<std::uint32_t> SelectCandidateRows(const RuntimeFeatureResources& resources,
     const std::vector<std::uint32_t>& tileIndices, const std::function<bool()>& interrupted = {}) {
     if (tileIndices.empty()) return {};
-    std::vector<unsigned char> selected(resources.map.imgKeypoints.size(), 0);
+    ViewportRowSet selected(resources.map.imgKeypoints.size());
     for (const auto tileIndex : tileIndices) {
         if (interrupted && interrupted()) throw SearchInterrupted{};
         if (tileIndex >= resources.visualIndex.tiles.size()) continue;
         resources.VisitTileRows(tileIndex, [&](std::uint32_t row) {
-            if (row < selected.size()) selected[row] = 1;
+            selected.Insert(row);
         });
     }
     std::vector<std::uint32_t> rows;
-    for (std::size_t row = 0; row < selected.size(); ++row) {
-        if ((row % 1024) == 0 && interrupted && interrupted()) throw SearchInterrupted{};
-        if (selected[row] && resources.FeatureRowEnabled(row)) rows.push_back(static_cast<std::uint32_t>(row));
-    }
+    selected.VisitOrdered([&](std::uint32_t row) {
+        if (resources.FeatureRowEnabled(row)) rows.push_back(row);
+    }, [&] {
+        if (interrupted && interrupted()) throw SearchInterrupted{};
+    });
     return rows;
 }
 

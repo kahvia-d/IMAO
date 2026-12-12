@@ -27,7 +27,4 @@ public:
     static std::filesystem::path CrashDirectory();
     static std::filesystem::path DiagnosticsDirectory();
     static std::filesystem::path ApplicationDataDirectory();
-
-private:
-    static void PruneLocked();
 };

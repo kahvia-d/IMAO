@@ -94,12 +94,12 @@ void SimpleCapture::ApplyMinUpdateInterval()
     }
 }
 
-void SimpleCapture::SetMinUpdateInterval(std::chrono::microseconds interval)
+bool SimpleCapture::SetMinUpdateInterval(std::chrono::microseconds interval)
 {
-    if (interval <= std::chrono::microseconds::zero()) return;
+    if (interval <= std::chrono::microseconds::zero()) return false;
     std::lock_guard<std::mutex> lock(m_closeMutex);
-    if (m_closed.load() || !m_minUpdateIntervalSupported || !m_session) return;
-    if (m_appliedMinUpdateInterval == interval) return;
+    if (m_closed.load() || !m_minUpdateIntervalSupported || !m_session) return false;
+    if (m_appliedMinUpdateInterval == interval) return true;
     try
     {
         const auto duration = std::chrono::duration_cast<winrt::Windows::Foundation::TimeSpan>(interval);
@@ -107,11 +107,13 @@ void SimpleCapture::SetMinUpdateInterval(std::chrono::microseconds interval)
         m_appliedMinUpdateInterval = interval;
         StructuredLogger::Record("info", "capture", "capture-wgc-rate-limit",
             "applied=1 intervalMs=" + std::to_string(duration.count() / 10000.0));
+        return true;
     }
     catch (const winrt::hresult_error& error)
     {
         RecordFrameDiagnostic("capture-wgc-rate-limit-error",
             "hr=" + std::to_string(static_cast<long>(error.code().value)));
+        return false;
     }
 }
 
@@ -142,7 +144,11 @@ void SimpleCapture::Close() noexcept
     // Drain it before any COM member is released. Queued delegates retain only
     // the detached gate, so revocation need not synchronously destroy delegates.
     std::scoped_lock closeLock(m_closeMutex);
-    if (m_closed.exchange(true)) return;
+    {
+        // Synchronize close with the sequence predicate to avoid a lost wake.
+        std::lock_guard lock(m_frameMutex);
+        if (m_closed.exchange(true)) return;
+    }
     m_frameCondition.notify_all();
     if (m_callbackGate) m_callbackGate->StopAndWait();
     unsigned closeErrors = 0;
@@ -191,7 +197,7 @@ bool SimpleCapture::WaitForFirstFrame(cv::Mat& outputFrame, std::chrono::millise
     }) || m_latestFrame.empty() || m_frameSequence <= afterSequence) {
         return false;
     }
-    m_latestFrame.copyTo(outputFrame);
+    CopyLatestLocked(outputFrame);
     m_deliveredSequence = m_frameSequence;
     if (frameSequence != nullptr) *frameSequence = m_frameSequence;
     if (readbackInfo != nullptr) *readbackInfo = m_latestReadbackInfo;
@@ -416,60 +422,37 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
             }
             else
             {
+                WgcRoiLayout layout;
                 try {
                     // The first probed frame also reads the whole client and compares, so the box list
                     // and the offsets it rests on are checked rather than assumed.
                     if (m_roiVerifyPending.exchange(false))
                         VerifyRoiAgainstFullFrame(readbackSource, mappedResource);
-                    // The consumer crops by absolute coordinates, so the frame it reads keeps its full
-                    // shape; only the regions above are written, and the rest is never read (see the box
-                    // list). It is allocated once and then only these rows are touched.
-                    if (m_scratchFrame.rows != height || m_scratchFrame.cols != width || m_scratchFrame.type() != CV_8UC4)
-                    {
-                        m_scratchFrame.create(height, width, CV_8UC4);
-                        m_scratchFrame.setTo(cv::Scalar::all(0));
-                    }
-                    for (const auto& slot : m_roiSlots)
-                    {
-                        const std::uint8_t* source = static_cast<const std::uint8_t*>(mappedResource.pData) +
-                            static_cast<std::size_t>(slot.rowOffset) * mappedResource.RowPitch;
-                        std::uint8_t* target = m_scratchFrame.ptr<std::uint8_t>(static_cast<int>(slot.y)) +
-                            static_cast<std::size_t>(slot.x) * 4;
-                        for (UINT row = 0; row < slot.height; ++row)
-                        {
-                            std::memcpy(target + static_cast<std::size_t>(row) * m_scratchFrame.step,
-                                source + static_cast<std::size_t>(row) * mappedResource.RowPitch,
-                                static_cast<std::size_t>(slot.width) * 4);
-                        }
-                    }
-                    // Blank whatever no box covers, so a reader outside the contract sees nothing rather
-                    // than a previous frame that still looks like a plausible image.
-                    for (const auto& gap : m_roiGaps)
-                    {
-                        std::memset(m_scratchFrame.ptr<std::uint8_t>(static_cast<int>(gap.row)) +
-                            static_cast<std::size_t>(gap.x) * 4, 0, static_cast<std::size_t>(gap.width) * 4);
-                    }
-                    m_d3dContext->Unmap(m_roiStaging.get(), 0);
-
-                    {
-                        std::lock_guard<std::mutex> lock(m_frameMutex);
-                        using std::swap;
-                        swap(m_latestFrame, m_scratchFrame);
-                        m_latestReadbackInfo.swap(readbackInfo);
-                        m_frameCapturedAt = std::chrono::steady_clock::now();
-                        ++m_frameSequence;
-                    }
-                    m_frameCondition.notify_all();
-                    ++m_framesPublished;
-                    ++m_roiFrames;
-                    if (m_framesPublished == 1)
-                        StructuredLogger::Record("info", "capture", "capture-wgc-first-frame",
-                            "width=" + std::to_string(width) + " height=" + std::to_string(height) + " mode=roi");
+                    layout = {{width, height}, m_roiSlots};
+                    layout.Pack(static_cast<const std::uint8_t*>(mappedResource.pData),
+                        mappedResource.RowPitch, m_scratchFrame);
                 }
                 catch (...) {
                     m_d3dContext->Unmap(m_roiStaging.get(), 0);
                     throw;
                 }
+                m_d3dContext->Unmap(m_roiStaging.get(), 0);
+
+                {
+                    std::lock_guard<std::mutex> lock(m_frameMutex);
+                    using std::swap;
+                    swap(m_latestFrame, m_scratchFrame);
+                    m_latestLayout = std::move(layout);
+                    m_latestReadbackInfo.swap(readbackInfo);
+                    m_frameCapturedAt = std::chrono::steady_clock::now();
+                    ++m_frameSequence;
+                }
+                m_frameCondition.notify_all();
+                ++m_framesPublished;
+                ++m_roiFrames;
+                if (m_framesPublished == 1)
+                    StructuredLogger::Record("info", "capture", "capture-wgc-first-frame",
+                        "width=" + std::to_string(width) + " height=" + std::to_string(height) + " mode=roi");
                 const double readbackMs = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - readbackStart).count();
                 m_readbackTotalMs += readbackMs;
@@ -538,6 +521,7 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
                         std::lock_guard<std::mutex> lock(m_frameMutex);
                         using std::swap;
                         swap(m_latestFrame, m_scratchFrame);
+                        m_latestLayout = {};
                         m_latestReadbackInfo.swap(readbackInfo);
                         m_frameCapturedAt = std::chrono::steady_clock::now();
                         ++m_frameSequence;
@@ -645,7 +629,7 @@ bool SimpleCapture::EnsureRoiStaging(ID3D11Texture2D* source)
     if (slots.empty() || widest == 0 || totalRows == 0) return false;
 
     if (m_roiStaging && m_roiStagingWidth == widest && m_roiStagingHeight == totalRows &&
-        m_roiStagingFormat == desc.Format && m_roiSlots.size() == slots.size() &&
+        m_roiStagingFormat == desc.Format && m_roiSlots == slots &&
         m_roiSlotsClientWidth == clientWidth && m_roiSlotsClientHeight == clientHeight &&
         m_roiSlotsOriginX == static_cast<int>(originX) && m_roiSlotsOriginY == static_cast<int>(originY)) return true;
 
@@ -672,21 +656,6 @@ bool SimpleCapture::EnsureRoiStaging(ID3D11Texture2D* source)
     m_roiSlotsLayoutWidth = haveClientGeometry ? clientWidth : static_cast<int>(desc.Width);
     m_roiSlotsLayoutHeight = haveClientGeometry ? clientHeight : static_cast<int>(desc.Height);
 
-    // Everything the boxes do not cover is cleared on every probed frame. The alternative - leaving the
-    // previous frame there - would let a reader the box list forgot keep working on stale pixels that
-    // still look plausible; cleared, the same mistake reads as a blank region instead.
-    m_roiGaps.clear();
-    for (UINT row = 0; row < desc.Height; ++row)
-    {
-        UINT cursor = 0;
-        for (const auto& slot : m_roiSlots)
-        {
-            if (row < slot.y || row >= slot.y + slot.height) continue;
-            if (slot.x > cursor) m_roiGaps.push_back({ row, cursor, slot.x - cursor });
-            cursor = std::max(cursor, slot.x + slot.width);
-        }
-        if (cursor < desc.Width) m_roiGaps.push_back({ row, cursor, desc.Width - cursor });
-    }
     return true;
 }
 

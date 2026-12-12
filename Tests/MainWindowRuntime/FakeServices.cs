@@ -51,6 +51,9 @@ namespace IMao_WinUI.Services
     {
         public event PropertyChangedEventHandler? PropertyChanged;
         public string StatusMessage => "测试手柄：已连接";
+        public GamepadButtonLayout ButtonLayout => GamepadButtonLayout.Xbox;
+        public IReadOnlyList<GamepadDeviceInfo> GetDevices() => [];
+        public string FormatButtons(string text) => GamepadLabels.Format(text, ButtonLayout);
         public void SetConfigurationPending(bool pending) => PropertyChanged?.Invoke(this,new(nameof(StatusMessage)));
     }
     /// <summary>
@@ -63,6 +66,15 @@ namespace IMao_WinUI.Services
     public sealed class CoreHostService : INotifyPropertyChanged
     {
         public event PropertyChangedEventHandler? PropertyChanged;
+        public BrowserCaptureSelection? SelectedCaptureTarget { get; private set; }
+        public void SelectCaptureTarget(BrowserCaptureSelection? target) => SelectedCaptureTarget = target;
+        public bool SaveOcrProfile(int profile)
+        {
+            if (RejectConfigure) return false;
+            Configuration = Configuration with { OcrProfile = profile };
+            PropertyChanged?.Invoke(this, new(nameof(Configuration)));
+            return true;
+        }
         public event EventHandler<CoreRuntimeStatus>? StatusChanged;
         public event EventHandler<RoutePlanningState>? RoutePlanningChanged;
         public event EventHandler<System.Text.Json.JsonElement>? MarkerEvent;
@@ -111,7 +123,23 @@ namespace IMao_WinUI.Services
         public Task<System.Text.Json.JsonElement> ImportLegacyPointsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(System.Text.Json.JsonSerializer.SerializeToElement(new { imported = 0, alreadyCompleted = 0, skipped = 0 }));
         private static System.Text.Json.JsonElement EmptyJson() => System.Text.Json.JsonSerializer.SerializeToElement(new { });
-        public Task<bool> ConfigureAsync(int? captureWay=null,int? overlayPresentMode=null,int? mapUpdateCycle=null,int? minMapUpdateCycle=null,bool? mapEnabled=null,bool? minMapEnabled=null,bool? savedPointsEnabled=null,bool? statusBarEnabled=null,bool? mapStatusBarEnabled=null,bool? statusBallEnabled=null,CancellationToken cancellationToken=default,int? nearestCompletionKey=null,int? manualRouteKey=null,int? currentTargetGuideKey=null,int? guideSkipKey=null,int? guidePreviousImageKey=null,int? guideNextImageKey=null,int? toggleEnabledKey=null,bool? gamepadEnabled=null,int? gamepadControllerIndex=null,GamepadButtons? gamepadEntryButton=null,bool? autoReplanEnabled=null,bool? expectedAutoReplanEnabled=null,string? expectedAutoReplanProfile=null,int? completionRangePixels=null,int? guideRangePixels=null,int? farmRangePixels=null)
+        public Task<bool> ConfigureAsync(int? captureWay=null,int? overlayPresentMode=null,int? mapUpdateCycle=null,int? minMapUpdateCycle=null,bool? mapEnabled=null,bool? minMapEnabled=null,bool? savedPointsEnabled=null,bool? statusBarEnabled=null,bool? mapStatusBarEnabled=null,bool? statusBallEnabled=null,CancellationToken cancellationToken=default,int? nearestCompletionKey=null,int? manualRouteKey=null,int? currentTargetGuideKey=null,int? guideSkipKey=null,int? guidePreviousImageKey=null,int? guideNextImageKey=null,int? toggleEnabledKey=null,bool? gamepadEnabled=null,int? gamepadControllerIndex=null,GamepadButtons? gamepadEntryButton=null,bool? autoReplanEnabled=null,bool? expectedAutoReplanEnabled=null,string? expectedAutoReplanProfile=null,int? completionRangePixels=null,int? guideRangePixels=null,int? farmRangePixels=null,
+            int? markerMergeOverlapPercent = null, string? gamepadDeviceId = null,
+            GamepadButtonLayout? gamepadButtonLayout = null,
+            bool? gapFillModeEnabled = null, bool? expectedGapFillModeEnabled = null,
+            int? minimapStatusScalePercent = null,
+            int? mapStatusScalePercent = null,
+            int? toolsScalePercent = null,
+            int? guideScalePercent = null,
+            int? hintScalePercent = null,
+            int? mapMarkerScalePercent = null,
+            int? minimapMarkerScalePercent = null,
+            int? handPaletteScalePercent = null,
+            int? handNodeScalePercent = null,
+            int? statusBallScalePercent = null,
+            int? performanceProfile = null,
+            int? captureMaxFps = null,
+            int? ocrUpdateCycle = null)
         {
             if(RejectConfigure) { LastFault="测试保存拒绝"; return Task.FromResult(false); }
             var next=Configuration with {
@@ -121,6 +149,23 @@ namespace IMao_WinUI.Services
                 NearestCompletionKey=nearestCompletionKey??Configuration.NearestCompletionKey,ManualRouteKey=manualRouteKey??Configuration.ManualRouteKey,CurrentTargetGuideKey=currentTargetGuideKey??Configuration.CurrentTargetGuideKey,GuideSkipKey=guideSkipKey??Configuration.GuideSkipKey,GuidePreviousImageKey=guidePreviousImageKey??Configuration.GuidePreviousImageKey,GuideNextImageKey=guideNextImageKey??Configuration.GuideNextImageKey,
                 ToggleEnabledKey=toggleEnabledKey??Configuration.ToggleEnabledKey,
                 CompletionRangePixels=completionRangePixels??Configuration.CompletionRangePixels,GuideRangePixels=guideRangePixels??Configuration.GuideRangePixels,FarmRangePixels=farmRangePixels??Configuration.FarmRangePixels,
+                MarkerMergeOverlapPercent = markerMergeOverlapPercent ?? Configuration.MarkerMergeOverlapPercent,
+                GamepadDeviceId = gamepadDeviceId ?? Configuration.GamepadDeviceId,
+                GamepadButtonLayout = gamepadButtonLayout ?? Configuration.GamepadButtonLayout,
+                GapFillModeEnabled = gapFillModeEnabled ?? Configuration.GapFillModeEnabled,
+                MinimapStatusScalePercent = minimapStatusScalePercent ?? Configuration.MinimapStatusScalePercent,
+                MapStatusScalePercent = mapStatusScalePercent ?? Configuration.MapStatusScalePercent,
+                ToolsScalePercent = toolsScalePercent ?? Configuration.ToolsScalePercent,
+                GuideScalePercent = guideScalePercent ?? Configuration.GuideScalePercent,
+                HintScalePercent = hintScalePercent ?? Configuration.HintScalePercent,
+                MapMarkerScalePercent = mapMarkerScalePercent ?? Configuration.MapMarkerScalePercent,
+                MinimapMarkerScalePercent = minimapMarkerScalePercent ?? Configuration.MinimapMarkerScalePercent,
+                HandPaletteScalePercent = handPaletteScalePercent ?? Configuration.HandPaletteScalePercent,
+                HandNodeScalePercent = handNodeScalePercent ?? Configuration.HandNodeScalePercent,
+                StatusBallScalePercent = statusBallScalePercent ?? Configuration.StatusBallScalePercent,
+                PerformanceProfile = performanceProfile ?? Configuration.PerformanceProfile,
+                CaptureMaxFps = captureMaxFps ?? Configuration.CaptureMaxFps,
+                OcrUpdateCycle = ocrUpdateCycle ?? Configuration.OcrUpdateCycle,
                 GamepadEnabled=gamepadEnabled??Configuration.GamepadEnabled,GamepadControllerIndex=gamepadControllerIndex??Configuration.GamepadControllerIndex,AutoReplanEnabled=autoReplanEnabled??Configuration.AutoReplanEnabled };
             next.Validate();Configuration=next;PropertyChanged?.Invoke(this,new(nameof(Configuration)));
             PublishRoute(RoutePlanning with { AutoReplanEnabled=next.AutoReplanEnabled });

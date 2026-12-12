@@ -45,7 +45,7 @@
 
 // Derived from OpenCV-contrib 4.11.0 surf.cpp (Hessian detection and descriptors).
 // Preserve all filters, maxima/interpolation arithmetic and sort order. Keep
-// three adjacent layers instead of every octave; parallelize independent rows.
+// row bands of three adjacent layers; parallelize independent bands.
 #include "StreamingSurf.h"
 #include "ExactDescriptorMatcher.h"
 #include <chrono>
@@ -58,6 +58,9 @@
 #include <exception>
 #include <mutex>
 #include <thread>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 namespace {
 using namespace cv;
 static const int SURF_HAAR_SIZE0 = 9;
@@ -85,6 +88,28 @@ inline float calcHaarPattern( const int* origin, const SurfHF* f, int n )
     return (float)d;
 }
 
+#if defined(_M_X64) || defined(__SSE2__)
+// Four adjacent first-octave samples share the same rectangle offsets.
+// Keep the scalar contract: integer rectangle, float weight, double sum,
+// then exactly one conversion back to float for each Hessian component.
+template<int N>
+inline __m128 calcHaarPattern4(const int* origin, const SurfHF (&pattern)[N])
+{
+    __m128d low = _mm_setzero_pd(), high = _mm_setzero_pd();
+    const auto load = [origin](int offset) {
+        return _mm_loadu_si128(reinterpret_cast<const __m128i*>(origin + offset));
+    };
+    for (const auto& f : pattern) {
+        const auto ends = _mm_add_epi32(load(f.p0), load(f.p3));
+        const auto rect = _mm_sub_epi32(_mm_sub_epi32(ends, load(f.p1)), load(f.p2));
+        const auto term = _mm_mul_ps(_mm_cvtepi32_ps(rect), _mm_set1_ps(f.w));
+        low = _mm_add_pd(low, _mm_cvtps_pd(term));
+        high = _mm_add_pd(high, _mm_cvtps_pd(_mm_movehl_ps(term, term)));
+    }
+    return _mm_movelh_ps(_mm_cvtpd_ps(low), _mm_cvtpd_ps(high));
+}
+#endif
+
 static void
 resizeHaarPattern( const int src[][5], SurfHF* dst, int n, int oldSize, int newSize, int widthStep )
 {
@@ -108,7 +133,7 @@ resizeHaarPattern( const int src[][5], SurfHF* dst, int n, int oldSize, int newS
  * scale-space pyramid
  */
 static void calcLayerDetAndTraceSign( const Mat& sum, int size, int sampleStep,
-                                  Mat& det, Mat& trace )
+                                  Mat& det, Mat& trace, int firstRow )
 {
     const int NX=3, NY=3, NXY=4;
     const int dx_s[NX][5] = { {0, 2, 3, 7, 1}, {3, 2, 6, 7, -2}, {6, 2, 9, 7, 1} };
@@ -131,13 +156,36 @@ static void calcLayerDetAndTraceSign( const Mat& sum, int size, int sampleStep,
     /* Ignore pixels where some of the kernel is outside the image */
     int margin = (size/2)/sampleStep;
 
-    parallel_for_(Range(0, samples_i), [&](const Range& rows) {
-    for( int i = rows.start; i < rows.end; i++ )
+    const int begin = std::max(0, firstRow - margin);
+    const int end = std::min(samples_i, firstRow + det.rows - margin);
+    if (begin >= end) return;
+    for (int i = begin; i < end; ++i)
     {
         const int* sum_ptr = sum.ptr<int>(i*sampleStep);
-        float* det_ptr = &det.at<float>(i+margin, margin);
-        schar* trace_ptr = &trace.at<schar>(i+margin, margin);
-        for( int j = 0; j < samples_j; j++ )
+        float* det_ptr = &det.at<float>(i+margin-firstRow, margin);
+        schar* trace_ptr = &trace.at<schar>(i+margin-firstRow, margin);
+        int j = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+        if (sampleStep == 1) {
+            for (; j + 4 <= samples_j; j += 4, sum_ptr += 4) {
+                const auto dx = calcHaarPattern4(sum_ptr, Dx);
+                const auto dy = calcHaarPattern4(sum_ptr, Dy);
+                const auto dxy = calcHaarPattern4(sum_ptr, Dxy);
+                const auto penalty = _mm_mul_ps(_mm_mul_ps(_mm_set1_ps(0.81f), dxy), dxy);
+                _mm_storeu_ps(det_ptr + j, _mm_sub_ps(_mm_mul_ps(dx, dy), penalty));
+                const auto value = _mm_add_ps(dx, dy);
+                const auto zero = _mm_setzero_ps();
+                // True comparisons are -1. Negative mask minus positive mask
+                // yields the same signed class_id as the scalar path.
+                const auto signs = _mm_sub_epi32(_mm_castps_si128(_mm_cmplt_ps(value, zero)),
+                                                _mm_castps_si128(_mm_cmpgt_ps(value, zero)));
+                const auto words = _mm_packs_epi32(signs, signs);
+                const int bytes = _mm_cvtsi128_si32(_mm_packs_epi16(words, words));
+                std::memcpy(trace_ptr + j, &bytes, sizeof(bytes));
+            }
+        }
+#endif
+        for( ; j < samples_j; j++ )
         {
             float dx  = calcHaarPattern( sum_ptr, Dx , 3 );
             float dy  = calcHaarPattern( sum_ptr, Dy , 3 );
@@ -150,7 +198,6 @@ static void calcLayerDetAndTraceSign( const Mat& sum, int size, int sampleStep,
             trace_ptr[j] = static_cast<schar>((traceValue > 0) - (traceValue < 0));
         }
     }
-    });
 }
 
 
@@ -210,7 +257,7 @@ struct SURFFindInvoker {
     static void findMaximaInLayer(const Mat& sum, const Mat& mask_sum,
         const std::vector<Mat>& dets, const std::vector<Mat>& traces,
         const std::vector<int>& sizes, std::vector<KeyPoint>& keypoints,
-        int octave, int layer, float hessianThreshold, int sampleStep);
+        int octave, int layer, float hessianThreshold, int sampleStep, Range band, int firstRow);
     static Mutex findMaximaInLayer_m;
 };
 
@@ -224,7 +271,7 @@ Mutex SURFFindInvoker::findMaximaInLayer_m;
 void SURFFindInvoker::findMaximaInLayer( const Mat& sum, const Mat& mask_sum,
                    const std::vector<Mat>& dets, const std::vector<Mat>& traces,
                    const std::vector<int>& sizes, std::vector<KeyPoint>& keypoints,
-                   int octave, int layer, float hessianThreshold, int sampleStep )
+                   int octave, int layer, float hessianThreshold, int sampleStep, Range band, int firstRow )
 {
     // Wavelet Data
     const int NM=1;
@@ -246,11 +293,12 @@ void SURFFindInvoker::findMaximaInLayer( const Mat& sum, const Mat& mask_sum,
     int step = (int)(dets[layer].step/dets[layer].elemSize());
 
     if (layer_rows <= 2*margin || layer_cols <= 2*margin) return;
-    parallel_for_(Range(margin, layer_rows-margin), [&](const Range& rows) {
-    for( int i = rows.start; i < rows.end; i++ )
+    const Range interior(std::max(band.start, margin), std::min(band.end, layer_rows-margin));
+    if (interior.start >= interior.end) return;
+    for (int i = interior.start; i < interior.end; ++i)
     {
-        const float* det_ptr = dets[layer].ptr<float>(i);
-        const schar* trace_ptr = traces[layer].ptr<schar>(i);
+        const float* det_ptr = dets[layer].ptr<float>(i-firstRow);
+        const schar* trace_ptr = traces[layer].ptr<schar>(i-firstRow);
         for( int j = margin; j < layer_cols-margin; j++ )
         {
             float val0 = det_ptr[j];
@@ -265,9 +313,9 @@ void SURFFindInvoker::findMaximaInLayer( const Mat& sum, const Mat& mask_sum,
                 /* The 3x3x3 neighbouring samples around the maxima.
                    The maxima is included at N9[1][4] */
 
-                const float *det1 = &dets[layer-1].at<float>(i, j);
-                const float *det2 = &dets[layer].at<float>(i, j);
-                const float *det3 = &dets[layer+1].at<float>(i, j);
+                const float *det1 = &dets[layer-1].at<float>(i-firstRow, j);
+                const float *det2 = &dets[layer].at<float>(i-firstRow, j);
+                const float *det3 = &dets[layer+1].at<float>(i-firstRow, j);
                 float N9[3][9] = { { det1[-step-1], det1[-step], det1[-step+1],
                                      det1[-1]  , det1[0] , det1[1],
                                      det1[step-1] , det1[step] , det1[step+1]  },
@@ -320,7 +368,6 @@ void SURFFindInvoker::findMaximaInLayer( const Mat& sum, const Mat& mask_sum,
             }
         }
     }
-    });
 }
 
 struct KeypointGreater
@@ -695,43 +742,31 @@ struct SURFInvoker : ParallelLoopBody
 };
 
 
-// Dispatch the upstream kernel independently of OpenCV's process-wide guard.
-static void DescribeViewportSurf(const Mat& gray, std::vector<KeyPoint>& points,
-    Mat& descriptors, const std::function<bool()>& interrupted,
-    ViewportSurfStatistics* statistics) {
-    if (points.empty()) return;
-    Mat sum; integral(gray, sum, CV_32S);
-    descriptors.create(static_cast<int>(points.size()), 128, CV_32F);
-    const SURFInvoker describe(gray, sum, points, descriptors, true, true);
-    constexpr int chunkSize = 32;
-    // Caller participates; at most three extra threads. Global OpenCV thread
-    // settings and another caller's parallel region do not affect dispatch.
-    const unsigned workerCount = std::min({4u, std::max(1u, std::thread::hardware_concurrency()),
-        static_cast<unsigned>((points.size()+chunkSize-1)/chunkSize)});
-    if (statistics) {
-        statistics->descriptorWorkers = workerCount;
-        for (const auto& point : points) {
-            const int window = static_cast<int>(21 * (point.size*1.2f/9.0f));
-            statistics->descriptorWindowPixels += static_cast<uint64_t>(window)*window;
-            statistics->descriptorMaxWindow = std::max(statistics->descriptorMaxWindow, window);
-        }
-    }
+// Avoid launching another OpenCV parallel region for every layer in every
+// band. One dispatch per phase, with the caller and at most three helpers.
+static unsigned ViewportWorkers(unsigned chunks) {
+    return std::min({4u, std::max(1u, std::thread::hardware_concurrency()), chunks});
+}
+
+template<class Process>
+static void RunViewportChunks(int chunks, unsigned workerCount,
+    const std::function<bool()>& interrupted, Process process) {
     std::atomic<int> next{0};
     std::atomic<bool> stopped{false};
     std::mutex callbackMutex;
     std::exception_ptr failure;
-    const auto work = [&] {
+    const auto work = [&](unsigned worker) {
         try {
             while (!stopped.load(std::memory_order_relaxed)) {
-                const int start = next.fetch_add(chunkSize, std::memory_order_relaxed);
-                if (start >= static_cast<int>(points.size())) break;
+                const int chunk = next.fetch_add(1, std::memory_order_relaxed);
+                if (chunk >= chunks) break;
                 {
                     // Callbacks remain serialized; pixel work holds no mutex.
                     std::scoped_lock lock(callbackMutex);
                     if (stopped.load(std::memory_order_relaxed)) break;
                     if (interrupted && interrupted()) throw SearchInterrupted{};
                 }
-                describe(Range(start, std::min(start+chunkSize, static_cast<int>(points.size()))));
+                process(worker, chunk);
             }
         } catch (...) {
             stopped.store(true, std::memory_order_relaxed);
@@ -743,14 +778,91 @@ static void DescribeViewportSurf(const Mat& gray, std::vector<KeyPoint>& points,
         std::vector<std::jthread> workers;
         workers.reserve(workerCount-1);
         try {
-            for (unsigned i=1; i<workerCount; ++i) workers.emplace_back(work);
-            work();
+            for (unsigned i=1; i<workerCount; ++i) workers.emplace_back(work, i);
+            work(0);
         } catch (...) {
             stopped.store(true, std::memory_order_relaxed);
             throw; // Join before points, descriptors or sum are destroyed.
         }
     }
     if (failure) std::rethrow_exception(failure);
+}
+
+static void DetectViewportSurf(const Mat& sum, std::vector<KeyPoint>& points,
+    const std::function<bool()>& interrupted, ViewportSurfStatistics* statistics) {
+    // Each band needs one neighbouring row on either side to find 3x3x3
+    // maxima. Emit only interior rows. All Haar offsets stay image-relative.
+    constexpr int bandHeight = 32;
+    const int height = sum.rows - 1, width = sum.cols - 1;
+    const int bufferRows = std::min(height, bandHeight + 2);
+    const unsigned workerCount = ViewportWorkers(height / bufferRows);
+    struct Band { int octave; Range rows; };
+    std::vector<Band> bands;
+    for (int octave = 0; octave < 4; ++octave) {
+        const int rows = height >> octave;
+        for (int y = 0; y < rows; y += bandHeight)
+            bands.push_back({octave, Range(y, std::min(rows, y + bandHeight))});
+    }
+
+    struct Layers {
+        std::vector<Mat> dets = std::vector<Mat>(3);
+        std::vector<Mat> traces = std::vector<Mat>(3);
+        std::vector<int> sizes = std::vector<int>(3);
+    };
+    std::vector<Layers> buffers(workerCount);
+    size_t held = sum.total() * sum.elemSize();
+    for (auto& layers : buffers) {
+        for (auto& m : layers.dets) { m.create(bufferRows, width, CV_32F); held += m.total() * m.elemSize(); }
+        for (auto& m : layers.traces) { m.create(bufferRows, width, CV_8S); held += m.total() * m.elemSize(); }
+    }
+    if (statistics) {
+        statistics->detectorWorkers = workerCount;
+        statistics->detectorScratchBytes = held;
+    }
+
+    RunViewportChunks(static_cast<int>(bands.size()), workerCount, interrupted, [&](unsigned worker, int chunk) {
+        const auto& [octave, band] = bands[chunk];
+        auto& [dets, traces, sizes] = buffers[worker];
+        const int step = 1 << octave;
+        const int firstRow = std::max(0, band.start - 1);
+        for (int layer = 0; layer < 5; ++layer) {
+            const int slot = std::min(2, layer);
+            if (layer >= 3) {
+                std::rotate(dets.begin(), dets.begin()+1, dets.end());
+                std::rotate(traces.begin(), traces.begin()+1, traces.end());
+                std::rotate(sizes.begin(), sizes.begin()+1, sizes.end());
+            }
+            sizes[slot] = (SURF_HAAR_SIZE0 + SURF_HAAR_SIZE_INC * layer) << octave;
+            calcLayerDetAndTraceSign(sum, sizes[slot], step, dets[slot], traces[slot], firstRow);
+            if (layer >= 2) {
+                SURFFindInvoker::findMaximaInLayer(sum, Mat{}, dets, traces, sizes, points,
+                    octave, 1, 100.f, step, band, firstRow);
+            }
+        }
+    });
+}
+
+static void DescribeViewportSurf(const Mat& gray, const Mat& sum, std::vector<KeyPoint>& points,
+    Mat& descriptors, const std::function<bool()>& interrupted,
+    ViewportSurfStatistics* statistics) {
+    if (points.empty()) return;
+    descriptors.create(static_cast<int>(points.size()), 128, CV_32F);
+    const SURFInvoker describe(gray, sum, points, descriptors, true, true);
+    constexpr int chunkSize = 32;
+    const int chunks = static_cast<int>((points.size() + chunkSize - 1) / chunkSize);
+    const unsigned workerCount = ViewportWorkers(chunks);
+    if (statistics) {
+        statistics->descriptorWorkers = workerCount;
+        for (const auto& point : points) {
+            const int window = static_cast<int>(21 * (point.size*1.2f/9.0f));
+            statistics->descriptorWindowPixels += static_cast<uint64_t>(window)*window;
+            statistics->descriptorMaxWindow = std::max(statistics->descriptorMaxWindow, window);
+        }
+    }
+    RunViewportChunks(chunks, workerCount, interrupted, [&](unsigned, int chunk) {
+        const int start = chunk * chunkSize;
+        describe(Range(start, std::min(start+chunkSize, static_cast<int>(points.size()))));
+    });
     // Same upstream deletion of unrepresentable scales, retaining row order.
     int retained=0;
     const int count=static_cast<int>(points.size());
@@ -812,46 +924,16 @@ void ExtractViewportSurf(const cv::Mat& gray, std::vector<cv::KeyPoint>& points,
     const auto started = std::chrono::steady_clock::now();
     std::vector<cv::KeyPoint> found;
     checkpoint();
-    {
-        cv::Mat sum; cv::integral(gray, sum, CV_32S);
-        for (int octave=0; octave<4; ++octave) {
-            const int step=1<<octave;
-            std::vector<cv::Mat> dets(3),traces(3);
-            std::vector<int> sizes(3);
-            for (int middle=1; middle<=3; ++middle) {
-                if (middle==1) {
-                    for(int layer=0;layer<3;++layer) {
-                        checkpoint();
-                        sizes[layer]=(SURF_HAAR_SIZE0+SURF_HAAR_SIZE_INC*layer)<<octave;
-                        dets[layer].create(gray.rows/step,gray.cols/step,CV_32F);
-                        traces[layer].create(gray.rows/step,gray.cols/step,CV_8S);
-                        calcLayerDetAndTraceSign(sum,sizes[layer],step,dets[layer],traces[layer]);
-                    }
-                } else {
-                    std::swap(dets[0],dets[1]);std::swap(dets[1],dets[2]);
-                    std::swap(traces[0],traces[1]);std::swap(traces[1],traces[2]);
-                    sizes[0]=sizes[1];sizes[1]=sizes[2];
-                    sizes[2]=(SURF_HAAR_SIZE0+SURF_HAAR_SIZE_INC*(middle+1))<<octave;
-                    checkpoint();calcLayerDetAndTraceSign(sum,sizes[2],step,dets[2],traces[2]);
-                }
-                if (statistics) {
-                    size_t held = sum.total() * sum.elemSize();
-                    for (const auto& m : dets) held += m.total() * m.elemSize();
-                    for (const auto& m : traces) held += m.total() * m.elemSize();
-                    statistics->detectorScratchBytes = std::max(statistics->detectorScratchBytes, held);
-                }
-                checkpoint();
-                SURFFindInvoker::findMaximaInLayer(sum,cv::Mat{},dets,traces,sizes,found,octave,1,100.f,step);
-            }
-        }
-    }
+    cv::Mat sum;
+    cv::integral(gray, sum, CV_32S);
+    DetectViewportSurf(sum, found, interrupted, statistics);
     checkpoint();
     std::sort(found.begin(),found.end(),KeypointGreater());
     // 贴合大地图 2:1 宽屏比例的 8×4 网格分桶 Top-K：稀疏图（点数 <= maxKeypoints）不触发裁剪。
     if (maxKeypoints > 0) PruneKeypointsGrid(found, gray.size(), 8, 4, maxKeypoints);
     const auto detected = std::chrono::steady_clock::now();
     cv::Mat computed;
-    DescribeViewportSurf(gray,found,computed,interrupted,statistics);
+    DescribeViewportSurf(gray,sum,found,computed,interrupted,statistics);
     checkpoint();
     if (statistics) {
         statistics->detectMilliseconds = std::chrono::duration<double,std::milli>(detected-started).count();

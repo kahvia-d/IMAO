@@ -3,6 +3,8 @@
 #include "../Feature/Match/ExactDescriptorMatcher.h"
 #include "MapViewportLocalizer.h"
 #include "MapViewportWorkBudget.h"
+#include "ViewportRowSet.h"
+#include "ViewportWorkerWait.h"
 #include "../Feature/Match/OwnedFlannMatcher.h"
 #include "../Feature/Match/StreamingSurf.h"
 #include "MapViewportGeometry.h"
@@ -151,6 +153,7 @@ public:
         localMatchers_.clear();
         transientMatcher_.reset();
         localMatcherBytes_ = 0;
+        FrameStorage::viewportCacheBytes.store(0, std::memory_order_relaxed);
         localMatcherEvictions_ = 0;
         localMatcherUseCounter_ = 0;
         workBudget_.Reset();
@@ -284,15 +287,13 @@ private:
         constexpr std::size_t kBytesPerKeypoint =
             MapVisualIndex::DescriptorColumns * sizeof(float) + sizeof(cv::KeyPoint);
         std::vector<std::uint32_t> chosen;
-        std::vector<unsigned char> counted(resources_->map.imgKeypoints.size(), 0);
+        ViewportRowSet counted(resources_->map.imgKeypoints.size());
         std::size_t keypoints = 0;
         for (const auto tileIndex : rankedTiles) {
             if (chosen.size() >= tileCap) break;
             if (tileIndex >= resources_->visualIndex.tiles.size()) continue;
             resources_->VisitTileRows(tileIndex, [&](std::uint32_t mapRow) {
-                if (mapRow >= counted.size() || counted[mapRow] != 0) return;
-                counted[mapRow] = 1;
-                ++keypoints;
+                if (counted.Insert(mapRow)) ++keypoints;
             }, true);
             chosen.push_back(tileIndex);
             if (keypoints * kBytesPerKeypoint >= byteBudget) break;
@@ -609,6 +610,7 @@ private:
                     if (measure) Diagnostics::RecordMemory(sample + "-before");
                     ImageFeatureData features;
                     ViewportSurfStatistics statistics;
+                    FrameStorage::Scope surfOrigin(FrameStorage::Origin::ViewportSurf);
                     ExtractViewportSurf(gray, features.imgKeypoints, features.imgDescriptors,
                         interrupted, &statistics, maxKeypoints);
                     if (measure) {
@@ -623,6 +625,7 @@ private:
                             " resizeMs=" + std::to_string(resizeMs) + " grayMs=" + std::to_string(grayMs) +
                             " detectMs=" + std::to_string(statistics.detectMilliseconds) +
                             " describeMs=" + std::to_string(statistics.describeMilliseconds) +
+                            " detectorWorkers=" + std::to_string(statistics.detectorWorkers) +
                             " descriptorWorkers=" + std::to_string(statistics.descriptorWorkers) +
                             " descriptorWindowPixels=" + std::to_string(statistics.descriptorWindowPixels) +
                             " descriptorMaxWindow=" + std::to_string(statistics.descriptorMaxWindow));
@@ -929,7 +932,10 @@ private:
         }();
         if (cache.candidates.imgDescriptors.empty()) return nullptr;
         if (interrupted()) throw SearchInterrupted{};
-        cache.matcher = std::make_unique<OwnedFlannMatcher>(cache.candidates.imgDescriptors);
+        {
+            FrameStorage::Scope owner(FrameStorage::Origin::ViewportMatcher);
+            cache.matcher = std::make_unique<OwnedFlannMatcher>(cache.candidates.imgDescriptors);
+        }
         if (interrupted()) throw SearchInterrupted{};
         cache.lastUsed = ++localMatcherUseCounter_;
         const size_t descriptorBytes = cache.matcher->DescriptorBytes();
@@ -972,6 +978,10 @@ private:
             (singleEntry ? " mode=single-entry" : ""));
         const auto inserted = localMatchers_.emplace(key, std::move(cache));
         localMatcherBytes_ += inserted.first->second.bytes;
+        if (FrameStorage::stageSink) {
+            FrameStorage::viewportCacheBytes.store(localMatcherBytes_, std::memory_order_relaxed);
+            if (localMatchers_.size() == 1) FrameStorage::Mark("matcher-built");
+        }
         // A memory reading on every rebuild, not on a timer: the question is whether the pages a rebuild
         // allocates go back to the system when the entry is evicted, and only a reading taken here can
         // answer it. Misses are rare enough (tens a session) that this stays cheap.
@@ -987,7 +997,18 @@ private:
             uint64_t epoch = 0;
             {
                 std::unique_lock lock(mutex_);
-                condition_.wait(lock, [&] { return token.stop_requested() || request_.has_value(); });
+                WaitForViewportWork(condition_, lock,
+                    [&] { return token.stop_requested() || request_.has_value(); },
+                    !localMatchers_.empty(), [&] {
+                        const auto bytes = localMatcherBytes_;
+                        const auto entries = localMatchers_.size();
+                        localMatchers_.clear();
+                        localMatcherBytes_ = 0;
+                        FrameStorage::viewportCacheBytes.store(0, std::memory_order_relaxed);
+                        FrameStorage::Mark("matcher-trim");
+                        Diagnostics::Record("map-viewport-cache-trim", "reason=idle entries=" +
+                            std::to_string(entries) + " releasedBytes=" + std::to_string(bytes));
+                    });
                 if (token.stop_requested()) return;
                 epoch = epoch_.load();
                 request = std::move(*request_);

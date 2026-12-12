@@ -8,15 +8,18 @@
 #include <algorithm>
 namespace FrameStorage {
 inline Allocator*& ActiveAllocator() { static Allocator* allocator = nullptr; return allocator; }
+inline bool verboseTrace = false;
 inline void InstallFromEnvironment() noexcept {
     wchar_t flag[4]{};
-    if (GetEnvironmentVariableW(L"IMAO_FRAME_MEMORY_TRACE", flag, 4) != 1 || flag[0] != L'1') return;
+    verboseTrace = GetEnvironmentVariableW(L"IMAO_FRAME_MEMORY_TRACE", flag, 4) == 1 && flag[0] == L'1';
+    if (!verboseTrace && !stageSink) return;
     try {
     if (!ActiveAllocator()) {
         // Process lifetime: static Mats may release after the session shuts down.
         ActiveAllocator() = new Allocator(cv::Mat::getDefaultAllocator(), nullptr, true);
         cv::Mat::setDefaultAllocator(ActiveAllocator());
     }
+    if (!verboseTrace) return;
     Diagnostics::Record("frame-storage-enabled", "minimumBytes=1048576 compactMotionIncluded=1 channels=BGR,BGRA uniqueBackingAllocations=1 readerTrace=1 knownReadersOnly=1 readoutScope=compute allocationFields=id,bytes,matRefs,ageMs readerFields=role,frame,allocationId,phase,heldMs,phaseMs");
     Diagnostics::Record("mat-storage-enabled", "minimumBytes=65536 compactMotionIncluded=1 owned2DOnly=1 allTypes=1 containsFrameStorage=1 excludesMappedDescriptors=1 logicalAllocationBytes=1");
     } catch (...) {
@@ -25,7 +28,7 @@ inline void InstallFromEnvironment() noexcept {
     }
 }
 inline const char* Name(Origin value) {
-    constexpr const char* names[]{"other", "wgc-buffer", "capture-delivery", "overlay-motion", "viewport-request", "viewport-anchor", "readout-frame", "viewport-scale", "minimap-candidates", "viewport-candidates", "minimap-vocabulary", "viewport-vocabulary"};
+    constexpr const char* names[]{"other", "wgc-buffer", "capture-delivery", "overlay-motion", "viewport-request", "viewport-anchor", "readout-frame", "viewport-scale", "minimap-candidates", "viewport-candidates", "minimap-vocabulary", "viewport-vocabulary", "resource-load", "floor-descriptors", "viewport-surf", "viewport-matcher"};
     static_assert(std::size(names) == static_cast<size_t>(Origin::Count));
     return names[static_cast<size_t>(value)];
 }
@@ -37,7 +40,7 @@ inline const char* Name(ReaderRole role) {
     return names[static_cast<size_t>(role)];
 }
 inline void Report(const char* point, const cv::Mat& published = {}, const cv::Mat& presented = {}, const cv::Mat& cursor = {}, const cv::Mat& descriptors = {}) noexcept {
-    if (!ActiveAllocator()) return;
+    if (!verboseTrace || !ActiveAllocator()) return;
     try {
     const auto state = ActiveAllocator()->Read();
     std::string details = "point=" + std::string(point) + " liveBytes=" + std::to_string(state.liveBytes) +

@@ -1,0 +1,245 @@
+#nullable enable
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+
+namespace IMao_WinUI.Services;
+
+// Lifetime follows the application, including time in the tray. The page
+// only reads snapshots and never owns an active sampling session.
+internal sealed class PerformanceMonitor : IAsyncDisposable
+{
+    public static PerformanceMonitor? Current { get; set; }
+    private readonly object gate = new();
+    private readonly Func<PerformanceTarget> target;
+    private readonly string version;
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly Task background;
+    private readonly Queue<PerformancePoint> history = new(120);
+    private readonly PerformanceEvents rolling = new();
+    private PerformanceEvents? recording;
+    private CancellationTokenSource? stop;
+    private Task completion = Task.CompletedTask;
+    private volatile string error = "";
+    private volatile DiskUsage? storage;
+    public string Root { get; }
+    public string Error => error;
+    public Task Completion { get { lock (gate) return completion; } }
+    public bool IsRecording { get { lock (gate) return !completion.IsCompleted; } }
+    public TimeSpan? Limit { get; private set; }
+    public PerformancePoint[] Snapshot() { lock (gate) return history.ToArray(); }
+
+    public PerformanceMonitor(string root, string version, Func<PerformanceTarget> target)
+    {
+        Root = root;
+        this.version = version;
+        this.target = target;
+        background = Task.Run(RollingAsync);
+    }
+
+    public void Record(string message, string details, bool isError = false)
+    {
+        rolling.Record(message, details, isError);
+        Volatile.Read(ref recording)?.Record(message, details, isError);
+    }
+
+    public void MarkTeleport() => Volatile.Read(ref recording)?.MarkTeleport();
+
+    private void Publish(PerformancePoint sample)
+    {
+        lock (gate)
+        {
+            if (history.Count == 120) history.Dequeue();
+            history.Enqueue(sample);
+        }
+    }
+
+    private async Task RollingAsync()
+    {
+        using var sampler = new PerformanceSampler();
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        var clock = Stopwatch.StartNew();
+        var nextDisk = TimeSpan.FromSeconds(15);
+        try
+        {
+            do
+            {
+                try
+                {
+                    if (clock.Elapsed >= nextDisk)
+                    {
+                        storage = PerformanceSampler.MeasureStorage(Path.GetDirectoryName(Root)!);
+                        nextDisk = clock.Elapsed + TimeSpan.FromMinutes(5);
+                    }
+                    var window = rolling.Take();
+                    if (!IsRecording) Publish(sampler.Sample(target(), window, storage, clock.Elapsed.TotalSeconds, null));
+                }
+                catch (Exception e) { error = $"日常采样失败（{e.GetType().Name}）"; }
+            } while (await timer.WaitForNextTickAsync(lifetime.Token).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+    }
+
+    public void Start(TimeSpan? limit)
+    {
+        if (limit <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(limit));
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(lifetime.IsCancellationRequested, this);
+            if (!completion.IsCompleted) throw new InvalidOperationException("已有采集正在进行");
+            stop?.Dispose();
+            stop = new CancellationTokenSource();
+            var events = new PerformanceEvents();
+            var token = stop.Token;
+            Limit = limit;
+            error = "";
+            Volatile.Write(ref recording, events);
+            completion = Task.Run(async () =>
+            {
+                try { await CaptureAsync(limit, events, token).ConfigureAwait(false); }
+                catch (Exception e) { error = $"性能采集或保存失败（{e.GetType().Name}，0x{e.HResult:X8}）"; }
+                finally { Volatile.Write(ref recording, null); }
+            });
+        }
+    }
+
+    public Task StopAsync()
+    {
+        lock (gate)
+        {
+            stop?.Cancel();
+            return completion;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        lifetime.Cancel();
+        await Task.WhenAll(background, StopAsync()).ConfigureAwait(false);
+        stop?.Dispose();
+        lifetime.Dispose();
+    }
+
+    internal static TimeSpan NextTick(TimeSpan elapsed, TimeSpan? limit)
+    {
+        var tick = TimeSpan.FromSeconds(Math.Floor(elapsed.TotalSeconds) + 1);
+        return limit is { } until && until < tick ? until : tick;
+    }
+
+    private async Task CaptureAsync(TimeSpan? limit, PerformanceEvents events, CancellationToken token)
+    {
+        var start = DateTimeOffset.Now;
+        var clock = Stopwatch.StartNew();
+        var id = $"Run-{start:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid():N}";
+        var directory = Path.Combine(Root, id);
+        Directory.CreateDirectory(directory);
+        using var sampler = new PerformanceSampler();
+        var trace = new PerformanceTrace();
+        var windows = new PerformanceWindow();
+        var cpu = new Measurement();
+        var uiCpu = new Measurement();
+        var coreCpu = new Measurement();
+        var uiGpu = new Measurement();
+        var coreGpu = new Measurement();
+        var gameCpu = new Measurement();
+        var gameGpu = new Measurement();
+        var working = new Measurement();
+        var committed = new Measurement();
+        var chart = new List<PerformancePoint>(1200);
+        var eventLines = new List<string>();
+        var warnings = new HashSet<string>();
+        long stride = 1, count = 0, related = 0;
+        string resolution = "";
+        using var timeline = new StreamWriter(Path.Combine(directory, "timeline.jsonl"), false, new UTF8Encoding(false));
+        var last = TimeSpan.Zero;
+        void Sample(PerformanceTarget state, TimeSpan elapsed, bool final)
+        {
+            var point = sampler.Sample(state, events.Take(), storage, elapsed.TotalSeconds, trace);
+            windows.Merge(point.Events);
+            foreach (var warning in point.Warning.Split(" · ", StringSplitOptions.RemoveEmptyEntries))
+                if (warning != "GPU 计数器预热中" && warnings.Count < 12) warnings.Add(warning);
+            if (point.Resolution.Length > 0) resolution = point.Resolution;
+            if (point.Events.GlobalSearches > 0) related += point.Frames.Stutters;
+            // A manual stop just after a tick can contain more events but
+            // effectively no CPU interval. Do not give that tail a full vote.
+            if (!final || elapsed - last >= TimeSpan.FromMilliseconds(250))
+            {
+                cpu.Add(point.TotalCpu);
+                uiCpu.Add(point.Ui?.Cpu);
+                coreCpu.Add(point.Core?.Cpu);
+                uiGpu.Add(point.Ui?.Gpu);
+                coreGpu.Add(point.Core?.Gpu);
+                gameCpu.Add(point.Game?.Cpu);
+                gameGpu.Add(point.Game?.Gpu);
+                working.Add(point.TotalWorking);
+                committed.Add(point.TotalPrivate);
+            }
+            if (eventLines.Count < 200 && PerformanceReport.EventLine(point) is { Length: > 0 } line) eventLines.Add(line);
+            timeline.WriteLine(JsonSerializer.Serialize(point));
+            timeline.Flush();
+            if (count++ % stride == 0)
+            {
+                chart.Add(point);
+                if (chart.Count >= 1200)
+                {
+                    for (int i = 1; i < chart.Count / 2; ++i) chart[i] = chart[2 * i];
+                    chart.RemoveRange(600, 600);
+                    stride *= 2;
+                }
+            }
+            last = elapsed;
+            Publish(point);
+        }
+        PerformanceTarget endState;
+        TimeSpan length;
+        try
+        {
+            while (true)
+            {
+                var state = target();
+                sampler.FindGame(state.Cloud);
+                if (trace.Pid is null && sampler.GamePid is int pid && !token.IsCancellationRequested)
+                    trace.Start(Root, pid, limit - clock.Elapsed);
+                Sample(state, clock.Elapsed, false);
+                var next = NextTick(clock.Elapsed, limit);
+                try
+                {
+                    while (!token.IsCancellationRequested && next > clock.Elapsed)
+                    {
+                        var ms = Math.Max(1, (int)Math.Ceiling((next - clock.Elapsed).TotalMilliseconds));
+                        await Task.Delay(ms, token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+                if (token.IsCancellationRequested || next == limit) break;
+            }
+            length = clock.Elapsed;
+            Volatile.Write(ref recording, null);
+            endState = target();
+            sampler.FindGame(endState.Cloud);
+        }
+        finally { await trace.DisposeAsync().ConfigureAwait(false); }
+        Sample(endState, length, true);
+        storage = PerformanceSampler.MeasureStorage(Path.GetDirectoryName(Root)!);
+        if (storage.Incomplete)
+            warnings.Add("部分存储目录无法读取");
+        if (uiGpu.Count + coreGpu.Count + gameGpu.Count == 0) warnings.Add("未取得 GPU 样本");
+        var total = trace.Frames?.Total ?? default;
+        var report = new PerformanceReport
+        {
+            Started = start, Version = version, Seconds = length.TotalSeconds, Id = id, Resolution = resolution,
+            Samples = count, Cpu = cpu.Mean, UiCpu = uiCpu.Mean, CoreCpu = coreCpu.Mean, UiGpu = uiGpu.Mean, CoreGpu = coreGpu.Mean,
+            Working = working.Mean, PeakWorking = working.Peak, Private = committed.Mean, GameCpu = gameCpu.Mean, GameGpu = gameGpu.Mean,
+            GameFps = total.Fps, LowFps = trace.Frames?.OnePercentLow, Frames = total.Count, DisplaySeconds = total.Milliseconds / 1000,
+            Stutters = total.Stutters, SearchStutters = related, CaptureFps = windows.CaptureFps.Mean, CaptureMs = windows.CaptureMs.Mean,
+            ReadbackMs = windows.Readback.Mean, OcrAgeMs = windows.OcrAge.Mean, OcrWorkMs = windows.OcrWork.Mean,
+            MapMs = windows.Map.Mean, FirstMapMs = windows.FirstMap.Mean, TrackingMs = windows.Tracking.Mean,
+            TrackingPercent = windows.TrackingPercent, TrackCount = windows.Tracking.Count, MapCount = windows.Map.Count,
+            OcrCount = windows.OcrAge.Count, Lost = windows.Lost, Reacquired = windows.Reacquired, Teleports = windows.Teleports,
+            Errors = windows.Errors, Storage = storage, FrameStatus = endState.Cloud ? "云游戏无本地显示帧" :
+                trace.Pid is null ? "未找到可采集的本地游戏" : trace.Status,
+            Warning = string.Join("；", warnings)
+        };
+        report.Save(directory, chart, eventLines);
+    }
+}

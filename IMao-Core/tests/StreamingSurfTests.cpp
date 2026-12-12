@@ -13,15 +13,16 @@ struct ImageFeatureData { std::vector<cv::KeyPoint> imgKeypoints; cv::Mat imgDes
 class Allocator final:public cv::MatAllocator {
  cv::MatAllocator* base_=cv::Mat::getDefaultAllocator();
  mutable std::mutex mutex_;mutable std::unordered_map<cv::UMatData*,size_t> sizes_;
- mutable size_t live_=0,peak_=0;
+ mutable size_t live_=0,peak_=0,integrals_=0;
 public:
  cv::MatAllocator* Base()const{return base_;}
- void Reset(){std::scoped_lock lock(mutex_);peak_=live_;}
+ void Reset(){std::scoped_lock lock(mutex_);peak_=live_;integrals_=0;}
+ size_t Integrals()const{std::scoped_lock lock(mutex_);return integrals_;}
  size_t Live()const{std::scoped_lock lock(mutex_);return live_;}
  size_t Peak()const{std::scoped_lock lock(mutex_);return peak_;}
  cv::UMatData* allocate(int dims,const int* sizes,int type,void* data,size_t* step,cv::AccessFlag flags,cv::UMatUsageFlags usage)const override {
   auto*u=base_->allocate(dims,sizes,type,data,step,flags,usage);
-  if(!data){std::scoped_lock lock(mutex_);sizes_[u]=u->size;live_+=u->size;peak_=std::max(peak_,live_);u->currAllocator=this;}
+  if(!data){std::scoped_lock lock(mutex_);if(type==CV_32SC1 && dims==2 && sizes[0]>256 && sizes[1]>256)++integrals_;sizes_[u]=u->size;live_+=u->size;peak_=std::max(peak_,live_);u->currAllocator=this;}
   return u;
  }
  bool allocate(cv::UMatData*u,cv::AccessFlag f,cv::UMatUsageFlags v)const override{return base_->allocate(u,f,v);}
@@ -65,9 +66,30 @@ int main(int argc,char**) {
                     "trace signs bound logical detector scratch without dropping scales");
                 check(allocator.Peak()-live<=compactScratch+after.imgDescriptors.total()*after.imgDescriptors.elemSize(),
                     "trace signs reduce actual live matrix allocations, not just diagnostic totals");
+                if (size.height >= 560) {
+                    const size_t bandLimit = size_t(gray.rows+1)*(gray.cols+1)*sizeof(int) +
+                        size_t(gray.cols)*160*15;
+                    check(measured.detectorScratchBytes<=bandLimit,
+                        "tall image detector uses bounded row bands");
+                    check(allocator.Peak()-live<=bandLimit+after.imgDescriptors.total()*after.imgDescriptors.elemSize(),
+                        "actual temporary matrices stay within the band budget");
+                    check(measured.detectorWorkers >= 1 && measured.detectorWorkers <= 4,
+                        "detector dispatch has a bounded worker count independent of OpenCV threads");
+                    check(allocator.Integrals() == 1, "each query computes one integral image");
+                }
                 std::cout<<"size="<<gray.cols<<'x'<<gray.rows<<" kind="<<kind<<" points="<<after.imgKeypoints.size()
                     <<" peakAdditionalMatBytes="<<allocator.Peak()-live<<" detectMs="<<measured.detectMilliseconds<<" describeMs="<<measured.describeMilliseconds<<" detectorScratchBytes="<<measured.detectorScratchBytes<<'\n';
             }
+        }
+        // Non-contiguous odd widths, textured across the band boundaries.
+        for (const cv::Size size : {cv::Size(567, 519), cv::Size(1043, 811)}) {
+            cv::Mat owner(size.height + 6, size.width + 14, CV_8UC1);
+            cv::RNG(159).fill(owner, cv::RNG::UNIFORM, 0, 256);
+            const auto roi = owner(cv::Rect(5, 3, size.width, size.height));
+            ImageFeatureData expected, actual;
+            reference->detectAndCompute(roi, cv::noArray(), expected.imgKeypoints, expected.imgDescriptors);
+            ExtractViewportSurf(roi, actual.imgKeypoints, actual.imgDescriptors);
+            check(Equal(expected, actual), "odd strides, row seams and SIMD tail match stock SURF");
         }
         cv::Mat input(560,560,CV_8UC1);cv::RNG(17).fill(input,cv::RNG::UNIFORM,0,256);
         for(int cancelAt:{1,4,13,28,35}) {
@@ -78,6 +100,30 @@ int main(int argc,char**) {
             check(cancelled,"cancellation reaches requested detector/descriptor checkpoint");
             check(points.empty()&&descriptors.empty(),"cancelled extraction exposes no partial features");
             check(allocator.Live()==live,"cancellation releases actual allocated matrices");
+        }
+        // Probe an actual descriptor thread independently of the number of detector bands.
+        if (std::thread::hardware_concurrency() > 1) {
+            for (const bool fail : {false, true}) {
+                const auto live = allocator.Live();
+                const auto caller = std::this_thread::get_id();
+                std::vector<cv::KeyPoint> points;
+                cv::Mat descriptors;
+                bool propagated = false;
+                ViewportSurfStatistics measured;
+                try {
+                    ExtractViewportSurf(input, points, descriptors, [&] {
+                        if (!measured.descriptorWorkers || std::this_thread::get_id() == caller) return false;
+                        if (fail) throw std::runtime_error("descriptor worker failed");
+                        return true;
+                    }, &measured);
+                } catch (const SearchInterrupted&) {
+                    propagated = !fail;
+                } catch (const std::runtime_error& e) {
+                    propagated = fail && std::string(e.what()) == "descriptor worker failed";
+                }
+                check(propagated && points.empty() && descriptors.empty(), "descriptor worker stops without partial output");
+                check(allocator.Live() == live, "descriptor worker stop releases all matrices");
+            }
         }
         // A different OpenCV caller holds the process-wide parallel guard.
         // This must not turn description into one indivisible serial call.

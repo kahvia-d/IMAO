@@ -2,6 +2,7 @@
 
 #include "Processing/FeatureBinaryCodec.h"
 #include "../Runtime/TextEncoding.h"
+#include "../Runtime/FrameStorageAccounting.h"
 
 #include <nlohmann/json.hpp>
 
@@ -97,6 +98,7 @@ void MapPointOfCell(const Transform& transform, int tileX, int tileY, int cellX,
 
 bool Load(const std::filesystem::path& packDirectory, Index& index, std::string& error,
     int maxKeypointsPerFloor, bool keepQuantized) {
+    FrameStorage::Scope owner(FrameStorage::Origin::FloorDescriptors);
     index.floors.clear();
     const auto indexPath = packDirectory / "layered-floors" / "floor-index.json";
     if (!std::filesystem::exists(indexPath)) {
@@ -558,6 +560,7 @@ Classification Classify(const ImageFeatureData& query, const std::vector<const F
         const auto& own = sampled ? floor->sampleOwnArt : floor->ownArt;
         const bool hasOwn = own.size() == static_cast<std::size_t>(source.imgDescriptors.rows);
         std::vector<std::vector<cv::DMatch>> knn;
+        FrameStorage::Scope owner(FrameStorage::Origin::FloorDescriptors);
         const auto descriptors = source.FloatDescriptors();
         matcher.knnMatch(query.imgDescriptors, descriptors, knn, 2);
         FloorVote vote;

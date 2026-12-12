@@ -16,6 +16,24 @@ int main() {
         {
             FrameStorage::Allocator census(allocator.Base(), nullptr, true);
             cv::Mat::setDefaultAllocator(&census);
+            {
+                const auto index = static_cast<size_t>(FrameStorage::Origin::ViewportCandidates);
+                cv::Mat alias;
+                {
+                    FrameStorage::Scope tag(FrameStorage::Origin::ViewportCandidates);
+                    cv::Mat descriptor(256, 256, CV_8U);
+                    alias = descriptor.row(0);
+                    cv::Mat transient = descriptor.clone();
+                }
+                auto held = census.Read().activity[index];
+                check(held.created == 2 && held.released == 1 && held.allocatedBytes == 131072 &&
+                    held.releasedBytes == 65536 && held.peakBytes == 131072,
+                    "activity counts transient allocations but retains the entire aliased backing store");
+                std::jthread release([last=std::move(alias)] {}); release.join();
+                auto drained = census.Read().activity[index];
+                check(drained.created == drained.released && drained.allocatedBytes == drained.releasedBytes &&
+                    drained.peakBytes == held.peakBytes, "final release is charged to the producer even on a different thread");
+            }
             cv::Mat tiny(128,128,CV_8U);
             cv::Mat gray(1024,1024,CV_8U), floating(4096,128,CV_32F), color(512,512,CV_8UC4);
             auto alias = floating.rowRange(0,20);
@@ -28,6 +46,9 @@ int main() {
             check(snapshot.matShapes.size() == 3, "census retains matrix type and dimensions, excludes tiny allocations");
             check(snapshot.liveBytes == 1024*1024 && snapshot.allocations == 1,
                 "census preserves existing frame-only accounting");
+            check(snapshot.peakOwners[size_t(FrameStorage::Origin::Other)] == snapshot.matPeakBytes &&
+                snapshot.peakOwners[size_t(FrameStorage::Origin::ViewportCandidates)] == 0,
+                "the actual global high water excludes earlier transient per-owner peaks");
             floating.release();
             check(census.Read().matLiveBytes == 4*1024*1024, "census retains whole allocation through ROI alias");
             std::jthread release([held=std::move(alias)] {}); release.join();

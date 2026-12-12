@@ -23,6 +23,7 @@ bin/
 IMao-WinUI/obj
 IMao-WinUI.Core/obj
 Tests/ProgramUpdates/obj/
+Tests/PerformanceMonitoring/obj/
 Tests/ControllerRuntime/obj/
 Tests/ResourceBootstrapRuntime/obj/
 Tests/StartPageRuntime/obj/

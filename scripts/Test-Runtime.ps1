@@ -32,9 +32,10 @@ function Invoke-TestCommand([string]$Command, [string]$LogName) {
     if ($code -ne 0) { throw "$LogName failed with exit code $code; see $log" }
 }
 if (-not $SkipBuild) {
-    Invoke-TestCommand ('"' + $taskCmake + '" --build "' + $NativeBuildDirectory + '" --config Release --target IMao-CoreHost IMaoOptimizationTests IMaoMarkerIdentityIndexTests IMaoMarkerTests IMaoRoutePlanningTests IMaoHandDrawnRouteTests IMaoRoutePlanningServiceTests IMaoVisualRegression IMaoResourceSnapshotTests IMaoLayeredMapTests IMaoGameCaptureTargetTests IMaoClientCaptureGeometryTests IMaoCaptureCallbackLifetimeTests --parallel ' + $Parallel) 'native-build.log'
+    Invoke-TestCommand ('"' + $taskCmake + '" --build "' + $NativeBuildDirectory + '" --config Release --target IMao-CoreHost IMaoFrameStorageAccountingTests IMaoOptimizationTests IMaoMarkerIdentityIndexTests IMaoMarkerTests IMaoRoutePlanningTests IMaoHandDrawnRouteTests IMaoRoutePlanningServiceTests IMaoVisualRegression IMaoResourceSnapshotTests IMaoLayeredMapTests IMaoGameCaptureTargetTests IMaoClientCaptureGeometryTests IMaoCaptureCallbackLifetimeTests --parallel ' + $Parallel) 'native-build.log'
     Invoke-TestCommand ('"' + $env:IMAO_DOTNET + '" build Tests\ManagedRuntime\ManagedRuntime.csproj -c Release --output "' + $taskManagedOutput + '" --source "' + $env:IMAO_NUGET_SOURCE + '" -p:NuGetAudit=false') 'managed-build.log'
 }
+Invoke-TestCommand 'x64\Release\IMaoFrameStorageAccountingTests.exe' 'frame-storage-tests.log'
 Invoke-TestCommand 'x64\Release\IMaoOptimizationTests.exe' 'native-tests.log'
 Invoke-TestCommand 'x64\Release\IMaoGameCaptureTargetTests.exe' 'capture-target-tests.log'
 Invoke-TestCommand 'x64\Release\IMaoClientCaptureGeometryTests.exe' 'capture-geometry-tests.log'
@@ -61,6 +62,7 @@ if (-not $SkipBuild -or (Test-Path -LiteralPath (Join-Path $taskRepo 'x64\Releas
 $taskHostArgument = if ($SkipHost) { '' } else { ' "' + (Join-Path $taskRepo 'x64\Release') + '"' }
 Invoke-TestCommand ('"' + $env:IMAO_DOTNET + '" "' + (Join-Path $taskManagedOutput 'ManagedRuntime.dll') + '"' + $taskHostArgument) 'managed-tests.log'
 & (Join-Path $PSScriptRoot 'Test-ResourceUpdates.ps1') -OutputDirectory (Join-Path $taskOutput 'resource-updates')
+Invoke-TestCommand ('"' + $env:IMAO_DOTNET + '" run --project Tests\PerformanceMonitoring -c Release -p:NuGetAudit=false -- "' + (Join-Path $taskOutput 'performance-monitor') + '"' + $taskHostArgument) 'performance-monitor-tests.log'
 & (Join-Path $PSScriptRoot 'Test-ProgramUpdates.ps1') -OutputDirectory (Join-Path $taskOutput 'program-updates')
 & (Join-Path $PSScriptRoot 'Test-ResourcePackagePicker.ps1') -OutputDirectory (Join-Path $taskOutput 'resource-package-picker')
 & (Join-Path $PSScriptRoot 'Test-ResourceBuildProvenance.ps1') -OutputRoot (Join-Path $taskOutput ('resource-provenance-' + [guid]::NewGuid().ToString('N')))

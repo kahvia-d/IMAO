@@ -23,6 +23,10 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
     private readonly DispatcherQueue? dispatcherQueue = DispatcherQueue.GetForCurrentThread();
     private readonly JsonSerializerOptions jsonOptions = new() { PropertyNameCaseInsensitive = true };
     private volatile Session? active;
+    private volatile int performancePid;
+    internal PerformanceMemoryDiagnostics? MemoryTrace { get; set; }
+    internal int? PerformancePid => performancePid is int pid and > 0 ? pid : null;
+    internal event Action<string, string, bool>? PerformanceEvent;
     private bool disposed;
     private readonly string hostDirectory;
     private readonly ResourceSnapshotService? resourceSnapshots;
@@ -154,6 +158,8 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         };
         session.Process.StartInfo.ArgumentList.Add("--pipe");
         session.Process.StartInfo.Environment["IMAO_OCR_PROFILE"] = DesiredOcrProfile;
+        session.Process.StartInfo.Environment.Remove("IMAO_MEMORY_SESSION");
+        MemoryTrace?.ConfigureChild(session.Process.StartInfo);
         session.Process.StartInfo.ArgumentList.Add(pipeName);
         if (resourceSnapshots is not null)
         {
@@ -164,6 +170,8 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         try
         {
             if (!session.Process.Start()) throw new IOException("无法启动 CoreHost");
+            performancePid = session.Process.Id;
+            MemoryTrace?.Attach(session.Process);
             session.StandardErrorTask = DrainStandardErrorAsync(session);
             // A host that refuses its resource snapshot exits without ever opening the pipe. Waiting out the
             // whole connect budget left the interface on "正在启动 CoreHost" for three minutes with nothing to
@@ -183,6 +191,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                 .Select(item => item.Name!).ToArray();
             if (!await SendLockedAsync(session, "setItems", new() { ["add"] = enabled }, cancellationToken))
                 throw new IOException("核心无法恢复筛选状态");
+            MemoryTrace?.Mark("core-ready");
             if (configuration.LoadError.Length > 0) ReportUserError(configuration.LoadError);
             if (filters.LastError.Length > 0) ReportUserError(filters.LastError);
             if (markerProfileWarning.Length > 0) ReportUserError(markerProfileWarning);
@@ -684,7 +693,12 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                 else if (type == "log")
                 {
                     var entry = JsonSerializer.Deserialize<CoreLogEntry>(line, jsonOptions);
-                    if (entry is not null) OnSessionUi(session, () => AppendLog(entry));
+                    if (entry is not null)
+                    {
+                        if (ReferenceEquals(session, active))
+                            PerformanceEvent?.Invoke(entry.Message, entry.Details, entry.Severity is "error" or "fatal");
+                        OnSessionUi(session, () => AppendLog(entry));
+                    }
                 }
                 else if (type == "fault")
                 {
@@ -770,6 +784,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         Session? session = active;
         if (session is null) return;
         active = null;
+        performancePid = 0;
         session.Stop.Cancel();
         // Closing the pipe cancels blocked reads/writes and makes the host shut down.
         session.Pipe.Dispose();
@@ -791,7 +806,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
             }
         }
         catch (InvalidOperationException) { } // Process.Start may have failed.
-        finally { session.Process.Dispose(); session.Stop.Dispose(); }
+        finally { MemoryTrace?.Detach(); session.Process.Dispose(); session.Stop.Dispose(); }
         OnUi(() => IsConnected = false);
     }
 

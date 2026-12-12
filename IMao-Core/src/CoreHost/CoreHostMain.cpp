@@ -28,6 +28,7 @@
 #include "../Runtime/MapToolsBridge.h"
 #include "../Runtime/GamepadWorldActions.h"
 #include "../Runtime/IsolationSwitches.h"
+#include "MemoryLifecycle.h"
 
 #include <Windows.h>
 
@@ -909,6 +910,7 @@ int wmain(int argc, wchar_t** wideArgv) {
     }
 
     StructuredLogger::Initialize();
+    MemoryLifecycle::Recorder memory;
     EnablePerMonitorDpiAwareness();
     std::set_terminate(TerminateHandler);
     StructuredLogger::Record("info", "host", "corehost-started");

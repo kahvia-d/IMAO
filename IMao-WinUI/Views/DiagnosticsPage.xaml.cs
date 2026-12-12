@@ -25,8 +25,21 @@ public sealed partial class DiagnosticsPage : Page
         coreHost = App.GetService<CoreHostService>();
         InitializeComponent();
         Diagnostics_LogList.ItemsSource = coreHost.RecentLogs;
+        PerformanceView.Back += () =>
+        {
+            PerformanceView.Visibility = Visibility.Collapsed;
+            DiagnosticsContent.Visibility = Visibility.Visible;
+            PerformanceEntry.Focus(FocusState.Programmatic);
+        };
         Loaded += DiagnosticsPage_Loaded;
         Unloaded += DiagnosticsPage_Unloaded;
+    }
+
+    private void OpenPerformance_Click(object sender, RoutedEventArgs e)
+    {
+        DiagnosticsContent.Visibility = Visibility.Collapsed;
+        PerformanceView.Visibility = Visibility.Visible;
+        PerformanceView.Activate();
     }
 
     private async void DiagnosticsPage_Loaded(object sender, RoutedEventArgs e)

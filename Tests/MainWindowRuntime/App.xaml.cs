@@ -38,6 +38,8 @@ public partial class App : Application
         TestApp.Services[typeof(KuroAutoSyncService)]=new KuroAutoSyncService(
             TestApp.GetService<KuroProgressSyncService>(), TestApp.GetService<ILocalSettingsService>(), core);
         string updateRoot = Path.Combine(AppContext.BaseDirectory, "fixture", "update-ui-" + Guid.NewGuid().ToString("N"));
+        TestApp.Services[typeof(KuroWebDavCredentialSyncService)] = new KuroWebDavCredentialSyncService(updateRoot,
+            _ => throw new InvalidOperationException("UI tests are offline"));
         var snapshots = new ResourceSnapshotService(updateRoot, new ResourceSnapshot { SnapshotId = "bundled-ui-fixture", BaselineId = "fixture", BaselineRoot = AppContext.BaseDirectory, MapDataRoot = AppContext.BaseDirectory, Bundled = true }, "2026.9.9.1");
         await snapshots.InitializeAsync();
         var updateEngine = new UpdateService(new BuildInfo { BaselineId = "fixture" }, Array.Empty<TrustedUpdateKey>(), snapshots, new HttpClient(new OfflineUpdatesHandler()));
@@ -53,6 +55,60 @@ public partial class App : Application
         void Check(bool valid,string message) { if(!valid) throw new Exception(message); assertions++; log.WriteLine("PASS "+message); }
         try
         {
+            if (Environment.GetCommandLineArgs().Contains("--test-performance"))
+            {
+                await using var monitor = new PerformanceMonitor(Path.Combine(updateRoot, "Performance"), "fixture",
+                    () => new PerformanceTarget(null, true, "gameplay", "tracking"));
+                PerformanceMonitor.Current = monitor;
+                await Task.Delay(300);
+                navigation.NavigateTo(typeof(DiagnosticsViewModel).FullName!);
+                await Task.Delay(600);
+                var diagnostics = (DiagnosticsPage)navigation.Frame!.Content;
+                var panel = (UserControl)diagnostics.FindName("PerformanceView");
+                void Click(object target, string handler) => target.GetType().GetMethod(handler,
+                    BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(target, [target, new RoutedEventArgs()]);
+                foreach (int width in new[] { 1120, 800 })
+                {
+                    var density = shell.XamlRoot.RasterizationScale;
+                    window.AppWindow.Resize(new SizeInt32((int)(width * density), (int)((width == 800 ? 500 : 780) * density)));
+                    await Task.Delay(300);
+                    var entry = (Button)diagnostics.FindName("PerformanceEntry");
+                    Check(entry.ActualWidth >= 68 && ((ListView)diagnostics.FindName("Diagnostics_LogList")).ActualHeight > 20,
+                        $"{width} diagnostic log and performance entry are visible");
+                    await Capture(shell, $"{width}-diagnostics-entry.png");
+                    Click(diagnostics, "OpenPerformance_Click");
+                    await Task.Delay(200);
+                    Check(panel.Visibility == Visibility.Visible && ((Button)panel.FindName("Start")).IsEnabled,
+                        $"{width} performance panel is available");
+                    await Capture(shell, $"{width}-performance.png");
+                    Click(panel, "Start_Click");
+                    Click(panel, "Marker_Click");
+                    Click(panel, "Back_Click");
+                    await Task.Delay(1250);
+                    Check(monitor.IsRecording && panel.Visibility == Visibility.Collapsed, "background capture survives returning to diagnostics");
+                    Click(diagnostics, "OpenPerformance_Click");
+                    Click(panel, "Stop_Click");
+                    await monitor.Completion.WaitAsync(TimeSpan.FromSeconds(12));
+                    await Task.Delay(500);
+                    var history = (ComboBox)panel.FindName("CurrentReport");
+                    Check(history.SelectedItem is PerformanceReport { Teleports: 1 } && ((Button)panel.FindName("Details")).IsEnabled,
+                        "completed report selected with manual marker");
+                    if (width == 800)
+                    {
+                        Click(panel, "Compare_Click");
+                        var delta = (TextBlock)panel.FindName("Delta");
+                        Check(delta.Text.Contains("基线") && delta.Text.Contains("游戏平均 FPS"), "two reports populate comparison");
+                        ((Button)panel.FindName("Compare")).StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                        await Task.Delay(300);
+                        await Capture(shell, "800-comparison.png");
+                    }
+                    Click(panel, "Back_Click");
+                }
+                PerformanceMonitor.Current = null;
+                log.WriteLine("ALL " + assertions + " PERFORMANCE UI ASSERTIONS PASSED");
+                Environment.ExitCode = 0;
+                return;
+            }
             if (Environment.GetCommandLineArgs().Contains("--test-filter-sharing"))
             {
                 await FilterSharingTests.RunAsync(window, Check);

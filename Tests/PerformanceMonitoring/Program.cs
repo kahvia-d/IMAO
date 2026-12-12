@@ -1,0 +1,214 @@
+using IMao_WinUI.Services;
+using System.Text.Json;
+using System.Diagnostics;
+
+static void Check(bool ok, string name)
+{
+    if (!ok) throw new Exception(name);
+    Console.WriteLine($"PASS {name}");
+}
+
+Check(PerformanceMonitor.NextTick(TimeSpan.FromMilliseconds(1250), null) == TimeSpan.FromSeconds(2) &&
+      PerformanceMonitor.NextTick(TimeSpan.FromMilliseconds(5350), null) == TimeSpan.FromSeconds(6) &&
+      PerformanceMonitor.NextTick(TimeSpan.FromMilliseconds(1100), TimeSpan.FromMilliseconds(1250)) == TimeSpan.FromMilliseconds(1250),
+    "variable sample work never adds cumulative drift or extends the recording limit");
+var diagnosticsRoot = Path.Combine(Path.GetTempPath(), "IMaoMemoryTests-" + Guid.NewGuid().ToString("N"));
+Check(PerformanceMemoryDiagnostics.Start(null, diagnosticsRoot, _ => { }) is null &&
+      PerformanceMemoryDiagnostics.Start("true", diagnosticsRoot, _ => { }) is null && !Directory.Exists(diagnosticsRoot),
+    "startup diagnostics are opt-in and do not touch storage when disabled");
+if (OperatingSystem.IsWindows() && Environment.Is64BitProcess)
+{
+    Directory.CreateDirectory(diagnosticsRoot);
+    var dummyDescriptor = Path.Combine(diagnosticsRoot, $"imd-{Guid.NewGuid():N}.tmp");
+    using (var file = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateFromFile(dummyDescriptor, FileMode.CreateNew, null, 65536))
+    using (var view = file.CreateViewAccessor())
+    using (var current = Process.GetCurrentProcess())
+    {
+        for (int offset = 0; offset < 65536; offset += Environment.SystemPageSize) view.Write(offset, (byte)1);
+        var counted = JsonSerializer.SerializeToElement(new PerformanceMemoryPages().Read(current.SafeHandle));
+        Check(counted.GetProperty("descriptorResident").GetInt64() >= 65536 && !counted.ToString().Contains("imd-"),
+            "mapped descriptor pages are classified without disclosing their backing path");
+    }
+    var failures = new List<string>();
+    using var memoryTrace = PerformanceMemoryDiagnostics.Start("1", diagnosticsRoot, failures.Add, limit: 4)!;
+    var childInfo = new ProcessStartInfo { UseShellExecute = false };
+    memoryTrace.ConfigureChild(childInfo);
+    Check(Guid.TryParseExact(childInfo.Environment["IMAO_MEMORY_SESSION"], "N", out _),
+        "child receives only a fresh memory session identifier");
+    memoryTrace.Mark("ui-ready");
+    memoryTrace.Mark("closing");
+    memoryTrace.Mark("closing");
+    memoryTrace.Dispose();
+    var lines = File.ReadAllLines(Path.Combine(memoryTrace.DirectoryPath, "ui.jsonl"));
+    var first = JsonDocument.Parse(lines.First()).RootElement;
+    var pages = first.GetProperty("pages");
+    Check(pages.GetProperty("private").GetInt64() > 0 &&
+        pages.GetProperty("private").GetInt64() + pages.GetProperty("shareable").GetInt64() ==
+        pages.GetProperty("image").GetInt64() + pages.GetProperty("mapped").GetInt64() +
+        pages.GetProperty("heapAndStacks").GetInt64() + pages.GetProperty("unknown").GetInt64(),
+        "two views of the same resident pages reconcile without double counting");
+    Check(first.GetProperty("stage").GetString() == "ui-start" && first.GetProperty("gcEstimate").GetInt64() > 0 &&
+        first.GetProperty("commit").GetInt64() > 0 && lines.Length == 4 && lines.Last().Contains("ui-exit") &&
+        lines.Last().Contains("\"dropped\":1") && failures.Count == 0,
+        "bounded startup capture reserves exit, reports overflow, and stops idempotently");
+    Check(File.Exists(Path.Combine(memoryTrace.DirectoryPath, "report.txt")), "exit writes a readable summary");
+    Directory.Delete(diagnosticsRoot, true);
+}
+if (args.Length >= 2)
+{
+    var memoryRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "IMao-WinUI", "Diagnostics", "Memory");
+    var traceErrors = new List<string>();
+    using var trace = PerformanceMemoryDiagnostics.Start("1", memoryRoot, traceErrors.Add)!;
+    var host = Path.GetFullPath(args[1]);
+    string pipeName = "IMao.MemoryTest." + Guid.NewGuid().ToString("N");
+    var startInfo = new ProcessStartInfo(Path.Combine(host, "IMao-CoreHost.exe"), "--pipe " + pipeName)
+        { WorkingDirectory = host, UseShellExecute = false, CreateNoWindow = true };
+    trace.ConfigureChild(startInfo);
+    using var child = Process.Start(startInfo)!;
+    trace.Attach(child);
+    using (var pipe = new System.IO.Pipes.NamedPipeClientStream(".", pipeName,
+        System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous))
+    {
+        await pipe.ConnectAsync(30000);
+        trace.Mark("core-ready");
+        await Task.Delay(5500);
+    }
+    await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+    trace.Detach();
+    trace.Dispose();
+    var coreRows = File.ReadAllLines(Path.Combine(trace.DirectoryPath, $"core-{child.Id}.jsonl"))
+        .Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
+    Check(coreRows.First().GetProperty("stage").GetString() == "core-start" &&
+        coreRows.Last().GetProperty("stage").GetString() == "core-exit" &&
+        coreRows.Any(row => row.GetProperty("stage").GetString() == "core-shutdown") &&
+        coreRows.Any(row => row.GetProperty("stage").GetString() == "sample"),
+        "real CoreHost emits startup, background, post-shutdown and exit checkpoints");
+    Check(coreRows.All(row => row.GetProperty("owners").EnumerateObject().Sum(owner =>
+        owner.Value.GetProperty("allocated").GetInt64() - owner.Value.GetProperty("freed").GetInt64())
+        == row.GetProperty("matLive").GetInt64() && row.GetProperty("trackingFailures").GetInt64() == 0),
+        "each native snapshot reconciles owner balances with unique live allocations");
+    Check(coreRows.All(row => row.GetProperty("owners").EnumerateObject().Sum(owner =>
+        owner.Value.GetProperty("atMatPeak").GetInt64()) == row.GetProperty("matPeak").GetInt64()),
+        "peak owners describe simultaneous allocations and add up to the retained peak");
+
+    var samples = File.ReadAllLines(Path.Combine(trace.DirectoryPath, "ui.jsonl"))
+        .Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
+    Check(samples.Count(row => row.GetProperty("stage").GetString() == "sample") >= 3 &&
+        samples.Any(row => row.GetProperty("core").ValueKind == JsonValueKind.Object &&
+            row.GetProperty("core").GetProperty("pages").TryGetProperty("descriptorResident", out var resident) &&
+            resident.GetInt64() >= 0),
+        "startup samples include the child working-set partition and descriptor residency");
+    var summary = File.ReadAllText(Path.Combine(trace.DirectoryPath, "report.txt"));
+    Check(traceErrors.Count == 0 && summary.Contains("双进程") && summary.Contains("工作集合计最高时") &&
+        summary.Contains("core-exit") && !summary.Contains("警告") && !summary.Contains(host),
+        "same-session summary includes both processes without exporting paths or missing samples");
+    var destination = Path.Combine(Path.GetFullPath(args[0]), "memory-" + Path.GetFileName(trace.DirectoryPath));
+    Directory.CreateDirectory(destination);
+    foreach (string source in Directory.GetFiles(trace.DirectoryPath))
+        File.Copy(source, Path.Combine(destination, Path.GetFileName(source)));
+    Directory.Delete(trace.DirectoryPath, true);
+}
+var events = new PerformanceEvents();
+events.Record("coordinate-readout-latency", "request=7 secret=NEVER_EXPORT captureToConsumeMs=95.5 submitToCompleteMs=2.5");
+events.Record("coordinate-readout-latency", "captureToConsumeMs=NaN submitToCompleteMs=-43");
+events.Record("visual-local-tracking-time", "durationMs=5 accepted=1");
+events.Record("visual-local-tracking-time", "durationMs=9 accepted=0");
+events.Record("map-viewport-result", "accepted=true scope=global durationMs=120.4");
+events.Record("capture-cadence", "fps=19.52 captureAvgMs=4.32");
+events.Record("coordinate-recovery", "reason=three-local-tracking-failures");
+events.Record("player-location-reacquire", "hints=1");
+var data = events.Take();
+Check(data.OcrAge.Mean == 95.5 && data.OcrWork.Mean == 2.5 && data.Tracking.Mean == 7 && data.Tracked == 1,
+    "separate OCR latency from inference, validate numbers and count tracking results");
+Check(data.CaptureFps.Mean == 19.52 && data.Map.Mean == 120.4 && data.Lost == 1 && data.Reacquired == 1,
+    "map, capture, loss and reacquisition are distinct");
+Check(events.Take().OcrAge.Count == 0 && !JsonSerializer.Serialize(data).Contains("NEVER_EXPORT"),
+    "windows reset without retaining or exporting raw log text");
+
+var frames = new PerformanceFrames(572);
+frames.Read("Application,ProcessID,SwapChainAddress,Dropped,msBetweenPresents,msBetweenDisplayChange");
+foreach (var row in new[] { "game.exe,572,main,0,8,10", "game.exe,572,main,0,8,60", "game.exe,572,main,0,8,30",
+        "game.exe,572,main,1,8,200", "other,900,main,0,8,400", "game.exe,572,side,0,8,600",
+        "game.exe,572,main,0,8,0", "game.exe,572,main,0,8,NaN" }) frames.Read(row);
+var window = frames.Take(true);
+Check(window.Fps == 30 && window.Count == 3 && window.Stutters == 1, "display changes only, main swap chain, filter PID and dropped frames");
+Check(Math.Abs(frames.OnePercentLow!.Value - 1000d / 60) < 0.001, "1% low is based on slowest displayed intervals");
+frames.Read("game.exe,572,main,0,8,900");
+Check(frames.Take(false).Fps is null && frames.Take(true).Count == 0 && frames.Total.Count == 3,
+    "ignore unfocused gameplay and keep missing FPS distinct from zero");
+var absent = new PerformanceFrames(5);
+absent.Read("ProcessID,msBetweenPresents");
+Check(absent.Problem.Length > 0 && absent.OnePercentLow is null, "an incompatible CSV header never becomes a frame estimate");
+
+var blocked = new PerformanceFrames(5);
+blocked.Read("error: failed to start trace session: access denied.");
+Check(blocked.Problem.Contains("权限") && blocked.Total.Fps is null, "permission failure is visible even for a zero exit code");
+
+var map = new PerformanceEvents();
+map.Record("game-state", "state=BigMap observed=BigMap");
+map.Record("game-state", "state=BigMap observed=BigMap");
+map.Record("map-viewport-result", "accepted=false scope=global durationMs=14");
+Check(map.Take() is { MapOpened: 1, FirstMap.Count: 0, GlobalSearches: 1 }, "open map survives a failed search across sample windows");
+map.Record("map-viewport-result", "accepted=true scope=local durationMs=10");
+map.Record("map-viewport-result", "accepted=true scope=local durationMs=12");
+map.Record("game-state", "state=Gameplay");
+Check(map.Take() is { MapClosed: 1, FirstMap.Count: 1 }, "first accepted match is timed once per map opening");
+
+var root = Path.Combine(Path.GetFullPath(args[0]), Guid.NewGuid().ToString("N"));
+await using var monitor = new PerformanceMonitor(root, "test", () => new PerformanceTarget(null, true, "gameplay", "NEVER_EXPORT"));
+await Task.Delay(350);
+Check(!Directory.Exists(root), "rolling mode writes no files");
+monitor.Start(TimeSpan.FromMilliseconds(1250));
+monitor.Record("game-state", "state=BigMap");
+bool duplicate = false;
+try { monitor.Start(null); } catch (InvalidOperationException) { duplicate = true; }
+Check(duplicate, "overlapping sessions refused");
+monitor.Record("coordinate-readout-latency", "secret=NEVER_EXPORT captureToConsumeMs=88 submitToCompleteMs=3");
+monitor.MarkTeleport();
+await monitor.Completion.WaitAsync(TimeSpan.FromSeconds(15));
+Check(!monitor.IsRecording && monitor.Error.Length == 0, "timed capture finalizes automatically " + monitor.Error);
+var report = PerformanceReport.List(root).Single();
+Check(report.OcrAgeMs == 88 && report.Teleports == 1 && report.GameFps is null && report.FrameStatus.Length > 0,
+    "real report records explicit markers and explains unavailable game frames");
+var path = Path.Combine(root, report.Id);
+var contents = File.ReadAllText(Path.Combine(path, "timeline.jsonl"));
+Check(!contents.Contains("NEVER_EXPORT") && File.Exists(Path.Combine(path, "report.html")) && File.Exists(Path.Combine(path, "summary.json")),
+    "local readable report and structured timeline without raw event text");
+monitor.Start(null);
+monitor.Record("coordinate-readout-latency", "captureToConsumeMs=33 submitToCompleteMs=1");
+await monitor.StopAsync().WaitAsync(TimeSpan.FromSeconds(12));
+var reports = PerformanceReport.List(root);
+Check(reports.Count == 2 && reports[0].OcrAgeMs == 33 && reports[0].Teleports == 0, "manual stop drains the final interval without leaking previous events");
+Check(PerformanceReport.Compare(report, reports[0]).Contains("-55") && PerformanceReport.Compare(report, reports[0]).Contains("—"),
+    "compare newer against baseline with missing data explicit");
+var html = File.ReadAllText(Path.Combine(path, "report.html"));
+Check(html.Contains("打开大地图") && html.Contains("标记传送") && html.Contains("时间线"), "report displays timed map and teleport events");
+var corrupt = Directory.CreateDirectory(Path.Combine(root, "Run-broken"));
+File.WriteAllText(Path.Combine(corrupt.FullName, "summary.json"), "{");
+string? warning = null;
+Check(PerformanceReport.List(root, message => warning = message).Count == 2 && !string.IsNullOrEmpty(warning),
+    "unreadable history is reported without hiding valid captures");
+var components = Directory.CreateDirectory(Path.Combine(root, "Components"));
+File.WriteAllText(Path.Combine(components.FullName, PerformanceTrace.Tool), "invalid");
+await using (var trace = new PerformanceTrace())
+{
+    trace.Start(root, Environment.ProcessId, null);
+    Check(trace.Status.Contains("校验失败"), "unverified optional tool cannot start");
+}
+var sizes = Directory.CreateDirectory(Path.Combine(root, "storage"));
+var perf = sizes.CreateSubdirectory("Performance");
+File.WriteAllBytes(Path.Combine(perf.FullName, "sample"), new byte[1024]);
+File.WriteAllText(Path.Combine(sizes.FullName, "Logs"), "not a directory");
+var measured = PerformanceSampler.MeasureStorage(sizes.FullName);
+Check(measured.PerformanceMiB == 1d / 1024 && measured.LogsMiB is null && measured.GuidesMiB == 0,
+    "report storage includes existing bytes and distinguishes missing directories from inaccessible data");
+
+var autoRoot = Path.Combine(root, "shutdown");
+await using (var shutdown = new PerformanceMonitor(autoRoot, "test", () => new PerformanceTarget(null, true, "unknown", "waiting")))
+{
+    shutdown.Start(null);
+    shutdown.MarkTeleport();
+}
+Check(PerformanceReport.List(autoRoot).Single().Teleports == 1, "shutdown saves an active session");
+Console.WriteLine("All performance monitoring checks passed.");

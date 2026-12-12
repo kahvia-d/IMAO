@@ -13,7 +13,7 @@
 <Page Include="../../IMao-WinUI/Styles/Thickness.xaml" Link="Styles/Thickness.xaml" />
 <Compile Include="../../IMao-WinUI/Views/*Page.xaml.cs" Link="Views/%(Filename)%(Extension)" />
 <Compile Include="../../IMao-WinUI/Views/*Dialog.xaml.cs" Link="Views/%(Filename)%(Extension)" />
-<Compile Include="../../IMao-WinUI/Views/Controls/*.xaml.cs" Link="Views/Controls/%(Filename)%(Extension)" />
+<Compile Include="../../IMao-WinUI/Views/Controls/*.cs" Link="Views/Controls/%(Filename)%(Extension)" />
 <!-- The windows that are not pages: both tool windows, the guide windows and the input host. They are
      linked but never constructed here - the harness only navigates the six pages. -->
 <Compile Include="../../IMao-WinUI/Views/*.cs" Link="Views/%(Filename)%(Extension)"

@@ -1,10 +1,63 @@
 #include <cstdint>
 #include <iostream>
 #include <vector>
+#include <thread>
+#include "App/ViewportRowSet.h"
+#include "App/ViewportWorkerWait.h"
 #include "App/MapViewportWorkBudget.h"
 int main() {
     int failures = 0;
     auto check = [&](bool ok, const char* name) { if (!ok) { std::cerr << "FAIL: " << name << '\n'; ++failures; } };
+    {
+        ViewportRowSet seen(2051);
+        check(seen.StorageBytes() == 33 * sizeof(std::uint64_t), "one bit per row, rounded to whole words");
+        for (const auto row : {2050u, 1024u, 64u, 63u, 0u, 1023u}) {
+            check(seen.Insert(row) && !seen.Insert(row), "overlapping tiles spend the budget only once");
+        }
+        check(!seen.Insert(2051) && !seen.Insert(UINT32_MAX) && !ViewportRowSet(0).Insert(0),
+            "invalid rows and tail padding are ignored");
+        std::vector<std::uint32_t> rows;
+        std::vector<std::size_t> checkpointSizes;
+        seen.VisitOrdered([&](auto row) { rows.push_back(row); }, [&] { checkpointSizes.push_back(rows.size()); });
+        check(rows == std::vector<std::uint32_t>{0, 63, 64, 1023, 1024, 2050},
+            "sparse candidates keep map order across word boundaries");
+        check(checkpointSizes == std::vector<std::size_t>{0, 4, 5},
+            "cancellation is checked before each block of 1024 map rows");
+        struct Cancelled {};
+        int probes = 0;
+        bool interrupted = false;
+        try {
+            seen.VisitOrdered([](auto) {}, [&] { if (++probes == 2) throw Cancelled{}; });
+        } catch (const Cancelled&) { interrupted = true; }
+        check(interrupted && probes == 2, "interrupted row enumeration stops immediately");
+    }
+    {
+        std::condition_variable condition;
+        std::mutex mutex;
+        std::unique_lock lock(mutex);
+        int trims = 0;
+        bool queued = true;
+        const auto ready = [&] { return queued; };
+        const auto trim = [&] {
+            check(!lock.owns_lock(), "releasing matchers leaves the request mutex available");
+            ++trims;
+            queued = true; // A request arriving during destruction must survive.
+        };
+        WaitForViewportWork(condition, lock, ready, true, trim, std::chrono::milliseconds(0));
+        check(trims == 0, "work or shutdown already queued wins over an idle timeout");
+        queued = false;
+        WaitForViewportWork(condition, lock, ready, true, trim, std::chrono::milliseconds(0));
+        check(trims == 1 && lock.owns_lock() && queued, "idle cache trimmed once and arriving request is ready");
+        queued = false;
+        std::jthread submit([&] {
+            std::scoped_lock guard(mutex);
+            queued = true;
+            condition.notify_one();
+        });
+        WaitForViewportWork(condition, lock, ready, false, trim, std::chrono::milliseconds(0));
+        check(trims == 1 && queued, "empty cache sleeps until signalled without trimming again");
+        lock.unlock();
+    }
     MapViewportWorkBudget budget;
     std::vector<int> visited(16);
     for (int request = 0; request < 32; ++request) {

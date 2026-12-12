@@ -36,6 +36,7 @@
 | [GameFrameCostAnalysis_20260918.md](GameFrameCostAnalysis_20260918.md) | 工具对游戏帧率的影响：玩家现场现象与成因分析 |
 | [GameFrameDropAnalysis_20260917.md](GameFrameDropAnalysis_20260917.md) | 2026-09-17 游戏掉帧：工具侧开销分析与改动 |
 | [KuroMapSyncInstall.md](KuroMapSyncInstall.md) | 库街区进度同步扩展：安装说明 |
+| [MemoryDiagnostics.md](MemoryDiagnostics.md) | 开发测试版启动内存诊断、实机采集步骤和报告字段 |
 | [KuroMapSyncPrivacy.md](KuroMapSyncPrivacy.md) | IMao 库街区进度同步扩展 · 隐私说明 |
 | [MapRegionRefactor-Handoff.md](MapRegionRefactor-Handoff.md) | 地图资源分区域重构 · 交接说明 |
 | [OpenWork.md](OpenWork.md) | 历史问题、后续修复与待验收项，按条目日期阅读 |

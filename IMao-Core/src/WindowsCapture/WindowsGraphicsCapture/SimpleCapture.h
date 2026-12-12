@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 #include "CaptureCallbackGate.h"
 #include "WgcFrameDelivery.h"
+#include "WgcReadoutWait.h"
 class SimpleCapture
 {
 public:
@@ -50,7 +51,11 @@ public:
     winrt::Windows::Foundation::TimeSpan MinUpdateInterval() { CheckClosed(); return m_session.MinUpdateInterval(); }
     void MinUpdateInterval(winrt::Windows::Foundation::TimeSpan value) { CheckClosed(); m_session.MinUpdateInterval(value); }
     /// 运行时动态调整 WGC 会话的最小更新间隔（仅在支持且目标值发生变化时下发）。
-    void SetMinUpdateInterval(std::chrono::microseconds interval);
+    bool SetMinUpdateInterval(std::chrono::microseconds interval);
+
+    bool WaitForAdvance(std::uint64_t consumed, std::chrono::steady_clock::time_point deadline) {
+        return WaitForWgcAdvance(m_frameMutex, m_frameCondition, m_closed, m_frameSequence, consumed, deadline);
+    }
 
     void Close() noexcept;
 
@@ -85,8 +90,8 @@ public:
         if (m_latestFrame.empty()) {
             return false;
         }
-        if (delivery) outputFrame = delivery->Read(m_latestFrame, m_frameSequence);
-        else m_latestFrame.copyTo(outputFrame);
+        if (delivery) outputFrame = delivery->Read(m_latestFrame, m_frameSequence, m_latestLayout);
+        else CopyLatestLocked(outputFrame);
         if (frameSequence != nullptr) *frameSequence = m_frameSequence;
         if (capturedAt != nullptr) *capturedAt = m_frameCapturedAt;
         if (readbackInfo != nullptr) *readbackInfo = m_latestReadbackInfo;
@@ -104,7 +109,10 @@ public:
             return NULL;
         }
         
-        return  GetImTextureFromMat(m_latestFrame);
+        if (m_latestLayout.slots.empty()) return GetImTextureFromMat(m_latestFrame);
+        cv::Mat expanded;
+        CopyLatestLocked(expanded);
+        return GetImTextureFromMat(expanded);
     }
 
     ImTextureID GetCapture_MatandImTextureID(cv::Mat& outputFrame) {
@@ -113,7 +121,7 @@ public:
             return NULL;
         }
 
-        m_latestFrame.copyTo(outputFrame);
+        CopyLatestLocked(outputFrame);
         return m_imguiImTextureID;
     }
 
@@ -174,12 +182,8 @@ private:
     DXGI_FORMAT m_stagingFormat = DXGI_FORMAT_UNKNOWN;
 
     /// Where each ROI box lives inside the compact staging texture, including the row it starts at.
-    struct RoiSlot { UINT x = 0, y = 0, width = 0, height = 0, rowOffset = 0; };
-    /// A stretch of a frame row the boxes do not cover, precomputed once per size so the per-frame cost
-    /// of clearing it is a handful of memsets rather than a rebuild.
-    struct RowGap { UINT row = 0, x = 0, width = 0; };
+    using RoiSlot = WgcRoiLayout::Slot;
     std::vector<RoiSlot> m_roiSlots;
-    std::vector<RowGap> m_roiGaps;
     /// Client geometry the current slot list was built from. Kept next to the list so a client resize
     /// rebuilds it even when the staging texture happens to keep its size.
     int m_roiSlotsClientWidth = 0, m_roiSlotsClientHeight = 0;
@@ -223,6 +227,12 @@ private:
     std::mutex                                  m_imguiTexMutex;
     ImTextureID                                 m_imguiImTextureID;
 
+    void CopyLatestLocked(cv::Mat& output) const {
+        if (!m_latestLayout.slots.empty()) output.release();
+        m_latestLayout.Expand(m_latestFrame, output);
+    }
+
+    WgcRoiLayout m_latestLayout;
     cv::Mat m_latestFrame;
     /// Describes the pixels published with m_latestFrame, guarded by the same mutex and sequence.
     nlohmann::json m_latestReadbackInfo;

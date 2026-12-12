@@ -1259,6 +1259,26 @@ await Test("a leftover another process still holds does not fail the commit", as
 // 2026-10-10: a version cost a full copy of everything it did not change - measured at 1,914 MB of pure
 // duplication across three versions of one installation. The update already knew which files those were, because
 // the two signed manifests say so; now it says it with the filesystem instead of with a byte-for-byte copy.
+await Test("a changed shard retains verified siblings and replaces damaged or changed files", async () =>
+{
+    var store = Store();
+    var (a, servedA, _) = ShardPackage(shardBuild1, "v1.0.1", ShardTree(shardBuild1, "v1"));
+    await store.PrepareAsync(Sign(ShardCatalog(shardBuild1, "v1.0.1", a, 40)), Serve(servedA, []));
+    var first = await store.BeginLaunchAsync(); await store.ConfirmHealthyAsync(first.Id);
+    var old = store.AppDirectory(first.Id);
+    File.WriteAllText(Path.Combine(old, "IMao-WinUI.exe"), "ui:xx");
+    var next = ShardTree(shardBuild2, "v1");
+    var (b, servedB, names) = ShardPackage(shardBuild2, "v1.0.2", next);
+    var requests = new List<string>();
+    await store.PrepareAsync(Sign(ShardCatalog(shardBuild2, "v1.0.2", b, 41)), Serve(servedB, requests));
+    var second = await store.BeginLaunchAsync();
+    var app = store.AppDirectory(second.Id);
+    Assert(requests.SequenceEqual(new[] { names["ui"] }), "fetch only the mixed UI shard once");
+    Assert(File.ReadAllText(Path.Combine(old, "IMao-WinUI.exe")) == "ui:xx", "do not write through a shared file");
+    Assert(File.ReadAllText(Path.Combine(app, "IMao-WinUI.exe")) == "ui:v1", "replace same-length corruption");
+    Assert(HardLinkProbe.Links(Path.Combine(app, "build-info.json")) == 1, "new build metadata stays independent");
+    Assert(HardLinkProbe.Links(Path.Combine(app, "IMao-WinUI.dll")) == 2, "reuse the intact DLL in the downloaded shard");
+});
 await Test("a file this release does not change is shared with the running version, not copied", async () =>
 {
     var store = Store(); var treeA = ShardTree(shardBuild1, "v1");

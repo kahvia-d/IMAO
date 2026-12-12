@@ -95,6 +95,7 @@ void RuntimeFeatureRepository::BeginPreload(const std::filesystem::path& assetRo
     completed_ = false;
     error_.clear();
     preloadThread_ = std::jthread([this, assetRoot](std::stop_token stopToken) {
+        FrameStorage::Scope owner(FrameStorage::Origin::ResourceLoad);
         Load(stopToken, assetRoot);
     });
     ThreadPriority::MakeBackground(preloadThread_);
@@ -381,6 +382,7 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
             std::to_string(loaded->visualIndex.histograms.capacity() * sizeof(MapVisualHistogramEntry)) +
             " postingBytes=" + std::to_string(loaded->visualIndex.postings.capacity() * sizeof(MapVisualPosting)));
         if (stopToken.stop_requested()) throw std::runtime_error("feature preload cancelled");
+        FrameStorage::Mark("visual-index-ready");
         const auto indexStorageStarted = std::chrono::steady_clock::now();
         const auto originalRowBytes = loaded->visualIndex.featureRows.capacity() * sizeof(uint32_t);
         const auto originalPostingBytes = loaded->visualIndex.postings.capacity() * sizeof(MapVisualPosting);
@@ -432,6 +434,7 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
             std::to_string(loaded->map.imgDescriptors.total() * loaded->map.imgDescriptors.elemSize()) +
             " expandedDescriptorBytes=" + std::to_string(loaded->map.imgDescriptors.total() * sizeof(float)));
         Diagnostics::RecordMemory("resource-load-retained");
+        FrameStorage::Mark("resources-ready");
         FrameStorage::Report("resource-load-retained", {}, {}, {}, loaded->map.imgDescriptors);
     }
     const bool ready = loaded != nullptr;

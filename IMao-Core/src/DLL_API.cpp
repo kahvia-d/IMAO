@@ -220,6 +220,7 @@ void RuntimeMain(std::stop_token stopToken) {
 			hwnd = requestedWindow;
 			runtimeRunning = true;
 		}
+        FrameStorage::Mark("recognition-start");
 		RuntimeStatus::SetCoreState("startingOverlay", "正在初始化游戏叠加层");
 
 		RECT clientRect{};
@@ -281,6 +282,7 @@ void RuntimeMain(std::stop_token stopToken) {
         }
         DrawItemOnGameMap::ClearNearItemsData();
         DrawItemOnMinMap::ClearNearItemsData();
+        FrameStorage::Mark("session-stopped");
         FrameStorage::Report("session-stopped");
 
 		{
@@ -301,7 +303,7 @@ void Initi()
 	SetUnhandledExceptionFilter(WriteNativeCrashDump);
 	std::scoped_lock lock(runtimeMutex);
 	if (runtimeInitialized) return;
-	FrameStorage::InstallFromEnvironment();
+	if (!FrameStorage::stageSink) FrameStorage::InstallFromEnvironment();
 	std::call_once(drawItemsInitialized, [] { DrawItemBase::Initi(); });
 	Diagnostics::Initialize();
 	// Before a single region pack is read: the floor under "what does IMAO cost", with the modules loaded and
@@ -314,6 +316,7 @@ void Initi()
 	// maps have no index and behave exactly as before.
 	LayeredMap::Install(assetRoot / "FeaturesDatas");
 	Diagnostics::RecordMemory("layered-floor-index");
+    FrameStorage::Mark("floor-index-ready");
 	Diagnostics::Record("ocr-preload", "deferred=until-app-ready background preload");
 	shutdownRequested = false;
 	runRequested = false;
@@ -400,6 +403,7 @@ void Shutdown() {
 	GlobalVisualLocalizer::Shutdown();
 	IdentifyWorldCoordinates::Shutdown();
 	RuntimeFeatureRepository::Instance().Shutdown();
+    FrameStorage::Mark("core-shutdown");
     FrameStorage::Report("core-shutdown");
 	{
 		std::scoped_lock lock(runtimeMutex);

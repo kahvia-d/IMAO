@@ -1,0 +1,155 @@
+#pragma once
+#include "../Runtime/FrameStorageTrace.h"
+#include "../Runtime/StructuredLogger.h"
+#include <wil/resource.h>
+#include <ShlObj.h>
+#include <Psapi.h>
+#include <nlohmann/json.hpp>
+#include <condition_variable>
+#include <filesystem>
+#include <thread>
+
+namespace MemoryLifecycle {
+// A private session is created by the UI. No path, event text or game data comes from the game.
+class Recorder {
+    using Json = nlohmann::json;
+    HANDLE file_ = INVALID_HANDLE_VALUE;
+    std::mutex mutex_;
+    std::condition_variable signal_;
+    std::array<const char*, 32> queue_{};
+    size_t first_ = 0, pending_ = 0, rows_ = 0;
+    std::atomic_uint64_t dropped_{0};
+    bool stopping_ = false;
+    std::jthread worker_;
+    inline static Recorder* active_ = nullptr;
+    static void Error(const char* stage) noexcept {
+        try { StructuredLogger::Record("error", "memory", "memory-trace-incomplete", stage); }
+        catch (...) { OutputDebugStringA("IMao memory diagnostics incomplete\n"); }
+    }
+    // Stage names are string literals. Keep file IO, JSON and heap walks off recognition threads.
+    static void Enqueue(const char* stage) noexcept {
+        auto& self = *active_;
+        try {
+            std::lock_guard lock(self.mutex_);
+            if (self.pending_ == self.queue_.size()) { ++self.dropped_; return; }
+            self.queue_[(self.first_ + self.pending_++) % self.queue_.size()] = stage;
+            self.signal_.notify_one();
+        } catch (...) { ++self.dropped_; }
+    }
+    void Write(const char* stage, bool final = false) noexcept {
+        if (rows_ >= 1799 && !final) { ++dropped_; return; }
+        try {
+            const auto utc = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            Json row = {{"utcMs", utc}, {"pid", GetCurrentProcessId()}, {"stage", stage}, {"dropped", dropped_.load()}};
+            PROCESS_MEMORY_COUNTERS_EX counters{};
+            counters.cb = sizeof(counters);
+            if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters))) {
+                row["working"] = counters.WorkingSetSize;
+                row["commit"] = counters.PrivateUsage;
+                row["peakWorking"] = counters.PeakWorkingSetSize;
+            } else row["processError"] = GetLastError();
+            const auto mapped = MappedDescriptorStorage::Read();
+            row["mappedDescriptors"] = mapped.bytes;
+            row["mappingErrors"] = mapped.failures + mapped.closeErrors;
+            row["matcherCache"] = FrameStorage::viewportCacheBytes.load(std::memory_order_relaxed);
+            if (auto* allocator = FrameStorage::ActiveAllocator()) {
+                const auto state = allocator->Read();
+                row["trackingFailures"] = state.trackingFailures;
+                row["matLive"] = state.matLiveBytes;
+                row["matPeak"] = state.matPeakBytes;
+                auto& owners = row["owners"] = Json::object();
+                for (size_t i = 0; i < state.activity.size(); ++i) {
+                    const auto& a = state.activity[i];
+                    if (!a.created) continue;
+                    owners[FrameStorage::Name(static_cast<FrameStorage::Origin>(i))] = {
+                        {"created", a.created}, {"released", a.released}, {"allocated", a.allocatedBytes},
+                        {"atMatPeak", state.peakOwners[i]},
+                        {"freed", a.releasedBytes}, {"live", a.allocatedBytes - a.releasedBytes}, {"peak", a.peakBytes}};
+                }
+                auto& frames = row["frames"] = Json::array();
+                for (const auto& f : state.details) {
+                    if (frames.size() == 16) break;
+                    frames.push_back({{"id", f.id}, {"producer", FrameStorage::Name(f.origin)}, {"bytes", f.bytes},
+                        {"references", f.references}, {"ageMs", f.ageMs}});
+                }
+                auto& readers = row["readers"] = Json::array();
+                for (const auto& r : state.readers) {
+                    if (readers.size() == 16) break;
+                    readers.push_back({{"id", r.allocationId}, {"reader", FrameStorage::Name(r.role)},
+                        {"heldMs", r.heldMs}, {"waiting", r.waiting}});
+                }
+                row["omittedDetails"] = state.details.size() + state.readers.size() - frames.size() - readers.size();
+            } else row["allocatorUnavailable"] = true;
+            const auto data = row.dump() + '\n';
+            DWORD written = 0;
+            if (!WriteFile(file_, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) || written != data.size()) {
+                if (!dropped_.fetch_add(1)) Error("write");
+            }
+            ++rows_;
+        } catch (...) { if (!dropped_.fetch_add(1)) Error("snapshot"); }
+    }
+    void Run() noexcept {
+        try {
+            using namespace std::chrono;
+            const auto start = steady_clock::now();
+            auto next = start + seconds(1);
+            std::unique_lock lock(mutex_);
+            for (;;) {
+                signal_.wait_until(lock, next, [&] { return stopping_ || pending_; });
+                if (stopping_ && !pending_) return;
+                const char* stage = "sample";
+                // Stage notifications must never postpone the periodic baseline.
+                const auto now = steady_clock::now();
+                if (now >= next && !stopping_) {
+                    const auto step = now - start < seconds(10) ? seconds(1) : seconds(5);
+                    do { next += step; } while (next <= now);
+                } else if (pending_) {
+                    stage = queue_[first_];
+                    first_ = (first_ + 1) % queue_.size();
+                    --pending_;
+                }
+                lock.unlock();
+                Write(stage);
+                lock.lock();
+            }
+        } catch (...) { ++dropped_; Error("worker"); }
+    }
+public:
+    Recorder() noexcept {
+        wchar_t id[33]{};
+        const auto length = GetEnvironmentVariableW(L"IMAO_MEMORY_SESSION", id, 33);
+        if (!length) return;
+        try {
+            wchar_t flag[2]{};
+            if (GetEnvironmentVariableW(L"IMAO_MEMORY_DIAGNOSTICS", flag, 2) != 1 || flag[0] != L'1') return;
+            if (length != 32 || wcsspn(id, L"0123456789abcdef") != 32) { Error("session"); return; }
+            PWSTR local = nullptr;
+            if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local))) { Error("profile"); return; }
+            const auto freePath = wil::scope_exit([&] { CoTaskMemFree(local); });
+            auto path = std::filesystem::path(local) / L"IMao-WinUI" / L"Diagnostics" / L"Memory" / id /
+                (L"core-" + std::to_wstring(GetCurrentProcessId()) + L".jsonl");
+            file_ = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file_ == INVALID_HANDLE_VALUE) { Error("create"); return; }
+            active_ = this;
+            FrameStorage::stageSink = Enqueue;
+            FrameStorage::InstallFromEnvironment();
+            Write("core-start");
+            worker_ = std::jthread([this] { Run(); });
+        } catch (...) { ++dropped_; Error("start"); }
+    }
+    ~Recorder() {
+        if (file_ == INVALID_HANDLE_VALUE) return;
+        FrameStorage::stageSink = nullptr;
+        {
+            std::lock_guard lock(mutex_);
+            stopping_ = true;
+            signal_.notify_one();
+        }
+        if (worker_.joinable()) worker_.join();
+        Write("core-exit", true);
+        if (!CloseHandle(file_)) Error("close");
+        active_ = nullptr;
+    }
+};
+}

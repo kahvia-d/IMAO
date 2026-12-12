@@ -1,0 +1,86 @@
+<UserControl x:Class="IMao_WinUI.Views.Controls.PerformancePanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+    <Grid RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Grid ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Button Click="Back_Click" AutomationProperties.Name="返回运行诊断" Style="{StaticResource IMaoSecondaryButtonStyle}">
+                <FontIcon Glyph="&#xE72B;" FontSize="14" />
+            </Button>
+            <TextBlock Grid.Column="1" Text="性能分析" Style="{StaticResource IMaoPageTitleStyle}" VerticalAlignment="Center" />
+            <Button Grid.Column="2" Content="报告目录" Click="OpenFolder_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" />
+        </Grid>
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+            <StackPanel Spacing="12" Padding="0,0,10,12">
+                <InfoBar x:Name="Problem" IsOpen="False" IsClosable="True" Severity="Warning" />
+                <Border Style="{StaticResource IMaoCardStyle}" Padding="16,12">
+                    <StackPanel Spacing="10">
+                        <Grid>
+                            <TextBlock x:Name="Mode" Style="{StaticResource IMaoSectionTitleStyle}" Text="日常监控" />
+                            <TextBlock x:Name="Elapsed" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource IMaoSecondaryTextStyle}" />
+                        </Grid>
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition /><ColumnDefinition /><ColumnDefinition /><ColumnDefinition />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel><TextBlock Text="IMao CPU" Style="{StaticResource IMaoSecondaryTextStyle}"/><TextBlock x:Name="Cpu" FontSize="22" FontWeight="SemiBold"/></StackPanel>
+                            <StackPanel Grid.Column="1"><TextBlock Text="工作集 MiB" Style="{StaticResource IMaoSecondaryTextStyle}"/><TextBlock x:Name="Working" FontSize="22" FontWeight="SemiBold"/></StackPanel>
+                            <StackPanel Grid.Column="2"><TextBlock Text="采集 FPS" Style="{StaticResource IMaoSecondaryTextStyle}"/><TextBlock x:Name="Fps" FontSize="22" FontWeight="SemiBold"/></StackPanel>
+                            <StackPanel Grid.Column="3"><TextBlock Text="游戏 FPS" Style="{StaticResource IMaoSecondaryTextStyle}"/><TextBlock x:Name="GameFps" FontSize="22" FontWeight="SemiBold"/></StackPanel>
+                        </Grid>
+                        <TextBlock x:Name="Live" FontSize="13" TextWrapping="Wrap" />
+                        <TextBlock x:Name="Disk" TextWrapping="Wrap" Style="{StaticResource IMaoSecondaryTextStyle}" />
+                        <TextBlock x:Name="Availability" TextWrapping="Wrap" Style="{StaticResource IMaoSecondaryTextStyle}" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource IMaoCardStyle}" Padding="16,12">
+                    <StackPanel Spacing="9">
+                        <TextBlock Text="性能采集" Style="{StaticResource IMaoSectionTitleStyle}" />
+                        <TextBlock Text="每秒采样，切到后台后继续。报告仅保存在本机，不截取画面，不记录坐标。" Style="{StaticResource IMaoSecondaryTextStyle}" TextWrapping="Wrap"/>
+                        <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+                            <ComboBox x:Name="Duration" AutomationProperties.Name="采集时长" SelectedIndex="1" MinWidth="128">
+                                <ComboBoxItem Content="5 分钟" /><ComboBoxItem Content="15 分钟" />
+                                <ComboBoxItem Content="30 分钟" /><ComboBoxItem Content="手动停止" />
+                            </ComboBox>
+                            <Button x:Name="Start" Click="Start_Click" Content="开始采集" Style="{StaticResource IMaoPrimaryButtonStyle}" />
+                            <Button x:Name="Stop" Click="Stop_Click" Content="停止并保存" Style="{StaticResource IMaoSecondaryButtonStyle}" IsEnabled="False" />
+                            <Button x:Name="Marker" Click="Marker_Click" Content="标记传送" Style="{StaticResource IMaoSecondaryButtonStyle}" IsEnabled="False" />
+                        </controls:WrapPanel>
+                        <ProgressBar x:Name="Progress" Visibility="Collapsed" Minimum="0" Maximum="100"/>
+                        <TextBlock x:Name="ToolStatus" Style="{StaticResource IMaoSecondaryTextStyle}" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="Notice" FontSize="13" TextWrapping="Wrap"/>
+                        <Expander Header="游戏帧率组件与统计口径" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="本地游戏帧率需要 PresentMon 2.5.1 x64。将原版 PresentMon-2.5.1.exe 放入组件目录，下次采集生效。仅启动通过文件校验的版本。缺少组件不影响其他指标。" TextWrapping="Wrap" />
+                                <Button Content="打开组件目录" Click="OpenComponents_Click" Style="{StaticResource IMaoSecondaryButtonStyle}"/>
+                                <TextBlock Text="游戏帧率按前台采样窗口内的显示帧统计，采集 FPS 表示 IMao 获取画面的频率。CPU 按整机归一化，GPU 取最忙引擎。IMao 合计包含界面与识别核心。横线表示缺少样本。" Style="{StaticResource IMaoSecondaryTextStyle}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource IMaoCardStyle}" Padding="16,12">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="本机报告" Style="{StaticResource IMaoSectionTitleStyle}" />
+                        <ComboBox x:Name="CurrentReport" Header="查看报告" HorizontalAlignment="Stretch" SelectionChanged="Report_Changed"/>
+                        <TextBlock x:Name="Summary" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                        <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+                            <Button x:Name="Details" Content="打开图表报告" Click="Details_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" />
+                            <Button x:Name="Compare" Content="对比两份报告" Click="Compare_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" />
+                        </controls:WrapPanel>
+                        <StackPanel x:Name="Comparison" Visibility="Collapsed" Spacing="8">
+                            <ComboBox x:Name="Baseline" Header="选择基线报告" HorizontalAlignment="Stretch" SelectionChanged="Report_Changed"/>
+                            <TextBlock x:Name="Delta" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

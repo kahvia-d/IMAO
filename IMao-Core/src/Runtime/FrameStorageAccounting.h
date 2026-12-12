@@ -12,7 +12,12 @@
 #include <utility>
 
 namespace FrameStorage {
-enum class Origin : size_t { Other, CaptureBuffer, CaptureDelivery, MotionImage, ViewportRequest, ViewportAnchor, ReadoutFrame, ViewportScale, MinimapCandidates, ViewportCandidates, MinimapVocabulary, ViewportVocabulary, Count };
+enum class Origin : size_t { Other, CaptureBuffer, CaptureDelivery, MotionImage, ViewportRequest, ViewportAnchor, ReadoutFrame, ViewportScale, MinimapCandidates, ViewportCandidates, MinimapVocabulary, ViewportVocabulary, ResourceLoad, FloorDescriptors, ViewportSurf, ViewportMatcher, Count };
+// Only set by CoreHost before workers start and cleared after they have joined.
+using StageSink = void (*)(const char*) noexcept;
+inline StageSink stageSink = nullptr;
+inline void Mark(const char* stage) noexcept { if (stageSink) stageSink(stage); }
+inline std::atomic_size_t viewportCacheBytes{0};
 inline thread_local Origin origin = Origin::Other;
 struct Scope {
     Origin previous = origin;
@@ -25,7 +30,23 @@ using Clock = std::chrono::steady_clock;
 enum class ReaderRole { Localizer, StateDetector, Renderer, ReadoutWorker };
 struct AllocationDetail { uint64_t id; Origin origin; size_t bytes; int references; long long ageMs; };
 struct ReaderDetail { uint64_t token, allocationId, frame; ReaderRole role; bool waiting; long long heldMs, phaseMs; };
-struct Snapshot { size_t matLiveBytes = 0, matPeakBytes = 0, matAllocations = 0; std::vector<Shape> matShapes; std::vector<AllocationDetail> details; std::vector<ReaderDetail> readers; size_t liveBytes = 0, peakBytes = 0, allocations = 0; uint64_t trackingFailures = 0; std::array<Group, static_cast<size_t>(Origin::Count)> groups{}; std::vector<Shape> shapes; };
+struct Activity {
+    uint64_t created = 0, released = 0, allocatedBytes = 0, releasedBytes = 0, peakBytes = 0;
+};
+using ActivityByOrigin = std::array<Activity, static_cast<size_t>(Origin::Count)>;
+using OriginBytes = std::array<uint64_t, static_cast<size_t>(Origin::Count)>;
+struct Snapshot {
+    ActivityByOrigin activity{};
+    OriginBytes peakOwners{};
+    size_t matLiveBytes = 0, matPeakBytes = 0, matAllocations = 0;
+    std::vector<Shape> matShapes;
+    std::vector<AllocationDetail> details;
+    std::vector<ReaderDetail> readers;
+    size_t liveBytes = 0, peakBytes = 0, allocations = 0;
+    uint64_t trackingFailures = 0;
+    std::array<Group, static_cast<size_t>(Origin::Count)> groups{};
+    std::vector<Shape> shapes;
+};
 // Counts backing CPU BGR/BGRA allocations >=1MiB plus compact motion sources, not ROI aliases, borrowed
 // buffers, grayscale workspaces, GPU data or allocator pages. Must outlive Mats.
 // Optional census additionally counts owned 2D Mats >=64KiB of every type plus all tracked frames, separately.
@@ -49,6 +70,8 @@ class Allocator final : public cv::MatAllocator {
     mutable std::mutex mutex_;
     mutable std::unordered_map<cv::UMatData*, Allocation> allocations_;
     mutable size_t live_ = 0, peak_ = 0, matLive_ = 0, matPeak_ = 0;
+    mutable ActivityByOrigin activity_{};
+    mutable OriginBytes peakOwners_{};
     bool allMatrices_ = false;
     void (*beforeTrack_)() = nullptr; // Optional fault injection for diagnostic metadata only.
     mutable std::atomic_uint64_t trackingFailures_{0};
@@ -96,6 +119,8 @@ public:
         std::scoped_lock lock(mutex_);
         if (now == Clock::time_point{}) now = Clock::now();
         Snapshot result; result.liveBytes = live_; result.peakBytes = peak_; result.matLiveBytes = matLive_; result.matPeakBytes = matPeak_;
+        result.activity = activity_;
+        result.peakOwners = peakOwners_;
         result.trackingFailures = trackingFailures_.load(std::memory_order_relaxed);
         std::map<std::tuple<Origin, int, int, int>, Group> shapes, matShapes;
         for (const auto& [address, a] : allocations_) {
@@ -132,7 +157,19 @@ public:
                 std::scoped_lock lock(mutex_);
                 allocations_.emplace(u, Allocation{origin, u->size, sizes[0], sizes[1], type, ++nextAllocation_, Clock::now(), frame, mat});
                 if (frame) { live_ += u->size; peak_ = std::max(peak_, live_); }
-                if (mat) { matLive_ += u->size; matPeak_ = std::max(matPeak_, matLive_); }
+                if (mat) {
+                    matLive_ += u->size;
+                    auto& a = activity_[static_cast<size_t>(origin)];
+                    ++a.created;
+                    a.allocatedBytes += u->size;
+                    a.peakBytes = std::max(a.peakBytes, a.allocatedBytes - a.releasedBytes);
+                    // Snapshot all producers together. Their individual maxima need not coincide.
+                    if (matLive_ > matPeak_) {
+                        matPeak_ = matLive_;
+                        for (size_t i = 0; i < activity_.size(); ++i)
+                            peakOwners_[i] = activity_[i].allocatedBytes - activity_[i].releasedBytes;
+                    }
+                }
                 u->currAllocator = this;
             } catch (...) {
                 // The pixels were allocated successfully. Metadata exhaustion
@@ -149,7 +186,12 @@ public:
             const auto found = allocations_.find(data);
             if (found != allocations_.end()) {
                 if (found->second.frame) live_ -= found->second.bytes;
-                if (found->second.mat) matLive_ -= found->second.bytes;
+                if (found->second.mat) {
+                    matLive_ -= found->second.bytes;
+                    auto& a = activity_[static_cast<size_t>(found->second.origin)];
+                    ++a.released;
+                    a.releasedBytes += found->second.bytes;
+                }
                 allocations_.erase(found);
             }
         }

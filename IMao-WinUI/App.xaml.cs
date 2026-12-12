@@ -27,6 +27,8 @@ public partial class App : Application
     private MainWindowTray? tray;
     private bool handlingWindowClose;
     private readonly CancellationTokenSource startupCancellation = new();
+    // Reading an App static during construction would also create MainWindow before the host is ready.
+    private readonly PerformanceMemoryDiagnostics? memoryTrace;
     public static bool ResourcesInitialized { get; private set; }
     public static bool RuntimeServicesInitialized { get; private set; }
     // The .NET Generic Host provides dependency injection, configuration, logging, and other services.
@@ -60,6 +62,11 @@ public partial class App : Application
         // and before anything can be shown, and its failures used to leave no trace at all. Written through
         // StartupLog so that recording a step can never initialize App's own statics and become the failure.
         StartupLog.Write("app-ctor-enter");
+        if (Environment.GetEnvironmentVariable("IMAO_MEMORY_DIAGNOSTICS") == "1")
+        {
+            memoryTrace = PerformanceMemoryDiagnostics.Start("1", Path.Combine(UserDataPaths.Root, "Diagnostics", "Memory"), StartupLog.Write);
+            if (memoryTrace != null) StartupLog.Write("memory-started session=" + Path.GetFileName(memoryTrace.DirectoryPath));
+        }
         InitializeComponent();
         Host = Microsoft.Extensions.Hosting.Host.
         CreateDefaultBuilder().
@@ -188,6 +195,7 @@ public partial class App : Application
             }, startupCancellation.Token);
             ResourceSessionPaths.Initialize(snapshots);
             ResourcesInitialized = true;
+            memoryTrace?.Mark("ui-resources-ready");
             Trace($"resource-init-done elapsedMs={resourceTimer.ElapsedMilliseconds} startupElapsedMs={startupTimer.ElapsedMilliseconds} snapshot={snapshots.Current.SnapshotId} "
                 + $"packages={snapshots.CurrentRuntimeSnapshot.Packages.Count} pending={snapshots.HasPending} notice={snapshots.LastNotice}");
         }
@@ -215,6 +223,17 @@ public partial class App : Application
             var gamepad = GetService<GamepadInputService>();
             // 键盘侧的启停快捷键必须在**核心已停止**时也活着，所以它住在外壳里（见该服务注释）。
             var explorationHotkey = GetService<ExplorationHotkeyService>();
+            var coreHost = GetService<CoreHostService>();
+            coreHost.MemoryTrace = memoryTrace;
+            var performance = new PerformanceMonitor(Path.Combine(UserDataPaths.Root, "Performance"),
+                typeof(App).Assembly.GetName().Version?.ToString() ?? "未知", () =>
+                {
+                    var status = coreHost.Status;
+                    return new PerformanceTarget(coreHost.PerformancePid, coreHost.SelectedCaptureTarget != null,
+                        status.GameState, status.Localization);
+                });
+            PerformanceMonitor.Current = performance;
+            coreHost.PerformanceEvent += performance.Record;
             MainWindow.Closed += (_, _) => { mapTools.Dispose(); explorationHotkey.Dispose(); gamepad.Dispose(); };
             var updates = GetService<UpdateUiController>();
             MainWindow.AppWindow.Closing += async (_, e) =>
@@ -239,6 +258,7 @@ public partial class App : Application
             }
             await GetService<IActivationService>().ActivateAsync(args, startupCancellation.Token);
             startupCancellation.Token.ThrowIfCancellationRequested();
+            memoryTrace?.Mark("ui-ready");
             Trace($"startup-shell-ready elapsedMs={startupTimer.ElapsedMilliseconds}");
             tray = new MainWindowTray(MainWindow, () => _ = CloseCleanlyAsync());
             MainWindow.Closed += (_, _) => tray.Dispose();
@@ -339,8 +359,17 @@ public partial class App : Application
             if (!skipUpdateWait) await GetService<UpdateUiController>().CancelAndWaitAsync();
             await GetService<MapToolsController>().CloseAsync("软件正在退出", false);
             GetService<MapToolsController>().Dispose(); GetService<GamepadInputService>().Dispose();
+            if (PerformanceMonitor.Current is { } performance)
+            {
+                GetService<CoreHostService>().PerformanceEvent -= performance.Record;
+                await performance.DisposeAsync();
+                PerformanceMonitor.Current = null;
+                if (performance.Error.Length > 0) GetService<CoreHostService>().ReportUserError(performance.Error);
+            }
+            memoryTrace?.Mark("closing");
             await GetService<CoreHostService>().DisposeAsync();
             if (GetService<ILocalSettingsService>() is LocalSettingsService settings) await settings.FlushAsync();
+            if (memoryTrace != null) await Task.Run(memoryTrace.Dispose);
             closeApproved = true;
             // Keep the program lease until process exit, including any final native shutdown work.
             MainWindow.Close();
