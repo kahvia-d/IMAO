@@ -71,7 +71,7 @@ public:
         const size_t sourceBytes = source.Storage().total() * source.Storage().elemSize();
         const cv::Size sourceSize = source.size();
         const auto region = CtcCoordinateRecognizer::Region(sourceSize);
-        request.snapshot = region.empty() ? cv::Mat{} : source(region).clone();
+        request.snapshot = source.OwnedCrop(region);
         if (inputStorageTraces_++ < 16)
             Diagnostics::Record("ocr-input-storage", "sourceBytes=" + std::to_string(sourceBytes) +
                 " ownedBytes=" + std::to_string(request.snapshot.total() * request.snapshot.elemSize()) +

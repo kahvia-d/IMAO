@@ -10,6 +10,7 @@
 #include "../Runtime/GuideHotkeyRouting.h"
 #include "../Runtime/LayeredMapState.h"
 #include "../Runtime/MinimapCoordinateLayout.h"
+#include "../Runtime/MinimapCrop.h"
 #include "..\Coordinate\locationCalculator\RelativeCoordinates.h"
 #include "../Coordinate/VisualLocalization/RecoveryPolicy.h"
 #include "..\Coordinate\locationCalculator\ScreenCoordinate.h"
@@ -1569,8 +1570,12 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
     LayeredMap::ConsumeMinimap(playerCurrentSceneId, lastPlayerImgMapCoordinate.x,
         lastPlayerImgMapCoordinate.y, coordinateSessionId, coordinateUiGeneration);
     LocalizationLatencyTrace::Scope positionPhase(localizationLatency, "minimap-crop", snapshotFrameId);
-	Mat minMapImg = ImageProcessing::CropToMinMapAreaImg(snapshot, rect, minMapBottomPoint);
-	ReproCapture::Image("minimap-crop", minMapImg, {{"clientSize", {snapshot.cols, snapshot.rows}}});
+    const auto minimapArea = ScreenCoordinate::ScreenRect(rect, hud::kMinimap);
+    MinimapCrop minimapCrop(snapshot, minimapArea, minimapCircleMask);
+    if (minimapCrop.Radius() > 0)
+        minMapBottomPoint = Coordinate(minimapArea.x + minimapArea.width / 2, minimapArea.y + minimapArea.height);
+    if (ReproCapture::Active())
+        ReproCapture::Image("minimap-crop", minimapCrop.Pixels(), {{"clientSize", {snapshot.cols, snapshot.rows}}});
     localizationLatency.SetStage("position-setup", snapshotFrameId);
 	Mat normalizedMinimap;
 	ImageFeatureData minMapFeatureData;
@@ -1584,7 +1589,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
         visualPrepared = true;
         LocalizationLatencyTrace::Scope phase(localizationLatency, "visual-prepare", snapshotFrameId);
 	minimapFeaturesReady = GlobalVisualLocalizer::PrepareMinimap(
-		minMapImg, normalizedMinimap, minMapFeatureData,
+		minimapCrop.Pixels(), normalizedMinimap, minMapFeatureData,
 		trustedMinimapReference.empty() ? nullptr : &trustedMinimapReference, &minimapDiagnostics);
 	if (!normalizedMinimap.empty()) ReproCapture::Image("minimap-normalized", normalizedMinimap);
 	if (!minimapDiagnostics.featureMask.empty()) ReproCapture::Image("minimap-mask", minimapDiagnostics.featureMask);
@@ -1617,7 +1622,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 			" temporal=" + std::to_string(minimapDiagnostics.temporalMaskApplied) +
             " adaptive=" + std::to_string(minimapDiagnostics.adaptivePlayerMaskApplied));
 		if (Diagnostics::Enabled()) {
-			if (!minMapImg.empty()) Diagnostics::SaveImage("minimap-feature-source", minMapImg);
+			if (minimapCrop.Prepared()) Diagnostics::SaveImage("minimap-feature-source", minimapCrop.Pixels());
 			if (!minimapDiagnostics.featureMask.empty()) Diagnostics::SaveImage("minimap-feature-mask", minimapDiagnostics.featureMask);
 		}
 	}
@@ -1642,7 +1647,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
             playerLocationLock.generation, coordinateUiGeneration, playerLocationLock.confirmedAt, now) ||
             coordinateRecovery.State() == CoordinateLockState::Hidden) return false;
 		outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-		outMinMapRadius = minMapImg.rows / 2.0f;
+		outMinMapRadius = minimapCrop.Radius();
 		return true;
 	};
 
@@ -2135,7 +2140,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
         enabledMinMapShowItem.load() && isExistMinMap.load() && !isOpenMap.load()) {
         LocalizationLatencyTrace::Scope phase(localizationLatency, "readout-publish", snapshotFrameId);
         auto center = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-        DrawItemOnMinMap::UpdatePlayerNearItemsData(rect, center, minMapImg.rows / 2.0f,
+        DrawItemOnMinMap::UpdatePlayerNearItemsData(rect, center, minimapCrop.Radius(),
             playerCurrentSceneId, minimapTerrainScale);
         PublishOverlayFrame({snapshotFrameId, snapshot, rect, snapshotCapturedAt, std::chrono::milliseconds(250),snapshotGeometryRevision}, {});
     }
@@ -2524,8 +2529,10 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
             request.geometryRevision = snapshotGeometryRevision;
             request.scene = playerCurrentSceneId; request.center = lastPlayerImgMapCoordinate;
             request.terrainScale = minimapTerrainScale; request.resources = featureResources;
-            request.snapshot = snapshot; request.minimap = minMapImg.clone();
-            request.trustedReference = trustedMinimapReference.clone();
+            // Both Mats own immutable per-frame pixels, independent of the capture pool.
+            request.snapshot = snapshot;
+            request.minimap = minimapCrop.Pixels();
+            request.trustedReference = trustedMinimapReference;
             request.globalHint = pendingReadoutGlobalCandidate; request.globalRequest = pendingReadoutGlobalRequest;
             if (readoutVisualWorker.Submit(std::move(request))) {
                 lastReadoutVisualSubmittedFrame = snapshotFrameId; pendingReadoutGlobalCandidate.reset();
@@ -2623,12 +2630,12 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 		}
 		if (acceptVisualResult()) {
 			outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-			outMinMapRadius = minMapImg.rows / 2.0f;
+			outMinMapRadius = minimapCrop.Radius();
 			co_return true;
 		}
 		if (tryResumeHint()) {
 			outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-			outMinMapRadius = minMapImg.rows / 2.0f;
+			outMinMapRadius = minimapCrop.Radius();
 			co_return true;
 		}
 		if (resumeAwaitingConfirmation) {
@@ -2673,7 +2680,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
     if (!minimapFeaturesReady) { observeVisualFailure(CoordinateHandoff::VisualSource::Local, snapshotFrameId, snapshotCapturedAt); submitOcrRead(true); }
     if (!minimapFeaturesReady && tryContourTracking()) {
         outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-        outMinMapRadius = minMapImg.rows / 2.0f;
+        outMinMapRadius = minimapCrop.Radius();
         co_return true;
     }
 	if (!minimapFeaturesReady && playerCurrentSceneId != 0 &&
@@ -2764,7 +2771,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 		if (continuityAccepted) commitVisualPosition(tracked, false, !surfAccepted);
 		localTrackingStalledSince = {};
 		outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-		outMinMapRadius = minMapImg.rows / 2.0f;
+		outMinMapRadius = minimapCrop.Radius();
 		co_return true;
 	}
 	// From here on the tracker could not follow this frame either: the clock that hands the

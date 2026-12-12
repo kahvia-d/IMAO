@@ -473,6 +473,7 @@ private:
 	std::thread keyMonitoringThread;
 
 	Coordinate minMapBottomPoint;
+    cv::Mat minimapCircleMask;
 	std::atomic<float> imguiWindowsHeight{0};
 	std::atomic<float> imguiWindowsWidth{0};
 

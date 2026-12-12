@@ -36,6 +36,14 @@ public:
     const cv::Mat& Storage() const { return storage_; }
     cv::Mat Full() const { return (*this)(cv::Rect(0, 0, cols, rows)); }
 
+    // A crop spanning multiple boxes is already an independent allocation.
+    // Detach direct views so queued work cannot pin the entire capture.
+    cv::Mat OwnedCrop(cv::Rect region) const {
+        auto crop = (*this)(region);
+        if (crop.u == storage_.u) return crop.clone();
+        return crop;
+    }
+
     cv::Mat operator()(cv::Rect region) const {
         if (empty() || region.empty() || (region & cv::Rect(0, 0, cols, rows)) != region) return {};
         if (boxes_.empty()) return storage_(region);
