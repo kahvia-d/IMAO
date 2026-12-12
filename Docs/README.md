@@ -171,6 +171,7 @@
 | [MinimapRecoveryFix_20260907.md](research/MinimapRecoveryFix_20260907.md) | 小地图跨区域恢复修复（2026-09-07） |
 | [MinimapRetrievalAudit_20260907.md](research/MinimapRetrievalAudit_20260907.md) | 小地图跨区域定位排查（2026-09-07 晚间） |
 | [OcrSignWitness_20260930.md](research/OcrSignWitness_20260930.md) | 坐标读数丢负号：为什么位移预算拦不住，以及现在由谁作证 |
+| [OfflinePerformance_20261213.md](research/OfflinePerformance_20261213.md) | 截图、大地图检索、资源加载和坐标识别的离线对照与实机复测方法 |
 | [OverlayContinuityFix_20260908.md](research/OverlayContinuityFix_20260908.md) | 小地图闪烁与大地图快拖错位（2026-09-08） |
 | [OverlayDragRecovery_20261004.md](research/OverlayDragRecovery_20261004.md) | 拖动大地图误关闭手绘草稿（2026-10-04） |
 | [OverlayFocusStateFix_20261004.md](research/OverlayFocusStateFix_20261004.md) | IMAO 切屏状态保留修复（2026-10-04） |
