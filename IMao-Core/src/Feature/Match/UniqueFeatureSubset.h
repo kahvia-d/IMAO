@@ -1,25 +1,22 @@
 #pragma once
 #include "FeatureMatch.h"
 #include "UniqueMapFeatures.h"
+#include "FeatureRowIndex.h"
 #include "ExactDescriptorMatcher.h"
 #include <functional>
 #include <span>
 
-// Finish duplicate detection before allocating the output matrix: the owning hash
-// and the materialized subset need not coexist at their peak sizes.
+// Release the row index before materializing the float candidate matrix.
 inline std::vector<uint32_t> UniqueFeatureRows(const ImageFeatureData& source,
     std::span<const uint32_t> rows, const std::function<bool()>& interrupted = {}) {
     std::vector<uint32_t> uniqueRows;
     uniqueRows.reserve(rows.size());
     {
-        UniqueMapFeatures unique(rows.size());
-        cv::Mat descriptor(1, source.imgDescriptors.cols, CV_32FC1);
+        FeatureRowIndex unique(source, rows.size());
         size_t checked = 0;
         for (auto row : rows) {
             if ((checked++ % 512) == 0 && interrupted && interrupted()) throw SearchInterrupted{};
-            if (row >= source.imgKeypoints.size()) throw std::out_of_range("Map feature row outside keypoints");
-            source.CopyDescriptorRowTo(static_cast<int>(row), descriptor.ptr<float>());
-            if (unique.Insert(source.imgKeypoints[row], descriptor)) uniqueRows.push_back(row);
+            if (unique.Insert(row)) uniqueRows.push_back(row);
         }
     }
     if (interrupted && interrupted()) throw SearchInterrupted{};

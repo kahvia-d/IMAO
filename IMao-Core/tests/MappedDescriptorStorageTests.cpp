@@ -3,6 +3,7 @@
 #endif
 #include "Feature/Match/MappedDescriptorStorage.h"
 #include "Feature/Match/UniqueFeatureSubset.h"
+#include "DistinctFeatureRowTests.h"
 #include <opencv2/core.hpp>
 #include <Windows.h>
 #include <iostream>
@@ -17,6 +18,7 @@ int main() {
     const auto directory = std::filesystem::temp_directory_path() / ("imao-descriptor-test-" + std::to_string(GetCurrentProcessId()));
     std::filesystem::create_directories(directory);
     try {
+        CheckDistinctRows(check);
         for (const auto type : {CV_8UC1, CV_32FC1}) {
             cv::Mat backing(43, 139, type);
             cv::randu(backing, 1, 125);
