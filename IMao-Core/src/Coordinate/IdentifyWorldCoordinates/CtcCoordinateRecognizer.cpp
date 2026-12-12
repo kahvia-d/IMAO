@@ -10,6 +10,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <stdexcept>
@@ -35,39 +36,45 @@ std::string RuntimeErrorUtf8(const std::string& message) {
     return utf8;
 }
 
-// 按 10:1 高宽比裁切左侧坐标区（自动屏蔽右侧时间戳水印），缩放到 32x320 BGR8。
-cv::Mat PrepareCtcRoi(const cv::Mat& crop, int interp) {
-    cv::Mat bgr;
-    if (crop.channels() == 4) cv::cvtColor(crop, bgr, cv::COLOR_BGRA2BGR);
-    else if (crop.channels() == 1) cv::cvtColor(crop, bgr, cv::COLOR_GRAY2BGR);
-    else bgr = crop;
-    const int targetW = std::max(16, static_cast<int>(std::lround(bgr.rows * 10.0)));
-    cv::Mat roi;
-    if (bgr.cols >= targetW) {
-        roi = bgr(cv::Rect(0, 0, targetW, bgr.rows));
-    } else {
-        cv::copyMakeBorder(bgr, roi, 0, 0, 0, targetW - bgr.cols, cv::BORDER_REPLICATE);
-    }
-    cv::Mat resized;
-    cv::resize(roi, resized, cv::Size(kCtcW, kCtcH), 0, 0, interp);
-    return resized;
-}
+// The runtime serializes a recognizer's calls under inferenceMutex_.
+// Keep this storage local to the model lifetime, including the CLAHE LUT.
+struct CtcWorkspace {
+    std::array<float, 3 * kCtcH * kCtcW> tensor;
+    cv::Mat bgr, padded, resized, lab, blurred, enhanced;
+    std::array<cv::Mat,3> channels;
+    cv::Ptr<cv::CLAHE> clahe;
 
-// Stage 2 兜底增强：保色 LAB-CLAHE + 轻锐化。
-cv::Mat EnhanceCtcLabClahe(const cv::Mat& bgr320) {
-    cv::Mat lab, out;
-    cv::cvtColor(bgr320, lab, cv::COLOR_BGR2Lab);
-    std::vector<cv::Mat> ch(3);
-    cv::split(lab, ch);
-    auto clahe = cv::createCLAHE(2.5, cv::Size(6, 4));
-    clahe->apply(ch[0], ch[0]);
-    cv::Mat blurL;
-    cv::GaussianBlur(ch[0], blurL, cv::Size(0, 0), 0.9);
-    cv::addWeighted(ch[0], 1.35, blurL, -0.35, 0.0, ch[0]);
-    cv::merge(ch, lab);
-    cv::cvtColor(lab, out, cv::COLOR_Lab2BGR);
-    return out;
-}
+    cv::Mat Prepare(const cv::Mat& crop) {
+        const int target = std::max(16, cvRound(crop.rows * 10.0));
+        const auto strip = crop.colRange(0, std::min(target, crop.cols));
+        cv::Mat color;
+        if (strip.channels() == 1 || strip.channels() == 4) {
+            cv::cvtColor(strip, bgr, strip.channels() == 4 ? cv::COLOR_BGRA2BGR : cv::COLOR_GRAY2BGR);
+            color = bgr;
+        } else color = strip;
+        if (color.cols == target) return color;
+        cv::copyMakeBorder(color, padded, 0, 0, 0, target - color.cols, cv::BORDER_REPLICATE);
+        return padded;
+    }
+
+    const cv::Mat& Resize(const cv::Mat& roi, int interpolation) {
+        cv::resize(roi, resized, cv::Size(kCtcW, kCtcH), 0, 0, interpolation);
+        return resized;
+    }
+
+    const cv::Mat& Enhance(const cv::Mat& roi) {
+        cv::cvtColor(Resize(roi, cv::INTER_CUBIC), lab, cv::COLOR_BGR2Lab);
+        cv::split(lab, channels.data());
+        if (!clahe) clahe = cv::createCLAHE(2.5, cv::Size(6, 4));
+        auto& lightness = channels[0];
+        clahe->apply(lightness, lightness);
+        cv::GaussianBlur(lightness, blurred, cv::Size(0, 0), 0.9);
+        cv::addWeighted(lightness, 1.35, blurred, -0.35, 0.0, lightness);
+        cv::merge(channels.data(), channels.size(), lab);
+        cv::cvtColor(lab, enhanced, cv::COLOR_Lab2BGR);
+        return enhanced;
+    }
+};
 
 // 严格解析单轴整数（允许首位负号，禁止空串/非法字符/越界）。
 bool ParseCtcInt(const std::string& s, int maxDigits, int maxAbs, int& out) {
@@ -114,6 +121,8 @@ struct CtcCoordinateRecognizer::State {
     OrtEnv* env = nullptr;
     OrtSession* session = nullptr;
     OrtMemoryInfo* memory = nullptr;
+    CtcWorkspace workspace;
+    OrtValue* input = nullptr;
 
     // 镜像负号跳变守卫状态（防止特效或糊帧物理抹除/误判行首负号引发跨半球跳变）。
     bool hasLastCtc = false;
@@ -133,6 +142,7 @@ struct CtcCoordinateRecognizer::State {
 
     ~State() {
         if (api) {
+            if (input) api->ReleaseValue(input);
             if (session) api->ReleaseSession(session);
             if (memory) api->ReleaseMemoryInfo(memory);
             if (env) api->ReleaseEnv(env);
@@ -198,6 +208,11 @@ void CtcCoordinateRecognizer::Initialize() {
     }
     s.api->ReleaseSessionOptions(options);
     s.Check(s.api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &s.memory));
+    const int64_t shape[] = {1, 3, kCtcH, kCtcW};
+    auto& tensor = s.workspace.tensor;
+    s.Check(s.api->CreateTensorWithDataAsOrtValue(
+        s.memory, tensor.data(), tensor.size() * sizeof(float), shape, 4,
+        ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &s.input));
 }
 
 nlohmann::json CtcCoordinateRecognizer::RuntimeInfo() const {
@@ -214,7 +229,7 @@ template <typename StateT>
 CtcDecodeOutput RunCtcPass(StateT& s, const cv::Mat& bgr320, double minCharProb) {
     CtcDecodeOutput res;
     if (!s.api || !s.session || !s.memory || bgr320.rows != kCtcH || bgr320.cols != kCtcW) return res;
-    std::vector<float> tensor(3 * kCtcH * kCtcW);
+    auto& tensor = s.workspace.tensor;
     constexpr int plane = kCtcH * kCtcW;
     for (int y = 0; y < kCtcH; ++y) {
         const auto* row = bgr320.ptr<cv::Vec3b>(y);
@@ -225,21 +240,16 @@ CtcDecodeOutput RunCtcPass(StateT& s, const cv::Mat& bgr320, double minCharProb)
             tensor[2 * plane + idx] = row[x][0] * (1.0f / 255.0f);
         }
     }
-    OrtValue* input = nullptr;
     OrtValue* output = nullptr;
-    const int64_t shape[] = {1, 3, kCtcH, kCtcW};
-    s.Check(s.api->CreateTensorWithDataAsOrtValue(
-        s.memory, tensor.data(), tensor.size() * sizeof(float), shape, 4,
-        ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &input));
     struct Guard {
         StateT& st;
         OrtValue*& v;
         ~Guard() { if (v) st.api->ReleaseValue(v); }
-    } inGuard{s, input}, outGuard{s, output};
+    } outGuard{s, output};
 
     const char* inputName = "input";
     const char* outputName = "logits";
-    s.Check(s.api->Run(s.session, nullptr, &inputName, &input, 1, &outputName, 1, &output));
+    s.Check(s.api->Run(s.session, nullptr, &inputName, &s.input, 1, &outputName, 1, &output));
 
     OrtTensorTypeAndShapeInfo* info = nullptr;
     s.Check(s.api->GetTensorTypeAndShape(output, &info));
@@ -339,12 +349,12 @@ nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool cali
     const double minProb = cloudEnhanced_ ? 0.70 : 0.78;
     const char* engine = cloudEnhanced_ ? "ctc-v2-cloud" : "ctc-v1-native";
 
-    const auto raw320 = PrepareCtcRoi(crop, cv::INTER_LINEAR);
-    auto out = RunCtcPass(*state_, raw320, minProb);
+    auto& workspace = state_->workspace;
+    const auto roi = workspace.Prepare(crop);
+    auto out = RunCtcPass(*state_, workspace.Resize(roi, cv::INTER_LINEAR), minProb);
     const char* channel = "ctc-raw";
     if (!out.valid) {
-        const auto lab320 = EnhanceCtcLabClahe(PrepareCtcRoi(crop, cv::INTER_CUBIC));
-        auto labOut = RunCtcPass(*state_, lab320, minProb);
+        auto labOut = RunCtcPass(*state_, workspace.Enhance(roi), minProb);
         if (labOut.valid) {
             out = std::move(labOut);
             channel = "ctc-lab";
