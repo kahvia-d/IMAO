@@ -4,6 +4,7 @@
 #include <thread>
 #include "App/ViewportRowSet.h"
 #include "ViewportRankingTests.h"
+#include "ViewportCacheBudgetTests.h"
 #include "App/ViewportWorkerWait.h"
 #include "App/MapViewportWorkBudget.h"
 int main() {
@@ -83,6 +84,7 @@ int main() {
     budget.Reset();
     check(budget.Begin(2, 4, 5, 8) == 0, "accepted result resets schedule");
     CheckViewportRanking(check);
+    CheckViewportCacheBudget(check);
     if (!failures) std::cout << "All viewport budget tests passed.\n";
     return failures ? 1 : 0;
 }

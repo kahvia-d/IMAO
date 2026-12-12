@@ -22,9 +22,8 @@ inline std::vector<uint32_t> UniqueFeatureRows(const ImageFeatureData& source,
     if (interrupted && interrupted()) throw SearchInterrupted{};
     return uniqueRows;
 }
-inline ImageFeatureData UniqueFeatureSubset(const ImageFeatureData& source,
-    std::span<const uint32_t> rows, const std::function<bool()>& interrupted = {}) {
-    const auto uniqueRows = UniqueFeatureRows(source, rows, interrupted);
+inline ImageFeatureData MaterializeUniqueRows(const ImageFeatureData& source,
+    std::span<const uint32_t> uniqueRows, const std::function<bool()>& interrupted) {
     ImageFeatureData result;
     if (uniqueRows.empty()) return result;
     result.imgKeypoints.reserve(uniqueRows.size());
@@ -35,6 +34,12 @@ inline ImageFeatureData UniqueFeatureSubset(const ImageFeatureData& source,
         source.CopyDescriptorRowTo(static_cast<int>(uniqueRows[i]), result.imgDescriptors.ptr<float>(static_cast<int>(i)));
     }
     return result;
+}
+
+inline ImageFeatureData UniqueFeatureSubset(const ImageFeatureData& source,
+    std::span<const uint32_t> rows, const std::function<bool()>& interrupted = {}) {
+    const auto uniqueRows = UniqueFeatureRows(source, rows, interrupted);
+    return MaterializeUniqueRows(source, uniqueRows, interrupted);
 }
 
 inline ImageFeatureData UniqueEncodedFeatureSubset(const ImageFeatureData& source,

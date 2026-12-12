@@ -4,6 +4,7 @@
 #include "MapViewportLocalizer.h"
 #include "MapViewportWorkBudget.h"
 #include "ViewportRanking.h"
+#include "ViewportCacheBudget.h"
 #include "ViewportWorkerWait.h"
 #include "../Feature/Match/OwnedFlannMatcher.h"
 #include "../Feature/Match/StreamingSurf.h"
@@ -886,11 +887,26 @@ private:
         // inside the byte budget with room to spare, and the count bound was the only thing left
         // making the sweep churn.
         const std::size_t entryBudget = singleEntry ? 1 : (configuredEntries > 0 ? configuredEntries : 16);
+        const auto makeRoom = [&](size_t bytes) {
+            const auto evicted = ViewportCacheBudget::MakeRoom(localMatchers_, localMatcherBytes_,
+                bytes, byteBudget, entryBudget);
+            localMatcherEvictions_ += evicted;
+            if (evicted) FrameStorage::viewportCacheBytes.store(localMatcherBytes_, std::memory_order_relaxed);
+        };
+        const auto selectionStart = std::chrono::steady_clock::now();
+        const size_t before = localMatcherBytes_;
         LocalMatcherCache cache;
         cache.candidates = [&] {
             FrameStorage::Scope owner(FrameStorage::Origin::ViewportCandidates);
-            return SelectSceneCandidates(*resources_, tileIndices, interrupted);
+            const auto rows = SelectCandidateRows(*resources_, tileIndices, interrupted);
+            const auto unique = UniqueFeatureRows(resources_->map, rows, interrupted);
+            const auto reservation = ViewportCacheBudget::Reservation(unique.size(),
+                resources_->map.imgDescriptors.cols, sizeof(cv::KeyPoint), byteBudget);
+            if (reservation || (singleEntry && !unique.empty())) makeRoom(reservation);
+            return MaterializeUniqueRows(resources_->map, unique, interrupted);
         }();
+        const double prepareMs = ElapsedMilliseconds(selectionStart);
+        const auto buildStart = std::chrono::steady_clock::now();
         if (cache.candidates.imgDescriptors.empty()) return nullptr;
         if (interrupted()) throw SearchInterrupted{};
         {
@@ -902,6 +918,10 @@ private:
         const size_t descriptorBytes = cache.matcher->DescriptorBytes();
         const size_t indexBytes = cache.matcher->IndexBytes();
         cache.bytes = descriptorBytes + indexBytes + cache.candidates.imgKeypoints.capacity() * sizeof(cv::KeyPoint);
+        if (trace) Diagnostics::Record("local-matcher-build", "candidateMs=" +
+            std::to_string(prepareMs) + " indexMs=" + std::to_string(ElapsedMilliseconds(buildStart)) +
+            " heldBeforeBytes=" + std::to_string(before) + " heldAtBuildBytes=" +
+            std::to_string(localMatcherBytes_) + " buildingBytes=" + std::to_string(cache.bytes));
         if (!singleEntry && cache.bytes > byteBudget) {
             // Use oversized candidates for this request without discarding warm
             // entries or retaining a wide search beyond the request's lifetime.
@@ -912,22 +932,8 @@ private:
             transientMatcher_.emplace(std::move(cache));
             return &*transientMatcher_;
         }
-        // Evict until this entry fits, oldest first. Evictions are counted because they are the difference
-        // between a cache that grows to its budget once and one that churns: a rebuild costs the bytes it
-        // allocates plus the FLANN index trained over them, and churn is what the trace showed at 1.3
-        // searches a second.
-        while (!localMatchers_.empty() &&
-            (localMatcherBytes_ + cache.bytes > byteBudget ||
-                localMatchers_.size() >= entryBudget)) {
-            const auto oldest = std::min_element(localMatchers_.begin(), localMatchers_.end(),
-                [](const auto& left, const auto& right) {
-                    return left.second.lastUsed < right.second.lastUsed;
-                });
-            if (oldest == localMatchers_.end()) break;
-            localMatcherBytes_ -= oldest->second.bytes;
-            localMatchers_.erase(oldest);
-            ++localMatcherEvictions_;
-        }
+        // Reconcile the exact allocation (including FLANN's allocator) with the reservation.
+        makeRoom(cache.bytes);
         Diagnostics::Record("local-matcher-storage", "descriptorBytes=" + std::to_string(descriptorBytes) +
             " indexBytes=" + std::to_string(indexBytes) + " entryBytes=" + std::to_string(cache.bytes) +
             " heldBytes=" + std::to_string(localMatcherBytes_) + " budgetBytes=" + std::to_string(byteBudget));
