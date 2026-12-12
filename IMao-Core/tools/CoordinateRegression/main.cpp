@@ -1,5 +1,6 @@
 #include "../../src/Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.h"
 #include "../../tests/CtcReplay.h"
+#include "../../tests/CtcWorkerTests.h"
 
 #include <algorithm>
 #include <cmath>
@@ -21,6 +22,8 @@ std::optional<CoordinateCandidate> ParseExpected(const std::string& expectedText
 }
 
 int wmain(int argumentCount, wchar_t** arguments) {
+    if (argumentCount == 4 && std::wstring(arguments[1]) == L"--check-ctc-worker")
+        return CheckCtcWorker(arguments[2], arguments[3]);
     if (argumentCount == 5 && (std::wstring(arguments[1]) == L"--ctc-full" ||
         std::wstring(arguments[1]) == L"--ctc-hud"))
         return ReplayCtc(arguments[2], arguments[3], arguments[4], std::wstring(arguments[1]) == L"--ctc-hud");
