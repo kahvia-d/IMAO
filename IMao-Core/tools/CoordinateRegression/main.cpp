@@ -1,4 +1,5 @@
 #include "../../src/Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.h"
+#include "../../tests/CtcReplay.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,6 +21,9 @@ std::optional<CoordinateCandidate> ParseExpected(const std::string& expectedText
 }
 
 int wmain(int argumentCount, wchar_t** arguments) {
+    if (argumentCount == 5 && (std::wstring(arguments[1]) == L"--ctc-full" ||
+        std::wstring(arguments[1]) == L"--ctc-hud"))
+        return ReplayCtc(arguments[2], arguments[3], arguments[4], std::wstring(arguments[1]) == L"--ctc-hud");
     if (argumentCount != 4) {
         std::wcerr << L"Usage: IMaoCoordinateRegression <repo-root> <manifest.json> <report.json>\n";
         return 2;
@@ -35,7 +39,7 @@ int wmain(int argumentCount, wchar_t** arguments) {
     }
     const nlohmann::json manifest = nlohmann::json::parse(manifestFile);
     IdentifyWorldCoordinates::BeginPreload(
-        (repositoryRoot / "Assets" / "models" / "PP-OCRv5_mobile_rec_infer").string());
+        (repositoryRoot / "Assets" / "models" / "coordinate-ctc").string());
     std::string initializationError;
     if (!IdentifyWorldCoordinates::AwaitReady(initializationError)) {
         std::cerr << "Recognition model initialization failed: " << initializationError << '\n';
