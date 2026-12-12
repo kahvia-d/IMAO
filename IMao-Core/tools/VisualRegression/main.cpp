@@ -1270,7 +1270,12 @@ int MeasureMemoryLedger(const std::filesystem::path& root, const std::filesystem
     return exitCode;
 }
 
+#include "../../tests/ResourceSessionTests.h"
+
 int wmain(int argumentCount, wchar_t** arguments) {
+    if (argumentCount == 3 && (std::wstring(arguments[1]) == L"--check-resource-sessions" ||
+        std::wstring(arguments[1]) == L"--check-snapshot-sessions"))
+        return ResourceSessionTests::Run(arguments[2], std::wstring(arguments[1]) == L"--check-snapshot-sessions");
     if (argumentCount == 4 && std::wstring(arguments[1]) == L"--dense-memory") {
         // The production tile cache is process-static. Its allocator deliberately
         // outlives main so cached Mats can still be destroyed safely at exit.

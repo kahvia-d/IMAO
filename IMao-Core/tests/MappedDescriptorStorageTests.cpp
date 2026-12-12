@@ -19,6 +19,18 @@ int main() {
     std::filesystem::create_directories(directory);
     try {
         CheckDistinctRows(check);
+        {
+            cv::Mat warm(65536, 256, CV_8UC1, cv::Scalar(73)), idle;
+            std::string error;
+            size_t before = 0, after = 0;
+            check(MappedDescriptorStorage::Create(warm, idle, error, directory) &&
+                cv::norm(warm, idle, cv::NORM_INF) == 0, "warm up the 16 MiB descriptor mapping");
+            check(MappedDescriptorStorage::ResidentBytes(idle, before, error) &&
+                MappedDescriptorStorage::ReopenIdleView(idle, error) &&
+                MappedDescriptorStorage::ResidentBytes(idle, after, error), "both working-set readings are available");
+            std::cout << "idle-view residentBefore=" << before << " residentAfter=" << after << '\n';
+            check(cv::norm(warm, idle, cv::NORM_INF) == 0, "a new session can read all rows on demand");
+        }
         for (const auto type : {CV_8UC1, CV_32FC1}) {
             cv::Mat backing(43, 139, type);
             cv::randu(backing, 1, 125);
@@ -58,6 +70,20 @@ int main() {
             size_t resident = 0;
             check(MappedDescriptorStorage::ResidentBytes(mapped, resident, error) && resident <= ((bytes + 4095) / 4096) * 4096,
                 "resident query succeeds without confusing virtual bytes with working set");
+            {
+                const auto old = mapped.data;
+                auto held = mapped.row(3);
+                check(!MappedDescriptorStorage::ReopenIdleView(mapped, error) && !error.empty() &&
+                    mapped.data == old && cv::norm(held, expected.row(3), cv::NORM_INF) == 0,
+                    "live ROI prevents idle remap without changing any pixel");
+                held.release();
+                for (int pass = 0; pass < 3; ++pass) {
+                    const auto before = mapped.data;
+                    check(MappedDescriptorStorage::ReopenIdleView(mapped, error) && mapped.data != before &&
+                        error.empty() && MappedDescriptorStorage::Read().mappings == 1 &&
+                        cv::norm(mapped, expected, cv::NORM_INF) == 0, "reopening the same section preserves exact rows");
+                }
+            }
             cv::Mat roi = mapped.rowRange(5, 20);
             auto alias = mapped;
             mapped.release(); alias.release();

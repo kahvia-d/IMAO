@@ -113,6 +113,30 @@ bool RuntimeFeatureRepository::IsReady() const {
     return completed_ && resources_ != nullptr;
 }
 
+void RuntimeFeatureRepository::ReleaseSessionPages() {
+    std::string status;
+    {
+        // Prevent AwaitReady from obtaining another reference between the
+        // exclusivity check and the view replacement. Keep resources ready.
+        std::scoped_lock lock(mutex_);
+        if (!resources_) status = "skipped=not-loaded";
+        else if (resources_.use_count() != 1) status = "skipped=active-readers";
+        else if (!MappedDescriptorStorage::IsMapped(resources_->map.imgDescriptors)) status = "skipped=heap";
+        else {
+            auto& image = resources_->map.imgDescriptors;
+            size_t before = 0, after = 0;
+            std::string firstError, secondError, reopenError;
+            const bool measured = MappedDescriptorStorage::ResidentBytes(image, before, firstError);
+            const bool reopened = MappedDescriptorStorage::ReopenIdleView(image, reopenError);
+            const bool verified = MappedDescriptorStorage::ResidentBytes(image, after, secondError);
+            status = "reopened=" + std::to_string(reopened) + " beforeKnown=" + std::to_string(measured) +
+                " beforeBytes=" + std::to_string(before) + " afterKnown=" + std::to_string(verified) +
+                " afterBytes=" + std::to_string(after) + " error=" + firstError + reopenError + secondError;
+        }
+    }
+    Diagnostics::Record("descriptor-session-idle", status);
+}
+
 void RuntimeFeatureRepository::Shutdown() {
     std::jthread thread;
     {

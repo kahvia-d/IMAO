@@ -149,6 +149,33 @@ bool Create(const cv::Mat& source, cv::Mat& output, std::string& error, const st
     return false;
 }
 bool IsMapped(const cv::Mat& image) noexcept { return image.u && image.u->currAllocator == &StorageAllocator(); }
+bool ReopenIdleView(cv::Mat& image, std::string& error) {
+    error.clear();
+    if (!IsMapped(image) || image.isSubmatrix() || !image.isContinuous() ||
+        CV_XADD(&image.u->refcount, 0) != 1 || CV_XADD(&image.u->urefcount, 0) != 0) {
+        error = "idle remap requires exclusive mapped storage";
+        return false;
+    }
+    auto& owner = *static_cast<Mapping*>(image.u->userdata);
+    if (image.data != owner.view || image.total() * image.elemSize() != owner.bytes) {
+        error = "idle remap requires a complete descriptor matrix";
+        return false;
+    }
+    // Map before dropping the old view. Failure leaves the original fully
+    // usable, including the original UMatData and delete-on-close handles.
+    auto* fresh = static_cast<unsigned char*>(MapViewOfFile(owner.section, FILE_MAP_READ, 0, 0, 0));
+    if (!fresh) { error = WinError("descriptor idle view"); return false; }
+    if (!UnmapViewOfFile(owner.view)) {
+        error = WinError("descriptor idle unmap");
+        if (!UnmapViewOfFile(fresh)) CloseFailure();
+        return false;
+    }
+    owner.view = fresh;
+    image.u->origdata = image.u->data = image.data = fresh;
+    image.datastart = fresh;
+    image.dataend = image.datalimit = fresh + owner.bytes;
+    return true;
+}
 bool ResidentBytes(const cv::Mat& image, size_t& bytes, std::string& error) {
     bytes = 0; error.clear();
     if (!IsMapped(image)) { error = "descriptor matrix is not mapped"; return false; }

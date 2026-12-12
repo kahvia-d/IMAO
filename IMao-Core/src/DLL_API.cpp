@@ -282,6 +282,13 @@ void RuntimeMain(std::stop_token stopToken) {
         }
         DrawItemOnGameMap::ClearNearItemsData();
         DrawItemOnMinMap::ClearNearItemsData();
+        // Capture retries share the workers. Only retire them after the last
+        // attempt's threads and app have exited. The next session initializes
+        // fresh matchers against the same verified indices.
+        MapViewportLocalizer::Shutdown();
+        GlobalVisualLocalizer::Shutdown();
+        IdentifyWorldCoordinates::Shutdown();
+        if (!stopToken.stop_requested()) RuntimeFeatureRepository::Instance().ReleaseSessionPages();
         FrameStorage::Mark("session-stopped");
         FrameStorage::Report("session-stopped");
 

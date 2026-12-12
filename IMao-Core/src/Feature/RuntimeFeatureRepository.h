@@ -86,6 +86,7 @@ public:
     void BeginPreload(const std::filesystem::path& assetRoot);
     std::shared_ptr<const RuntimeFeatureResources> AwaitReady(std::string& error);
     bool IsReady() const;
+    void ReleaseSessionPages();
     void Shutdown();
 
     RuntimeFeatureRepository(const RuntimeFeatureRepository&) = delete;
@@ -101,6 +102,6 @@ private:
     std::jthread preloadThread_;
     bool started_ = false;
     bool completed_ = false;
-    std::shared_ptr<const RuntimeFeatureResources> resources_;
+    std::shared_ptr<RuntimeFeatureResources> resources_;
     std::string error_;
 };
