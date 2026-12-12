@@ -47,7 +47,12 @@ internal static class CaptureWindowDialog
                 var bitmap = new BitmapImage(); await bitmap.SetSourceAsync(stream);
                 if (closed || current != generation) return;
                 preview.Source = bitmap;selected = entry.Selection;dialog.IsPrimaryButtonEnabled = true;
-                message.Text = $"已自动识别 {data.GetProperty("width").GetInt32()} × {data.GetProperty("height").GetInt32()} 游戏区域。窗口缩放或切换全屏后会自动重新识别，无需框选。";
+                var method = data.TryGetProperty("captureMethod", out var value) && value.GetString() == "printWindow"
+                    ? data.TryGetProperty("fallback", out var fallback) && fallback.GetBoolean()
+                        ? "WGC 不可用，预览已自动切换到 BitBlt。"
+                        : "正在使用 BitBlt 预览。"
+                    : "";
+                message.Text = $"{method}已自动识别 {data.GetProperty("width").GetInt32()} × {data.GetProperty("height").GetInt32()} 游戏区域。窗口缩放或切换全屏后会自动重新识别，无需框选。";
             }
             catch (Exception error) { if (!closed && current == generation) message.Text = "预览暂不可用：" + error.Message; }
         };

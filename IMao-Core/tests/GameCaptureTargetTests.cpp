@@ -1,6 +1,7 @@
 #include "Runtime/GameCaptureTarget.h"
 #include <iostream>
 #include "Runtime/BrowserContentArea.h"
+int BrowserCaptureRecoveryTests();
 int main() {
     int failures=0;
     const auto check=[&](bool value,const char* why){if(!value){std::cerr<<"FAIL "<<why<<'\n';++failures;}};
@@ -41,5 +42,6 @@ int main() {
     check(!RefineContent(first,RECT{0,0,1280,900},4),"old geometry cannot overwrite new crop");
     check(!RefineContent(refined,std::nullopt,4) && Read()->area.top==90,"dark frame retains known region");
     Set(std::nullopt);check(Revision()==0,"local client has default geometry revision");
+    failures += BrowserCaptureRecoveryTests();
     std::cout<<"Game capture target failures="<<failures<<'\n';return failures?1:0;
 }

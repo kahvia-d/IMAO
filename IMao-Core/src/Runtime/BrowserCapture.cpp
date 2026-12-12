@@ -1,7 +1,10 @@
 #include "../pch.h"
 #include "BrowserCapture.h"
-#include "BrowserContentArea.h"
+#include "BrowserFrame.h"
 #include "BrowserPreview.h"
+#include "CaptureStartup.h"
+#include "../Diagnostics/Diagnostics.h"
+#include "../WindowsCapture/BitBltCapture/BitBltCapture.h"
 #include "../WindowsCapture/WindowsGraphicsCapture/CaptureSnapshot.h"
 #include "../WindowsCapture/ClientCaptureGeometry.h"
 #include <charconv>
@@ -42,28 +45,56 @@ GameCaptureTarget::Selection Parse(const nlohmann::json& value) {
     if(!GameCaptureTarget::ResolveBrowserSurface(target,error)) throw std::runtime_error(error);
     return target;
 }
-nlohmann::json Preview(const nlohmann::json& request) {
+nlohmann::json Preview(const nlohmann::json& request, bool preferGraphics) {
     const auto target=Parse(request);
     // A fresh thread owns the Composition dispatcher and capture lifetime.
-    return std::async(std::launch::async,[target] {
-        winrt::init_apartment(winrt::apartment_type::multi_threaded);
-        CaptureSnapshot capture(target.window);cv::Mat frame;
-        if(!capture.WaitForFirstFrame(frame,std::chrono::milliseconds(2000)) || frame.empty())
-            throw std::runtime_error("无法获取窗口预览，请保持云鸣潮窗口可见后重试");
-        ClientCapture::Geometry geometry;std::string error;
-        if(!GameCaptureTarget::Matches(target) || !ClientCapture::Query(target.window,geometry,error))
-            throw std::runtime_error("窗口变化，请刷新预览");
-        auto current=target;
-        if(!GameCaptureTarget::ResolveBrowserSurface(current,error) || current.width!=target.width || current.height!=target.height ||
-            current.dpi!=target.dpi || !EqualRect(&current.area,&target.area)) throw std::runtime_error("窗口变化，请刷新预览");
-        const auto crop=ClientCapture::Resolve(geometry,frame.cols,frame.rows,target.width,target.height,error);
-        if(!crop) throw std::runtime_error(error);
-        cv::Mat client=frame(cv::Rect(crop->x+target.area.left,crop->y+target.area.top,target.area.right-target.area.left,target.area.bottom-target.area.top));
-        if(auto content=BrowserContentArea::Detect(client.cols,client.rows,[&](int x,int y){
-            const auto* pixel=client.ptr<unsigned char>(y)+x*client.channels();return (std::max)({pixel[0],pixel[1],pixel[2]});
-        })) client=client(cv::Rect(content->left,content->top,content->right-content->left,content->bottom-content->top));
-        const auto png=BrowserPreview::Encode(client);
-        return nlohmann::json{{"width",client.cols},{"height",client.rows},{"png",Base64(png)}};
+    return std::async(std::launch::async,[target,preferGraphics] {
+        const auto validate = [&] {
+            auto current = target;
+            std::string error;
+            if (!GameCaptureTarget::ResolveBrowserSurface(current,error) || current.width != target.width ||
+                current.height != target.height || current.dpi != target.dpi || !EqualRect(&current.surface,&target.surface))
+                throw std::runtime_error("窗口变化，请刷新预览");
+            return true;
+        };
+        cv::Mat preview;
+        bool usedGraphics = false;
+        const auto attempt = [&](bool graphics) {
+            cv::Mat client;
+            std::optional<RECT> content;
+            if (graphics) {
+                winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                CaptureSnapshot capture(target.window);
+                cv::Mat frame;
+                if (!capture.WaitForFirstFrame(frame,std::chrono::milliseconds(2000)) || frame.empty()) return false;
+                ClientCapture::Geometry geometry;
+                std::string error;
+                if (!ClientCapture::Query(target.window,geometry,error)) throw std::runtime_error(error);
+                const auto crop = ClientCapture::Resolve(geometry,frame.cols,frame.rows,target.width,target.height,error);
+                if (!crop) throw std::runtime_error(error);
+                client = frame(cv::Rect(crop->x,crop->y,crop->width,crop->height));
+                if (!BrowserFrame::Inspect(client,target,content)) return false;
+            } else {
+                BitBltCapture capture(target.window);
+                if (!BrowserFrame::ReadPrintWindow(capture,target,true,client,content)) return false;
+            }
+            preview = BrowserFrame::View(client,target.surface);
+            if (content) preview = BrowserFrame::View(preview,*content);
+            usedGraphics = graphics;
+            return true;
+        };
+        const auto report = [](bool graphics, const std::string& reason) {
+            Diagnostics::Record("browser-preview-failed", std::string("capture=") +
+                (graphics ? "wgc" : "printwindow") + " " + reason);
+        };
+        const bool captured = CaptureStartup::Run(preferGraphics,attempt,report,validate);
+        validate();
+        if (!captured)
+            throw std::runtime_error("未能获取有效游戏画面，请保持云鸣潮标签页可见，等游戏画面出现后刷新重试");
+        const auto png = BrowserPreview::Encode(preview);
+        Diagnostics::Record("browser-preview-ready", usedGraphics ? "capture=wgc" : "capture=printwindow");
+        return nlohmann::json{{"width",preview.cols},{"height",preview.rows},{"png",Base64(png)},
+            {"captureMethod",usedGraphics ? "wgc" : "printWindow"},{"fallback",preferGraphics && !usedGraphics}};
     }).get();
 }
 }

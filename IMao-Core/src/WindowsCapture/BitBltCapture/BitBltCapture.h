@@ -6,7 +6,8 @@ class BitBltCapture
 {
 	public:
 		BitBltCapture(HWND hwnd);
-		 bool GetSnapshot_PrintWindow(cv::Mat& snapshot);
+		enum class Mode { AllowBitBlt, PrintWindowOnly };
+		bool GetSnapshot_PrintWindow(cv::Mat& snapshot, Mode mode = Mode::AllowBitBlt);
 	private:
 		 struct State;
 		 HWND hwnd;

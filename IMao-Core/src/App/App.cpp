@@ -4,7 +4,7 @@
 #include "../Runtime/PositionDisplayPolicy.h"
 #include "../Feature/Match/SceneMapFeatures.h"
 #include "App.h"
-#include "../Runtime/BrowserContentArea.h"
+#include "../Runtime/BrowserFrame.h"
 #include "MapViewportSearchGate.h"
 #include "../Runtime/GamepadWorldActions.h"
 #include "../Runtime/GuideHotkeyRouting.h"
@@ -807,11 +807,38 @@ winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, Mat& result, uint64_t
 	const auto waitStart = std::chrono::steady_clock::now();
     const RECT captureRect = requestedRect ? *requestedRect : rect;
 	Mat temp;
+    const auto checkBrowser = [&](const GameCaptureTarget::Selection& cloud, std::optional<RECT> content, uint64_t sequence) {
+        if ((capturedAt && *capturedAt < cloud.validSince) || cloud.window != hwnd ||
+            GetDpiForWindow(hwnd) != cloud.dpi) return false;
+        if (GameCaptureTarget::RefineContent(cloud,content,sequence)) {
+            coordinateSuspendRequested=true;mapViewportResetRequested=true;
+            overlayFrames.Publish({});overlayVisibility.Publish({});capturedFrames.Publish({});
+            Diagnostics::Record("capture-frame-rejected", "automatic video bounds changed");
+            return false;
+        }
+        return true;
+    };
 	if (bitBltCapture.has_value()) {
-		if (!bitBltCapture->GetSnapshot_PrintWindow(temp)) result.release();
-        result = std::move(temp);
+        const auto cloud = GameCaptureTarget::Read();
+        if (cloud) {
+            result.release();
+            if (capturedAt) *capturedAt = waitStart;
+            RECT area{};
+            std::optional<RECT> content;
+            if (BrowserFrame::ReadPrintWindow(*bitBltCapture,*cloud,isTaketAsync,temp,content) &&
+                checkBrowser(*cloud,content,++browserPrintSequence) &&
+                GameCaptureTarget::Area(hwnd,area) && cloud->revision == GameCaptureTarget::Revision() &&
+                area.right-area.left == captureRect.right && area.bottom-area.top == captureRect.bottom) {
+                result = BrowserFrame::View(temp,area);
+            } else if (isTaketAsync) {
+                Diagnostics::Record("capture-frame-rejected", "PrintWindow failed, blank frame or changed browser geometry");
+            }
+        } else {
+            bitBltCapture->GetSnapshot_PrintWindow(temp);
+            result = std::move(temp);
+        }
 		if (isTaketAsync) {
-			Diagnostics::Record("first-frame-wait", "capture=bitblt durationMs=" + std::to_string(
+			Diagnostics::Record("first-frame-wait", std::string(cloud ? "capture=printwindow" : "capture=bitblt") + " durationMs=" + std::to_string(
 				std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - waitStart).count()) +
 				" ready=" + std::to_string(!result.empty()));
 		}
@@ -865,24 +892,12 @@ winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, Mat& result, uint64_t
             geometry.clientRect.right,geometry.clientRect.bottom,geometryError);
         if (!desired) { rejectCrop(geometryError);co_return; }
         if(const auto cloud=GameCaptureTarget::Read()) {
-            if(capturedAt && *capturedAt<cloud->validSince) {rejectCrop("frame predates browser geometry");co_return;}
             auto rawClient=ClientCapture::Resolve(geometry,temp.cols,temp.rows,geometry.clientRect.right,geometry.clientRect.bottom,geometryError);
             if(!rawClient || readbackInfo.value("partial",false)) {rejectCrop("browser geometry requires full frame");co_return;}
-            const auto& surface=cloud->surface;
-            if(geometry.clientRect.right!=cloud->width || geometry.clientRect.bottom!=cloud->height ||
-                GetDpiForWindow(hwnd)!=cloud->dpi || temp.depth()!=CV_8U || temp.channels()<3 ||
-                !GameCaptureTarget::ValidArea(surface,cloud->width,cloud->height) ||
-                !BrowserContentArea::FitsFrame(surface,rawClient->x,rawClient->y,temp.cols,temp.rows)) {
-                rejectCrop("browser surface changed before pixel read");co_return;
-            }
-            auto content=BrowserContentArea::Detect(surface.right-surface.left,surface.bottom-surface.top,[&](int x,int y) {
-                const auto* pixel=temp.ptr<unsigned char>(rawClient->y+surface.top+y)+(rawClient->x+surface.left+x)*temp.channels();
-                return (std::max)({pixel[0],pixel[1],pixel[2]});
-            });
-            if(GameCaptureTarget::RefineContent(*cloud,content,*sequenceOutput)) {
-                coordinateSuspendRequested=true;mapViewportResetRequested=true;
-                overlayFrames.Publish({});overlayVisibility.Publish({});capturedFrames.Publish({});
-                rejectCrop("automatic video bounds changed");co_return;
+            const auto client = temp(cv::Rect(rawClient->x,rawClient->y,rawClient->width,rawClient->height));
+            std::optional<RECT> content;
+            if (!BrowserFrame::Inspect(client,*cloud,content) || !checkBrowser(*cloud,content,*sequenceOutput)) {
+                rejectCrop("invalid browser geometry or empty video surface");co_return;
             }
         }
         RECT gameArea{};

@@ -1,5 +1,6 @@
 #include "../DLL_API.h"
 #include "../Runtime/BrowserCapture.h"
+#include "../WindowsCapture/WindowsGraphicsCapture/CaptureCallbackGate.h"
 #include "../Diagnostics/Diagnostics.h"
 #include "../Diagnostics/ReproCapture.h"
 #include "../Runtime/RuntimeStatus.h"
@@ -45,6 +46,8 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <wil/resource.h>
+#include <winrt/base.h>
 
 using json = nlohmann::json;
 
@@ -242,7 +245,10 @@ public:
 
     void Stop() {
         if (!writer.joinable()) return;
-        writer.request_stop();
+        {
+            std::scoped_lock lock(mutex);
+            writer.request_stop();
+        }
         wake.notify_all();
         writer.join();
     }
@@ -548,7 +554,7 @@ bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shoul
             try {
                 json result;
                 if (type == "markerCaptureWindowPreview") {
-                    result={{"accepted",true},{"data",BrowserCapture::Preview(command.at("captureTarget"))}};
+                    result={{"accepted",true},{"data",BrowserCapture::Preview(command.at("captureTarget"), PreferGraphicsCapture())}};
                 } else if (type == "markerSetGuideWindow") {
                     auto registration = MarkerGuideProtocol::Registration(command, DrawItemBase::MarkerProfile());
                     if (command.contains("assistantGeneration"))
@@ -704,6 +710,12 @@ bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shoul
                 events.PublishEvent({{"version", kProtocolVersion}, {"type", "markerResult"},
                     {"requestId", command.value("requestId", "")}, {"accepted", result.value("accepted", true)},
                     {"message", result.value("message", "")}, {"data", result.value("data", json::object())}});
+            } catch (const winrt::hresult_error& exception) {
+                StructuredLogger::Record("error", "ipc", "marker-winrt-error",
+                    type + " hr=" + std::to_string(exception.code().value));
+                events.PublishEvent({{"version", kProtocolVersion}, {"type", "markerResult"},
+                    {"requestId", command.value("requestId", "")}, {"accepted", false},
+                    {"message", "Windows 未能完成此操作，请重试"}, {"data", json::object()}});
             } catch (const std::exception& exception) {
                 events.PublishEvent({{"version", kProtocolVersion}, {"type", "markerResult"},
                     {"requestId", command.value("requestId", "")}, {"accepted", false},
@@ -902,6 +914,9 @@ int wmain(int argc, wchar_t** wideArgv) {
     StructuredLogger::Record("info", "host", "corehost-started");
     RuntimeStatus::SetCoreState("starting", "正在启动核心");
     Initi();
+    // Join the runtime and preload workers on exceptional exits too. Shutdown
+    // is idempotent when the controller has already stopped the core.
+    auto shutdownOnExit = wil::scope_exit([] { Shutdown(); });
 
     const std::wstring fullPipeName = L"\\\\.\\pipe\\" + *pipeName;
     const HANDLE handle = CreateNamedPipeW(fullPipeName.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -909,7 +924,6 @@ int wmain(int argc, wchar_t** wideArgv) {
         1, 64 * 1024, 64 * 1024, 0, nullptr);
     if (handle == INVALID_HANDLE_VALUE) {
         StructuredLogger::Record("fatal", "host", "named-pipe-create-failed", std::to_string(GetLastError()));
-        Shutdown();
         return 3;
     }
 
@@ -936,26 +950,34 @@ int wmain(int argc, wchar_t** wideArgv) {
     if (!connected) {
         StructuredLogger::Record("error", "host", "named-pipe-connect-failed", std::to_string(GetLastError()));
         CloseHandle(handle);
-        Shutdown();
         return 4;
     }
 
     PipeConnection connection(handle);
     GetNamedPipeClientProcessId(handle, &controllerProcessId);
     PipeEventDispatcher events(connection);
-    DrawItemBase::SetMarkerEventCallback([&events](const json& value) {
-        json event = value;
-        event["version"] = kProtocolVersion;
-        events.PublishEvent(std::move(event));
+    // Publishers copy their callbacks before dropping their own locks. A
+    // detached copy must not touch this stack after the dispatcher is gone.
+    auto gate = std::make_shared<CaptureCallbackGate<PipeEventDispatcher>>(&events);
+    auto detach = wil::scope_exit([&] {
+        gate->StopAndWait();
+        StructuredLogger::SetObserver({});
+        DrawItemBase::SetMarkerEventCallback({});
+        RoutePlanningService::SetEventCallback({});
     });
-    RoutePlanningService::SetEventCallback([&events](const json& value) {
+    DrawItemBase::SetMarkerEventCallback([gate](const json& value) {
         json event = value;
         event["version"] = kProtocolVersion;
-        events.PublishRoutePlanning(std::move(event));
+        gate->Invoke([&](auto& dispatcher) { dispatcher.PublishEvent(std::move(event)); });
+    });
+    RoutePlanningService::SetEventCallback([gate](const json& value) {
+        json event = value;
+        event["version"] = kProtocolVersion;
+        gate->Invoke([&](auto& dispatcher) { dispatcher.PublishRoutePlanning(std::move(event)); });
     });
     std::atomic_bool reporterStop = false;
-    StructuredLogger::SetObserver([&events](const StructuredLogEvent& event) {
-        events.PublishEvent(LogEvent(event));
+    StructuredLogger::SetObserver([gate](const StructuredLogEvent& event) {
+        gate->Invoke([&](auto& dispatcher) { dispatcher.PublishEvent(LogEvent(event)); });
     });
     std::jthread reporter([&events, &reporterStop](std::stop_token stopToken) {
         while (!stopToken.stop_requested() && !reporterStop.load()) {
@@ -980,12 +1002,10 @@ int wmain(int argc, wchar_t** wideArgv) {
     reporterStop = true;
     reporter.request_stop();
     if (reporter.joinable()) reporter.join();
-    DrawItemBase::SetMarkerEventCallback({});
-    RoutePlanningService::SetEventCallback({});
+    detach.reset();
     DrawItemBase::SetGuideWindow(nullptr);
     RouteGamepadBridge::Shared().End(0, "控制界面已断开");
     MapToolsBridge::Shared().Unregister(0);
-    StructuredLogger::SetObserver({});
     events.Stop();
     if (!shouldExit) {
         RuntimeStatus::SetCoreState("stopping", "控制界面已断开，正在停止核心");

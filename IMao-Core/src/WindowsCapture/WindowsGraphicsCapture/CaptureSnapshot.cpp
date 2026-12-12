@@ -28,10 +28,7 @@ namespace util
 
 namespace
 {
-    // Everything between a created capture item and a running session can fail, and the caller's only
-    // reaction is to fall back to BitBlt - so the HRESULT alone cannot say whether this machine lacks
-    // an optional session property (IsBorderRequired, MinUpdateInterval) or cannot capture the window
-    // at all. Each step reports its own name before the failure is rethrown.
+    // Failure of a required step must reach the backend selection logic.
     template <typename Action>
     void RunCaptureStep(const char* step, Action&& action)
     {
@@ -46,6 +43,25 @@ namespace
             throw;
         }
     }
+
+    template <typename Action>
+    void SetOptionalProperty(const wchar_t* property, Action&& action)
+    {
+        try
+        {
+            if (winrt::ApiInformation::IsPropertyPresent(winrt::name_of<winrt::GraphicsCaptureSession>(), property))
+            {
+                action();
+                return;
+            }
+            Diagnostics::Record("capture-option-skipped", winrt::to_string(property) + " unsupported");
+        }
+        catch (const winrt::hresult_error& error)
+        {
+            Diagnostics::Record("capture-option-skipped", winrt::to_string(property) +
+                " hr=" + std::to_string(error.code().value));
+        }
+    }
 }
 
 void CaptureSnapshot::StartCaptureFromItem(winrt::GraphicsCaptureItem item)
@@ -57,8 +73,8 @@ void CaptureSnapshot::StartCaptureFromItem(winrt::GraphicsCaptureItem item)
         auto surface = m_capture->CreateSurface(m_compositor);
         m_brush.Surface(surface);
     });
-    RunCaptureStep("cursor", [&] { m_capture->IsCursorEnabled(false); });
-    RunCaptureStep("border", [&] { m_capture->IsBorderRequired(false); });
+    SetOptionalProperty(L"IsCursorCaptureEnabled", [&] { m_capture->IsCursorEnabled(false); });
+    SetOptionalProperty(L"IsBorderRequired", [&] { m_capture->IsBorderRequired(false); });
     RunCaptureStep("start", [&] { m_capture->StartCapture(); });
 }
 

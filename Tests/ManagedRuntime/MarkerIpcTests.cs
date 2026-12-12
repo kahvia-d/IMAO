@@ -49,6 +49,23 @@ internal static class MarkerIpcTests
                 if (!core.IsConnected) throw new IOException("Marker IPC host startup failed: " + core.LastFault);
                 check(core.IsConnected, "marker IPC connects a real host under isolated application data");
 
+                // Use the connected-only API so a silent host restart cannot satisfy this check.
+                bool previewRejected = false;
+                try
+                {
+                    await core.ExecuteConnectedMarkerAsync("markerCaptureWindowPreview", new
+                    {
+                        captureTarget = new { version = 1, kind = "cloudBrowser", hwnd = "0", pid = "1", processCreatedAt = "1" }
+                    });
+                }
+                catch (InvalidOperationException error) when (error.Message.Contains("窗口"))
+                {
+                    previewRejected = true;
+                }
+                check(previewRejected && core.IsConnected, "invalid cloud preview returns a correlated error without disconnecting");
+                var afterPreview = await core.ExecuteConnectedMarkerAsync("markerGetNearbyGuide", new { profileId = "local" });
+                check(!afterPreview.TryGetProperty("candidates", out _), "host accepts follow-up IPC after a rejected cloud preview");
+
                 var local = await Call(core, "markerGetSnapshot", new { profileId = "local" });
                 check(Text(local, "profileId") == "local" && Text(local, "activeProfileId") == "local" &&
                     Point(local, FirstPoint).GetProperty("completed").GetBoolean(),

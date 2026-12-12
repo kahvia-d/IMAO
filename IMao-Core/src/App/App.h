@@ -280,6 +280,7 @@ private:
 
 	std::optional<CaptureSnapshot> graphicsCapture;
 	std::optional<BitBltCapture> bitBltCapture;
+	std::uint64_t browserPrintSequence = 0;
 
 	HWND hwnd;
 	RECT rect = { 0,0,0,0 };

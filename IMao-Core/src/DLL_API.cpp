@@ -19,6 +19,7 @@
 #include "Runtime/StructuredLogger.h"
 #include "Runtime/IsolationSwitches.h"
 #include "Runtime/FrameStorageTrace.h"
+#include "Runtime/CaptureStartup.h"
 #include "util.h"
 #include <condition_variable>
 #include <DbgHelp.h>
@@ -69,7 +70,7 @@ struct OverlaySession {
 // One overlay session on one capture method, including the wait until the player stops it. A failed
 // attempt reports false after tearing itself down, which is what lets the caller retry with the other
 // capture method instead of reporting a core fault.
-bool RunOverlayAttempt(HWND hwnd, const RECT& clientRect, bool useGraphicsCapture, std::stop_token stopToken) {
+bool RunOverlayAttempt(HWND hwnd, const RECT& clientRect, bool useGraphicsCapture, bool fallback, std::stop_token stopToken) {
     optional<BitBltCapture> bitBltCapture;
     optional<CaptureSnapshot> graphicsCapture;
     if (useGraphicsCapture) graphicsCapture.emplace(hwnd);
@@ -90,6 +91,9 @@ bool RunOverlayAttempt(HWND hwnd, const RECT& clientRect, bool useGraphicsCaptur
 
     if (!currentApp->StartTasks()) return false;
 
+    if (fallback) {
+        Notification::AddInfo(NotificationDatas("Windows Graphics Capture 启动失败，已自动改用 BitBlt 捕获画面", 10));
+    }
     RuntimeStatus::SetCoreState("running", "核心正在运行");
     {
         std::unique_lock lock(runtimeMutex);
@@ -230,41 +234,42 @@ void RuntimeMain(std::stop_token stopToken) {
 		}
 
         bool started = false;
-        bool fellBackToBitBlt = false;
+        bool cancelled = false;
         try {
-		// Windows Graphics Capture is the default: it never asks the game window to render into a
-		// device context, and its cost sits on the frame pool's own thread. A machine where it cannot
-		// start at all (protected window, driver, older Windows) must still get an overlay, so a failed
-		// WGC attempt retries with BitBlt before the player is told that the overlay failed.
-		const bool cloudCapture = GameCaptureTarget::Read().has_value();
-		const bool requestedGraphicsCapture = cloudCapture || CaptureWay.load() != 0;
-		const int captureAttempts = requestedGraphicsCapture && !cloudCapture ? 2 : 1;
-		for (int captureAttempt = 0; !started && captureAttempt < captureAttempts; ++captureAttempt) {
-			const bool useGraphicsCapture = requestedGraphicsCapture && captureAttempt == 0;
-			try {
-				started = RunOverlayAttempt(hwnd, clientRect, useGraphicsCapture, stopToken);
-			}
-			catch (const std::exception& exception) {
-				Diagnostics::Record("capture-attempt-error", std::string("capture=") +
-					(useGraphicsCapture ? "wgc" : "bitblt") + " error=" + exception.what());
-			}
-			catch (...) {
-				Diagnostics::Record("capture-attempt-error", std::string("capture=") +
-					(useGraphicsCapture ? "wgc" : "bitblt") + " error=unknown exception");
-			}
-			if (started) break;
-			Diagnostics::Record("capture-attempt-failed", std::string("capture=") +
-				(useGraphicsCapture ? "wgc" : "bitblt"));
-			fellBackToBitBlt = requestedGraphicsCapture;
-		}
-		if (!started) {
+        const auto cloud = GameCaptureTarget::Read();
+        const bool preferGraphics = PreferGraphicsCapture();
+        const auto canStart = [&] {
+            std::scoped_lock lock(runtimeMutex);
+            cancelled = stopToken.stop_requested() || shutdownRequested || !runRequested;
+            return !cancelled;
+        };
+        const auto attempt = [&](bool graphics) {
+            if (!canStart()) return false;
+            return RunOverlayAttempt(hwnd,clientRect,graphics,preferGraphics && !graphics,stopToken);
+        };
+        const auto report = [&](bool graphics, const std::string& reason) {
+            Diagnostics::Record("capture-attempt-failed", std::string("capture=") +
+                (graphics ? "wgc" : cloud ? "printwindow" : "bitblt") + " error=" + reason);
+        };
+        const auto retry = [&] {
+            if (!canStart()) return false;
+            if (cloud) {
+                std::string error;
+                if (!GameCaptureTarget::RefreshBrowserSurface(error) || GameCaptureTarget::Revision() != cloud->revision) {
+                    Diagnostics::Record("capture-retry-rejected", "browser target changed " + error);
+                    return false;
+                }
+            }
+            return true;
+        };
+        started = CaptureStartup::Run(preferGraphics,attempt,report,retry);
+		if (!started && canStart()) {
 			if (RuntimeStatus::Snapshot().coreState != "faulted") {
-				RuntimeStatus::SetCoreState("faulted", "叠加层启动失败，请回到可见的游戏窗口后重试");
+				RuntimeStatus::SetCoreState("faulted", cloud ?
+                    "未能获取云鸣潮画面，请保持游戏标签页可见并重新选择窗口" :
+                    "叠加层启动失败，请回到可见的游戏窗口后重试");
 			}
 			Notification::AddError(NotificationDatas(RuntimeStatus::Snapshot().message, 10));
-		}
-		else if (fellBackToBitBlt) {
-			Notification::AddInfo(NotificationDatas("Windows Graphics Capture 启动失败，已自动改用 BitBlt 捕获画面", 10));
 		}
 
         } catch (const std::exception& exception) {
@@ -283,7 +288,7 @@ void RuntimeMain(std::stop_token stopToken) {
 			runtimeRunning = false;
             runRequested = false;
 		}
-		if (!stopToken.stop_requested() && started && RuntimeStatus::Snapshot().coreState != "faulted") RuntimeStatus::SetCoreState("ready", "核心已就绪");
+		if (!stopToken.stop_requested() && (started || cancelled) && RuntimeStatus::Snapshot().coreState != "faulted") RuntimeStatus::SetCoreState("ready", "核心已就绪");
 		if (stopToken.stop_requested()) return;
 	}
 }
@@ -428,6 +433,8 @@ void ClearItem(const char* itemId)
 {
     DrawItemBase::ClearItemData(String(itemId));
 }
+
+bool PreferGraphicsCapture() { return CaptureWay.load() != 0; }
 
 void SetCaptureWay(int setValue) {
     if (setValue != 0 and setValue != 1) {

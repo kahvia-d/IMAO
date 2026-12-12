@@ -49,7 +49,13 @@ SimpleCapture::SimpleCapture(
     // also means you must have a DispatcherQueue on that thread and you must be
     // pumping messages.
     m_framePool = winrt::Direct3D11CaptureFramePool::CreateFreeThreaded(m_device, m_pixelFormat, 2, m_item.Size());
-    m_session = m_framePool.CreateCaptureSession(m_item);
+    try {
+        m_session = m_framePool.CreateCaptureSession(m_item);
+    } catch (const winrt::hresult_error& error) {
+        StructuredLogger::Record("error", "capture", "capture-wgc-session-error",
+            "CreateCaptureSession hr=" + std::to_string(error.code().value));
+        throw;
+    }
     m_lastSize = m_item.Size();
     m_callbackGate = std::make_shared<CaptureCallbackGate<SimpleCapture>>(this);
     m_frameArrivedToken = m_framePool.FrameArrived(

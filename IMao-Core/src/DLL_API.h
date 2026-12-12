@@ -4,6 +4,7 @@
 #include <string>
 #include "Runtime/GameCaptureTarget.h"
 int StartWithCaptureTarget(std::optional<GameCaptureTarget::Selection> target);
+bool PreferGraphicsCapture();
 extern HINSTANCE g_hDllInstance;
 
 extern "C" _declspec(dllexport) void GetMyMessage(char* buffer, int bufferSize);

@@ -1,6 +1,7 @@
 ﻿#include "BitBltCapture.h"
 #include <iostream>
 #include <mutex>
+#include <cstring>
 #include <wil/resource.h>
 using namespace std;
 using namespace cv;
@@ -67,9 +68,9 @@ struct BitBltCapture::State {
 
 BitBltCapture::BitBltCapture(HWND hwnd) : hwnd(hwnd), state(std::make_shared<State>()) {}
 
-bool BitBltCapture::GetSnapshot_PrintWindow(Mat& snapshot) {
+bool BitBltCapture::GetSnapshot_PrintWindow(Mat& snapshot, Mode mode) {
 	snapshot.release();
-	if (!IsWindow(hwnd)) {
+	if (!IsWindow(hwnd) || (mode == Mode::PrintWindowOnly && IsHungAppWindow(hwnd))) {
 		return false;
 	}
 
@@ -89,8 +90,12 @@ bool BitBltCapture::GetSnapshot_PrintWindow(Mat& snapshot) {
 	auto releaseScreen = wil::scope_exit([&] { ReleaseDC(hwnd, hdcScreen); });
 
 	if (!state->EnsureBuffer(hdcScreen, width, height)) return false;
+	// A browser may acknowledge WM_PRINT without painting its video layer.
+	// Never mistake pixels left in the reusable DIB for a fresh cloud frame.
+	if (mode == Mode::PrintWindowOnly)
+		std::memset(state->pixels, 0, static_cast<size_t>(width) * height * 4);
 	BOOL result = PrintWindow(hwnd, state->memoryDc, 3);
-	if (result == 0) {
+	if (result == 0 && mode == Mode::AllowBitBlt) {
 		result = BitBlt(state->memoryDc, 0, 0, width, height, hdcScreen, 0, 0, SRCCOPY | CAPTUREBLT);
 	}
 	if (result != 0) {
