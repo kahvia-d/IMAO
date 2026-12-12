@@ -16,10 +16,14 @@ struct WgcRoiLayout {
     std::vector<Slot> slots;
     bool operator==(const WgcRoiLayout&) const = default;
 
-    void Pack(const std::uint8_t* source, size_t pitch, cv::Mat& packed) const {
+    cv::Size PackedSize() const {
         size_t pixels = 0;
         for (const auto& box : slots) pixels += static_cast<size_t>(box.width) * box.height;
-        packed.create(1, static_cast<int>(pixels), CV_8UC4);
+        return {static_cast<int>(pixels), 1};
+    }
+
+    void Pack(const std::uint8_t* source, size_t pitch, cv::Mat& packed) const {
+        packed.create(PackedSize(), CV_8UC4);
         auto* dst = packed.data;
         for (const auto& box : slots) {
             const size_t bytes = static_cast<size_t>(box.width) * 4;
@@ -46,6 +50,51 @@ struct WgcRoiLayout {
     }
 };
 
+// Only the serialized WGC producer accesses the pool. A published header,
+// crop or queued recording keeps its own reference. Once the pool is the sole
+// owner, no consumer can acquire another reference to those pixels.
+class WgcReadbackPool {
+public:
+    cv::Mat Acquire(cv::Size size) {
+        if (size != size_) {
+            slots_ = {};
+            size_ = size;
+        }
+        ++tick_;
+        Slot* writable = nullptr;
+        for (auto& slot : slots_) {
+            auto& mat = slot.pixels;
+            if (!mat.empty() && (!mat.u || CV_XADD(&mat.u->refcount, 0) != 1)) continue;
+            if (!writable) writable = &slot;
+            else if (tick_ - slot.used > 60) mat.release();
+        }
+        if (!writable) {
+            ++spills;
+            return cv::Mat(size, CV_8UC4);
+        }
+        writable->used = tick_;
+        writable->pixels.create(size, CV_8UC4);
+        return writable->pixels;
+    }
+
+    size_t RetainedBytes(const cv::Mat& latest = {}) const {
+        size_t bytes = 0;
+        bool pooled = false;
+        for (const auto& slot : slots_) {
+            bytes += slot.pixels.total() * slot.pixels.elemSize();
+            pooled |= slot.pixels.data == latest.data;
+        }
+        return bytes + (pooled ? 0 : latest.total() * latest.elemSize());
+    }
+    std::uint64_t spills = 0;
+
+private:
+    struct Slot { cv::Mat pixels; std::uint64_t used = 0; };
+    std::array<Slot, 5> slots_;
+    cv::Size size_;
+    std::uint64_t tick_ = 0;
+};
+
 // Owned by one capture loop. Call Read under the producer's frame mutex.
 // Consumers take read-only views, including crops and asynchronous recordings.
 class WgcFrameDelivery {
@@ -57,6 +106,19 @@ public:
     }
 
     cv::Mat Read(const cv::Mat& latest, std::uint64_t sequence, const WgcRoiLayout& layout = {}) {
+        return ReadImpl(latest, sequence, layout, false);
+    }
+
+    // Only for immutable, ref-counted readbacks from WgcReadbackPool.
+    cv::Mat ReadPublished(const cv::Mat& latest, std::uint64_t sequence, const WgcRoiLayout& layout) {
+        return ReadImpl(latest, sequence, layout, true);
+    }
+
+    std::uint64_t copiesAvoided = 0;
+    std::uint64_t bytesAvoided = 0;
+
+private:
+    cv::Mat ReadImpl(const cv::Mat& latest, std::uint64_t sequence, const WgcRoiLayout& layout, bool published) {
         if (sequence != 0 && sequence == sequence_ && !pixels_.empty()) {
             ++copiesAvoided;
             bytesAvoided += latest.total() * latest.elemSize();
@@ -68,7 +130,8 @@ public:
             canvases_ = {};
             layout_ = layout;
         }
-        if (!layout.slots.empty()) {
+        if (published && layout.slots.empty()) pixels_ = latest;
+        else if (!layout.slots.empty()) {
             // The pool owns one Mat reference. OpenCV crops, published frames
             // and asynchronous recorders all retain the same UMatData. No new
             // reader can acquire a canvas once this is its sole remaining ref.
@@ -86,10 +149,6 @@ public:
         return pixels_;
     }
 
-    std::uint64_t copiesAvoided = 0;
-    std::uint64_t bytesAvoided = 0;
-
-private:
     WgcRoiLayout layout_;
     std::array<cv::Mat, 2> canvases_;
     cv::Mat pixels_;

@@ -1,5 +1,6 @@
 ﻿#include "Runtime/FrameStorageAccounting.h"
 #include "Runtime/SnapshotChannel.h"
+#include "WgcPublishedStorageTests.h"
 #include <iostream>
 #include <thread>
 #include <vector>
@@ -13,6 +14,13 @@ int main() {
     const auto check = [&](bool value, const char* message) { if (!value) { std::cerr << "FAIL " << message << '\n'; ++failures; } };
     constexpr size_t frameBytes = size_t(1920) * 1080 * 4;
     try {
+        TestWgcPublishedStorage(check);
+        {
+            FrameStorage::Allocator counter(allocator.Base(), nullptr, true);
+            cv::Mat::setDefaultAllocator(&counter);
+            BenchmarkWgcPublishedStorage(check, counter);
+            cv::Mat::setDefaultAllocator(&allocator);
+        }
         {
             FrameStorage::Allocator census(allocator.Base(), nullptr, true);
             cv::Mat::setDefaultAllocator(&census);

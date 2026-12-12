@@ -295,8 +295,8 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
             // Which readback each frame used, so a phase of an A/B can be read off the log instead of
             // assumed from the switch.
             " roiFrames=" + std::to_string(m_roiFrames.load()) + " fullFrames=" + std::to_string(m_fullFrames.load()) +
-            " cpuFrameBytes=" + std::to_string(m_latestFrame.total() * m_latestFrame.elemSize() +
-                m_scratchFrame.total() * m_scratchFrame.elemSize()) +
+            " cpuFrameBytes=" + std::to_string(m_readbackPool.RetainedBytes(m_latestFrame)) +
+            " poolSpills=" + std::to_string(m_readbackPool.spills) +
             // Logical texture sizes, not an assertion about GPU/driver residency.
             " stagingLogicalBytes=" + std::to_string(static_cast<uint64_t>(m_stagingWidth) * m_stagingHeight * 4 +
                 static_cast<uint64_t>(m_roiStagingWidth) * m_roiStagingHeight * 4));
@@ -423,14 +423,16 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
             else
             {
                 WgcRoiLayout layout;
+                cv::Mat scratch;
                 try {
                     // The first probed frame also reads the whole client and compares, so the box list
                     // and the offsets it rests on are checked rather than assumed.
                     if (m_roiVerifyPending.exchange(false))
                         VerifyRoiAgainstFullFrame(readbackSource, mappedResource);
                     layout = {{width, height}, m_roiSlots};
+                    scratch = m_readbackPool.Acquire(layout.PackedSize());
                     layout.Pack(static_cast<const std::uint8_t*>(mappedResource.pData),
-                        mappedResource.RowPitch, m_scratchFrame);
+                        mappedResource.RowPitch, scratch);
                 }
                 catch (...) {
                     m_d3dContext->Unmap(m_roiStaging.get(), 0);
@@ -441,7 +443,7 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
                 {
                     std::lock_guard<std::mutex> lock(m_frameMutex);
                     using std::swap;
-                    swap(m_latestFrame, m_scratchFrame);
+                    swap(m_latestFrame, scratch);
                     m_latestLayout = std::move(layout);
                     m_latestReadbackInfo.swap(readbackInfo);
                     m_frameCapturedAt = std::chrono::steady_clock::now();
@@ -498,12 +500,11 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
             {
                 {
                     cv::Mat mappedFrame(height, width, CV_8UC4, mappedResource.pData, static_cast<size_t>(mappedResource.RowPitch));
-                    // mappedFrame aliases D3D memory and must be copied before Unmap. That copy goes
-                    // into the buffer the previous frame already allocated rather than into a fresh
-                    // local Mat: at 2560x1440 those frames are 14.7 MB, and building a new one per
-                    // frame churned the allocator for the whole session.
+                    // The D3D mapping expires at Unmap. Publish the owned copy as read-only.
+                    cv::Mat scratch;
                     try {
-                        mappedFrame.copyTo(m_scratchFrame);
+                        scratch = m_readbackPool.Acquire(mappedFrame.size());
+                        mappedFrame.copyTo(scratch);
                     }
                     catch (...) {
                         m_d3dContext->Unmap(m_stagingTexture.get(), 0);
@@ -520,7 +521,7 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
                     {
                         std::lock_guard<std::mutex> lock(m_frameMutex);
                         using std::swap;
-                        swap(m_latestFrame, m_scratchFrame);
+                        swap(m_latestFrame, scratch);
                         m_latestLayout = {};
                         m_latestReadbackInfo.swap(readbackInfo);
                         m_frameCapturedAt = std::chrono::steady_clock::now();

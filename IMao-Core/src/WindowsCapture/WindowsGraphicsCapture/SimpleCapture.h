@@ -90,7 +90,7 @@ public:
         if (m_latestFrame.empty()) {
             return false;
         }
-        if (delivery) outputFrame = delivery->Read(m_latestFrame, m_frameSequence, m_latestLayout);
+        if (delivery) outputFrame = delivery->ReadPublished(m_latestFrame, m_frameSequence, m_latestLayout);
         else CopyLatestLocked(outputFrame);
         if (frameSequence != nullptr) *frameSequence = m_frameSequence;
         if (capturedAt != nullptr) *capturedAt = m_frameCapturedAt;
@@ -236,9 +236,7 @@ private:
     cv::Mat m_latestFrame;
     /// Describes the pixels published with m_latestFrame, guarded by the same mutex and sequence.
     nlohmann::json m_latestReadbackInfo;
-    /// Destination of the readback copy. The copy itself needs no lock - the frame pool callback is
-    /// its only writer - so it runs here and the result is swapped into m_latestFrame under the lock.
-    cv::Mat m_scratchFrame;
+    WgcReadbackPool m_readbackPool;
     mutable std::mutex m_frameMutex;
     std::condition_variable m_frameCondition;
     std::uint64_t m_frameSequence = 0;
