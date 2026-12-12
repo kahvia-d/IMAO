@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#include <functional>
 
 namespace VisualIndexRetrieval {
 
@@ -45,7 +46,7 @@ inline cv::Ptr<cv::flann::Index> BuildVocabularyIndex(const cv::Mat& vocabulary)
 // that it has nothing to rank and must behave as if the index were not there - a query whose
 // descriptors miss every visual word is not evidence that nowhere matches.
 inline bool ScoreTiles(const RuntimeFeatureResources& resources, cv::flann::Index& vocabularyIndex,
-    const cv::Mat& descriptors, std::vector<double>& scores) {
+    const cv::Mat& descriptors, std::vector<double>& scores, const std::function<void()>& checkpoint = {}) {
     scores.clear();
     const auto& index = resources.visualIndex;
     if (descriptors.empty() || descriptors.type() != CV_32FC1 ||
@@ -55,7 +56,13 @@ inline bool ScoreTiles(const RuntimeFeatureResources& resources, cv::flann::Inde
     }
     cv::Mat words(descriptors.rows, 1, CV_32S);
     cv::Mat distances(descriptors.rows, 1, CV_32F);
-    vocabularyIndex.knnSearch(descriptors, words, distances, 1, cv::flann::SearchParams(64));
+    const int step = checkpoint ? 128 : descriptors.rows;
+    for (int first = 0; first < descriptors.rows; first += step) {
+        if (checkpoint) checkpoint();
+        const int last = (std::min)(descriptors.rows, first + step);
+        auto ids = words.rowRange(first, last), errors = distances.rowRange(first, last);
+        vocabularyIndex.knnSearch(descriptors.rowRange(first, last), ids, errors, 1, cv::flann::SearchParams(64));
+    }
     std::vector<std::uint32_t> counts(MapVisualIndex::WordCount, 0);
     for (int row = 0; row < words.rows; ++row) {
         const int word = words.at<int>(row);
@@ -82,6 +89,7 @@ inline bool ScoreTiles(const RuntimeFeatureResources& resources, cv::flann::Inde
         const auto begin = index.postingOffsets[word];
         const auto end = index.postingOffsets[word + 1];
         for (std::uint32_t postingIndex = begin; postingIndex < end; ++postingIndex) {
+            if (checkpoint && (postingIndex - begin) % 1024 == 0) checkpoint();
             // A truncated or hand-built index must rank what it has rather than read past it.
             if (postingIndex >= resources.PostingCount()) break;
             const auto posting = resources.Posting(postingIndex);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <bit>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -11,6 +12,8 @@ class ViewportRowSet {
 public:
     explicit ViewportRowSet(std::size_t rows)
         : rows_(rows), words_(rows / 64 + (rows % 64 != 0)) {}
+
+    void Reset() { std::fill(words_.begin(), words_.end(), 0); }
 
     bool Insert(std::uint32_t row) {
         if (row >= rows_) return false;

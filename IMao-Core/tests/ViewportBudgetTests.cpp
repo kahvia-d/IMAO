@@ -3,6 +3,7 @@
 #include <vector>
 #include <thread>
 #include "App/ViewportRowSet.h"
+#include "ViewportRankingTests.h"
 #include "App/ViewportWorkerWait.h"
 #include "App/MapViewportWorkBudget.h"
 int main() {
@@ -81,6 +82,7 @@ int main() {
     check(!MapViewportWorkBudget::ShouldYield(true, 2, 1999), "global can continue while within budget");
     budget.Reset();
     check(budget.Begin(2, 4, 5, 8) == 0, "accepted result resets schedule");
+    CheckViewportRanking(check);
     if (!failures) std::cout << "All viewport budget tests passed.\n";
     return failures ? 1 : 0;
 }

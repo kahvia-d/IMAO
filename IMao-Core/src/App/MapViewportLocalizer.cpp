@@ -3,7 +3,7 @@
 #include "../Feature/Match/ExactDescriptorMatcher.h"
 #include "MapViewportLocalizer.h"
 #include "MapViewportWorkBudget.h"
-#include "ViewportRowSet.h"
+#include "ViewportRanking.h"
 #include "ViewportWorkerWait.h"
 #include "../Feature/Match/OwnedFlannMatcher.h"
 #include "../Feature/Match/StreamingSurf.h"
@@ -253,67 +253,19 @@ private:
         return vocabularyIndex_.get();
     }
 
-    // The tiles one scene's own ranking liked, best first. No radius: the ranking already says
-    // which tiles the query describes, and covering the gaps between them is what made the
-    // candidate set too big to keep.
-    std::vector<std::uint32_t> RankSceneTiles(const std::vector<double>& scores, int sceneId) const {
-        std::vector<std::pair<double, std::uint32_t>> liked;
-        for (std::uint32_t tileIndex = 0; tileIndex < scores.size(); ++tileIndex) {
-            if (!(scores[tileIndex] > 0.0)) continue;
-            if (TileScene(*resources_, tileIndex) != sceneId) continue;
-            liked.emplace_back(scores[tileIndex], tileIndex);
-        }
-        std::sort(liked.begin(), liked.end(), [](const auto& left, const auto& right) {
-            if (left.first != right.first) return left.first > right.first;
-            return left.second < right.second;
-        });
-        std::vector<std::uint32_t> ordered;
-        ordered.reserve(liked.size());
-        for (const auto& [score, tileIndex] : liked) ordered.push_back(tileIndex);
-        return ordered;
-    }
-
-    // The best of a ranked list, taken in order until it reaches the byte target or the tile cap.
-    //
-    // The budget is spent on DISTINCT keypoints, not on the tiles' row counts. A tile's
-    // featureRowCount counts references, and tiles overlap - 384 units wide on a 192-unit stride,
-    // with six packs stacked inside the World scene - so the same map point is referenced by many
-    // tiles at once. Measured on World: 49 tiles carried 38,800 references but only 5,037 distinct
-    // keypoints, a factor of 7.7. Spending the budget on references bought an eighth of the
-    // candidates it was meant to, which is why a "20 MB" window was really 2.6 MB and why the
-    // field log's retrievalTiles sat at 5-17.
-    std::vector<std::uint32_t> SliceCandidates(const std::vector<std::uint32_t>& rankedTiles,
-        std::size_t byteBudget, std::size_t tileCap) const {
-        constexpr std::size_t kBytesPerKeypoint =
-            MapVisualIndex::DescriptorColumns * sizeof(float) + sizeof(cv::KeyPoint);
-        std::vector<std::uint32_t> chosen;
-        ViewportRowSet counted(resources_->map.imgKeypoints.size());
-        std::size_t keypoints = 0;
-        for (const auto tileIndex : rankedTiles) {
-            if (chosen.size() >= tileCap) break;
-            if (tileIndex >= resources_->visualIndex.tiles.size()) continue;
-            resources_->VisitTileRows(tileIndex, [&](std::uint32_t mapRow) {
-                if (counted.Insert(mapRow)) ++keypoints;
-            }, true);
-            chosen.push_back(tileIndex);
-            if (keypoints * kBytesPerKeypoint >= byteBudget) break;
-        }
-        return chosen;
-    }
-
     // Rank the index's tiles against one viewport crop.
     //
     // A cold start has no prior, so this is the only thing that can say which scene the player is
     // looking at without comparing against every scene in the game. It is the same ranking the
     // minimap runs (VisualIndexRetrieval); what differs is what this path does with it.
-    SceneRanking RankScenes(const ImageFeatureData& features) {
+    SceneRanking RankScenes(const ImageFeatureData& features, const std::function<void()>& checkpoint) {
         SceneRanking ranking;
         auto* vocabulary = VocabularyIndex();
         if (!vocabulary || !resources_) return ranking;
         const auto start = std::chrono::steady_clock::now();
         std::vector<double> scores;
         const bool scored = VisualIndexRetrieval::ScoreTiles(
-            *resources_, *vocabulary, features.imgDescriptors, scores);
+            *resources_, *vocabulary, features.imgDescriptors, scores, checkpoint);
         ranking.milliseconds = ElapsedMilliseconds(start);
         if (!scored) return ranking;
 
@@ -321,18 +273,14 @@ private:
         // observations rather than independent evidence, so the maximum is the same policy the
         // minimap applies inside a single grid cell. Taking the maximum rather than a sum is also
         // what keeps a large region from outranking a small one purely by having more tiles.
-        std::map<int, double> best;
-        for (std::uint32_t tileIndex = 0; tileIndex < scores.size(); ++tileIndex) {
-            if (!(scores[tileIndex] > 0.0)) continue;
-            const int sceneId = TileScene(*resources_, tileIndex);
-            if (!Scene::IsRuntimeApproved(sceneId)) continue;
-            auto& entry = best[sceneId];
-            entry = std::max(entry, scores[tileIndex]);
-        }
-        if (best.empty()) return ranking;
+        ranking.rankedTiles = ViewportRanking::Group(scores, [&](std::uint32_t tile) {
+            const int scene = TileScene(*resources_, tile);
+            return Scene::IsRuntimeApproved(scene) ? scene : 0;
+        }, checkpoint);
+        if (ranking.rankedTiles.empty()) return ranking;
         std::vector<std::pair<double, int>> ranked;
-        ranked.reserve(best.size());
-        for (const auto& [sceneId, score] : best) ranked.emplace_back(score, sceneId);
+        ranked.reserve(ranking.rankedTiles.size());
+        for (const auto& [scene, tiles] : ranking.rankedTiles) ranked.emplace_back(scores[tiles.front()], scene);
         std::sort(ranked.begin(), ranked.end(), [](const auto& left, const auto& right) {
             if (left.first != right.first) return left.first > right.first;
             return left.second < right.second;
@@ -353,25 +301,7 @@ private:
             ranking.scenes.push_back(ranking.runnerUpSceneId);
         }
 
-        // Every scored scene is ranked, not only the kept ones: the sweep compares against the best
-        // of every scene, and it needs their tiles for that.
-        std::map<int, std::vector<std::uint32_t>> rankedTiles;
-        std::vector<int> scoredScenes;
-        for (const auto& [score, sceneId] : ranked) {
-            auto ordered = RankSceneTiles(scores, sceneId);
-            if (ordered.empty()) continue;
-            rankedTiles.emplace(sceneId, std::move(ordered));
-            scoredScenes.push_back(sceneId);
-        }
-        // All or nothing for the kept scenes: a plan that carries candidates compares one scale, and
-        // a kept scene without them would then only ever be searched at the wrong one.
-        for (const int sceneId : ranking.scenes) {
-            if (rankedTiles.find(sceneId) == rankedTiles.end()) return ranking;
-        }
-        ranking.scoredScenes = std::move(scoredScenes);
-        ranking.topCandidateCount = static_cast<int>(SliceCandidates(
-            rankedTiles.at(ranking.sceneId), kRetrievalHintBytes, kRetrievalHintTiles).size());
-        ranking.rankedTiles = std::move(rankedTiles);
+        for (const auto& entry : ranked) ranking.scoredScenes.push_back(entry.second);
         return ranking;
     }
 
@@ -409,7 +339,8 @@ private:
     // the cost. It keeps all four zooms, because a crop that is scaled is a failure the ranking
     // cannot see.
     std::vector<SearchPlan> BuildPlans(const MapViewportLocalizationRequest& request,
-        const std::vector<int>& allScenes, const std::vector<SceneRanking>& rankings) {
+        const std::vector<int>& allScenes, std::vector<SceneRanking>& rankings,
+        const std::function<void()>& checkpoint) {
         std::vector<SearchPlan> plans;
         // Most decisive zoom first. Each ranking carries the zoom it was taken at, and its plan
         // compares at that zoom - a window is a set of tiles the query matched at one scale, and
@@ -431,6 +362,15 @@ private:
         });
         if (ordered.size() > kRankedPlans) ordered.resize(kRankedPlans);
 
+        // One distinct-row bitset for this request. Count a scene only up
+        // to its largest required window, then reuse its tile boundaries.
+        ViewportRowSet rows(ordered.empty() ? 0 : resources_->map.imgKeypoints.size());
+        const auto measure = [&](const auto& tiles, size_t bytes, size_t cap) {
+            constexpr size_t cost = MapVisualIndex::DescriptorColumns * sizeof(float) + sizeof(cv::KeyPoint);
+            return ViewportRanking::CountPrefixes(tiles, rows, cost, bytes, cap,
+                [&](auto tile, auto visit) { resources_->VisitTileRows(tile, visit, true); }, checkpoint);
+        };
+        std::map<int, ViewportRanking::Prefix> extended;
         for (const auto index : ordered) {
             const auto& ranking = rankings[index];
             SearchPlan narrow;
@@ -438,10 +378,24 @@ private:
             narrow.factor = ranking.factor;
             narrow.scenes = ranking.scenes;
             for (const int sceneId : ranking.scenes) {
-                narrow.candidates.emplace(sceneId, SliceCandidates(
-                    ranking.rankedTiles.at(sceneId), kRetrievalHintBytes, kRetrievalHintTiles));
+                const auto& tiles = ranking.rankedTiles.at(sceneId);
+                const bool widest = index == ordered.front();
+                auto prefix = widest ? measure(tiles, kRetrievalWideBytes, kRetrievalWideTiles)
+                                     : measure(tiles, kRetrievalHintBytes, kRetrievalHintTiles);
+                auto selected = prefix.Slice(tiles, kRetrievalHintBytes, kRetrievalHintTiles);
+                if (sceneId == ranking.sceneId) rankings[index].topCandidateCount = static_cast<int>(selected.size());
+                narrow.candidates.emplace(sceneId, std::move(selected));
+                if (widest) extended.emplace(sceneId, std::move(prefix));
             }
             plans.push_back(std::move(narrow));
+        }
+        // Unplanned factors can still supply the diagnostic ranking when
+        // scores tie and the observed order differs from the plan order.
+        for (auto& ranking : rankings) {
+            if (!ranking.valid || ranking.topCandidateCount) continue;
+            const auto& tiles = ranking.rankedTiles.at(ranking.sceneId);
+            ranking.topCandidateCount = static_cast<int>(
+                measure(tiles, kRetrievalHintBytes, kRetrievalHintTiles).bytes.size());
         }
         // One wider rung, at the most decisive zoom: the ranking can be right about the scene and
         // still not have reached the answer, and widening that one costs a build where the sweep
@@ -456,7 +410,7 @@ private:
             bool reachesFurther = false;
             for (const int sceneId : best.scenes) {
                 const auto& rankedTiles = best.rankedTiles.at(sceneId);
-                auto wider = SliceCandidates(rankedTiles, kRetrievalWideBytes, kRetrievalWideTiles);
+                auto wider = extended.at(sceneId).Slice(rankedTiles, kRetrievalWideBytes, kRetrievalWideTiles);
                 reachesFurther = reachesFurther || wider.size() > plans.front().candidates.at(sceneId).size();
                 wide.candidates.emplace(sceneId, std::move(wider));
             }
@@ -476,7 +430,10 @@ private:
             for (const int sceneId : best.scoredScenes) {
                 const auto ranked = best.rankedTiles.find(sceneId);
                 if (ranked == best.rankedTiles.end()) continue;
-                sweep.candidates.emplace(sceneId, SliceCandidates(ranked->second, kSweepBytes, kSweepTiles));
+                auto found = extended.find(sceneId);
+                if (found == extended.end()) found = extended.emplace(sceneId,
+                    measure(ranked->second, kSweepBytes, kSweepTiles)).first;
+                sweep.candidates.emplace(sceneId, found->second.Slice(ranked->second, kSweepBytes, kSweepTiles));
             }
             sweep.scenes = best.scoredScenes;
             if (!sweep.scenes.empty()) plans.push_back(std::move(sweep));
@@ -548,6 +505,7 @@ private:
             // Test each installed, approved scene and reject ambiguous scenes.
             std::vector<int> scenes;
             for (std::size_t i = 0; i < resources_->visualIndex.tiles.size(); ++i) {
+                if (i % 1024 == 0 && interrupted()) throw SearchInterrupted{};
                 const int id = TileScene(*resources_, i);
                 if (!Scene::IsRuntimeApproved(id)) continue;
                 if (request.scope != MapViewportSearchScope::Global &&
@@ -578,6 +536,7 @@ private:
             // Global 冷启动搜索保留全量特征点以追求首轮一击必中；
             // Local512 仅在超高密度区域按 4000 点上限做网格瘦身，避免黑海岸这类海面多、陆地小的极端图被裁掉关键岛屿点。
             const int maxKeypoints = (request.scope == MapViewportSearchScope::Global) ? 0 : 4000;
+            const auto checkpoint = [&] { if (interrupted()) throw SearchInterrupted{}; };
             std::vector<SceneRanking> rankings;
             std::array<std::array<std::optional<ImageFeatureData>, kFactors.size()>, 2> queryByFactor;
             const auto queryFeatures = [&](size_t regionIndex, size_t factorIndex) -> const ImageFeatureData& {
@@ -671,13 +630,16 @@ private:
                 }
                 for (const std::size_t factorIndex : factorOrder) {
                     const double factor = kFactors[factorIndex];
-                    auto ranking = RankScenes(queryFeatures(0, factorIndex));
+                    auto ranking = RankScenes(queryFeatures(0, factorIndex), checkpoint);
                     ranking.factor = factor;
                     const bool decisive = ranking.valid && ranking.scenes.size() == 1 &&
                         ranking.ratio >= kRetrievalEarlyStopRatio;
                     rankings.push_back(std::move(ranking));
                     if (decisive) break;
                 }
+            }
+            const auto plans = BuildPlans(request, scenes, rankings, checkpoint);
+            {
                 // The result carries the most decisive of the four rankings until a plan answers,
                 // and the plan that answered replaces it below. That order is deliberate: with no
                 // answer, what the ranking believed is the whole of what there is to report, and
@@ -695,7 +657,6 @@ private:
                 }
                 if (mostDecisive) ReportRanking(*mostDecisive, result);
             }
-            const auto plans = BuildPlans(request, scenes, rankings);
             bool sceneAmbiguity = false;
             int acceptedPlan = -1;
             std::vector<std::uint32_t> narrowCandidates;
