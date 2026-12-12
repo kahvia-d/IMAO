@@ -28,7 +28,8 @@ int wmain(int argumentCount, wchar_t** arguments) {
         std::wstring(arguments[1]) == L"--ctc-hud"))
         return ReplayCtc(arguments[2], arguments[3], arguments[4], std::wstring(arguments[1]) == L"--ctc-hud");
     if (argumentCount != 4) {
-        std::wcerr << L"Usage: IMaoCoordinateRegression <repo-root> <manifest.json> <report.json>\n";
+        std::wcerr << L"Usage: IMaoCoordinateRegression [--ctc-full|--ctc-hud] <repo-root> <manifest.json> <report.json>\n"
+                      L"       IMaoCoordinateRegression --check-ctc-worker <repo-root> <image>\n";
         return 2;
     }
     const std::filesystem::path repositoryRoot(arguments[1]);

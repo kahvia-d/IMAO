@@ -2,7 +2,10 @@
 #include "Coordinate/IdentifyWorldCoordinates/CtcCoordinateRecognizer.h"
 #include "Coordinate/HudLayout.h"
 #include "Runtime/CapturePixels.h"
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <opencv2/imgcodecs.hpp>
@@ -20,7 +23,9 @@ inline int ReplayCtc(const std::filesystem::path& root, const std::filesystem::p
         json results = json::array();
         std::vector<double> times;
         size_t accepted = 0;
-        for (const auto& sample : manifest.at("samples")) {
+        // The checked-in CoordinateOffline corpus calls these "frames".
+        const auto& samples = manifest.at(manifest.contains("samples") ? "samples" : "frames");
+        for (const auto& sample : samples) {
             const auto path = root / sample.at("image").get<std::string>();
             auto stored = cv::imread(path.string(), cv::IMREAD_UNCHANGED);
             if (stored.empty()) throw std::runtime_error("Cannot read CTC replay frame");
