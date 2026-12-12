@@ -22,6 +22,7 @@
 namespace DenseMapConfirmer {
 struct CacheStorage { size_t entries = 0, bytes = 0; };
 CacheStorage ReadCacheStorage();
+void ReleaseSessionTiles();
 struct Result {
     bool available = false;  // false when the reference imagery or the inputs are missing
     bool accepted = false;

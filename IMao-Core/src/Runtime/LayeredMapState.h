@@ -114,6 +114,7 @@ bool NeedsMinimapClassification(int scene, double x, double y);
 bool QueueMinimap(const ImageFeatureData& features, int scene, std::uint64_t session, std::uint64_t generation, double x, double y);
 bool ConsumeMinimap(int scene, double x, double y, std::uint64_t session, std::uint64_t generation);
 void CancelPending();
+void ReleaseSessionPages();
 void SetBeforeAsyncClassifyForTest(std::function<void()> callback);
 void WaitAsyncForTest();
 

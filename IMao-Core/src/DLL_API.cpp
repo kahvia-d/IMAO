@@ -7,6 +7,7 @@
 #include "Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.h"
 #include "Coordinate/VisualLocalization/GlobalVisualLocalizer.h"
 #include "App/MapViewportLocalizer.h"
+#include "Coordinate/VisualLocalization/DenseMapConfirmer.h"
 #include "ImguiDraw/ImGuiOverWindows.h"
 #include "WindowsCapture/BitBltCapture/BitBltCapture.h"
 #include "ImguiDraw/InteractiveInterface/Notification.h"
@@ -288,7 +289,11 @@ void RuntimeMain(std::stop_token stopToken) {
         MapViewportLocalizer::Shutdown();
         GlobalVisualLocalizer::Shutdown();
         IdentifyWorldCoordinates::Shutdown();
-        if (!stopToken.stop_requested()) RuntimeFeatureRepository::Instance().ReleaseSessionPages();
+        DenseMapConfirmer::ReleaseSessionTiles();
+        if (!stopToken.stop_requested()) {
+            RuntimeFeatureRepository::Instance().ReleaseSessionPages();
+            LayeredMap::ReleaseSessionPages();
+        }
         FrameStorage::Mark("session-stopped");
         FrameStorage::Report("session-stopped");
 

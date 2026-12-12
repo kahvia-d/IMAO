@@ -125,6 +125,12 @@ std::string Numbers(double score, double peak, double offsetX, double offsetY) {
 }
 }
 
+void ReleaseSessionTiles() {
+    std::scoped_lock lock(cacheMutex);
+    tileCache.clear();
+    cacheClock = 0;
+}
+
 CacheStorage ReadCacheStorage() {
     std::scoped_lock lock(cacheMutex);
     CacheStorage result;

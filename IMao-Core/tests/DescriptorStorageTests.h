@@ -127,6 +127,19 @@ void TestDescriptorStorage(Check check) {
             region.floors[0].sampleFeatures.imgDescriptors.data == first.data &&
             region.floors[1].sampleFeatures.imgDescriptors.data == second.data,
             "adjacent floors share one mapping and uncapped samples reuse the corresponding rows");
+        auto& firstFloor = region.floors.front();
+        auto& lastFloor = region.floors.back();
+        std::array<cv::Mat*, 4> views{ &firstFloor.features.imgDescriptors, &firstFloor.sampleFeatures.imgDescriptors,
+            &lastFloor.features.imgDescriptors, &lastFloor.sampleFeatures.imgDescriptors };
+        const auto oldAddress = first.data;
+        auto held = second.row(0);
+        check(!MappedDescriptorStorage::ReopenIdleViews(views, error) && !error.empty() && first.data == oldAddress,
+            "a worker alias prevents replacing any related floor view");
+        held.release();
+        check(MappedDescriptorStorage::ReopenIdleViews(views, error) && first.data != oldAddress &&
+            first.at<float>(6, 127) == 3 && second.at<float>(7, 127) == 4 &&
+            views[0]->data == views[1]->data && views[2]->data == views[3]->data &&
+            first.u == second.u, "floor view offsets and full/sample aliases survive idle release");
     }
     // Two v2 packs may have different ranges. The boundary must decode using
     // the source pack's scale, including after a legacy float pack is appended.

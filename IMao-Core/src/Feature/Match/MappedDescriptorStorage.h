@@ -2,6 +2,7 @@
 #include <opencv2/core.hpp>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <cstdint>
 
@@ -27,6 +28,8 @@ bool Create(const cv::Mat& source, cv::Mat& output, std::string& error,
 // The caller must have exclusive access to the full matrix. Remap the
 // existing verified section without touching unrelated process pages.
 bool ReopenIdleView(cv::Mat& image, std::string& error);
+// Supply every header sharing one region, including full/sample aliases.
+bool ReopenIdleViews(std::span<cv::Mat*> views, std::string& error);
 bool IsMapped(const cv::Mat& image) noexcept;
 bool ResidentBytes(const cv::Mat& image, size_t& bytes, std::string& error);
 Statistics Read() noexcept;

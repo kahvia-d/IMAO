@@ -13,6 +13,7 @@
 #include <vector>
 #include <limits>
 #include <new>
+#include <set>
 
 namespace MappedDescriptorStorage {
 namespace {
@@ -195,16 +196,35 @@ bool Create(const cv::Mat& source, cv::Mat& output, std::string& error, const st
 }
 bool IsMapped(const cv::Mat& image) noexcept { return image.u && image.u->currAllocator == &StorageAllocator(); }
 bool ReopenIdleView(cv::Mat& image, std::string& error) {
+    if (image.isSubmatrix()) { error = "idle remap requires a complete descriptor matrix"; return false; }
+    cv::Mat* header = &image;
+    return ReopenIdleViews({&header, 1}, error);
+}
+
+bool ReopenIdleViews(std::span<cv::Mat*> views, std::string& error) {
     error.clear();
-    if (!IsMapped(image) || image.isSubmatrix() || !image.isContinuous() ||
-        CV_XADD(&image.u->refcount, 0) != 1 || CV_XADD(&image.u->urefcount, 0) != 0) {
-        error = "idle remap requires exclusive mapped storage";
+    if (views.empty() || !views.front() || !IsMapped(*views.front())) {
+        error = "idle remap requires mapped storage";
         return false;
     }
-    auto& owner = *static_cast<Mapping*>(image.u->userdata);
-    if (image.data != owner.view || image.total() * image.elemSize() != owner.bytes) {
-        error = "idle remap requires a complete descriptor matrix";
+    auto* data = views.front()->u;
+    if (CV_XADD(&data->refcount, 0) != static_cast<int>(views.size()) ||
+        CV_XADD(&data->urefcount, 0) != 0) {
+        error = "descriptor mapping has other readers";
         return false;
+    }
+    auto& owner = *static_cast<Mapping*>(data->userdata);
+    std::vector<size_t> offsets;
+    offsets.reserve(views.size());
+    std::set<cv::Mat*> seen;
+    for (auto* header : views) {
+        if (!header || header->u != data || !seen.insert(header).second ||
+            header->datastart != owner.view || header->dataend != header->datastart + owner.bytes ||
+            header->datalimit != header->dataend || !header->isContinuous()) {
+            error = "invalid descriptor view group";
+            return false;
+        }
+        offsets.push_back(header->data - header->datastart);
     }
     // Map before dropping the old view. Failure leaves the original fully
     // usable, including the original UMatData and delete-on-close handles.
@@ -216,9 +236,13 @@ bool ReopenIdleView(cv::Mat& image, std::string& error) {
         return false;
     }
     owner.view = fresh;
-    image.u->origdata = image.u->data = image.data = fresh;
-    image.datastart = fresh;
-    image.dataend = image.datalimit = fresh + owner.bytes;
+    data->origdata = data->data = fresh;
+    for (size_t i = 0; i < views.size(); ++i) {
+        auto& image = *views[i];
+        image.data = fresh + offsets[i];
+        image.datastart = fresh;
+        image.dataend = image.datalimit = fresh + owner.bytes;
+    }
     return true;
 }
 bool ResidentBytes(const cv::Mat& image, size_t& bytes, std::string& error) {

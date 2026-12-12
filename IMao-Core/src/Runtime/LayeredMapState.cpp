@@ -2,6 +2,8 @@
 #include "TextEncoding.h"
 #include "LatestTaskWorker.h"
 #include <memory>
+#include <map>
+#include "../Feature/Match/MappedDescriptorStorage.h"
 #include <thread>
 
 #include "../Diagnostics/Diagnostics.h"
@@ -31,7 +33,7 @@ struct Entry {
 };
 
 std::mutex stateMutex;
-std::shared_ptr<const std::vector<Entry>> entries = std::make_shared<const std::vector<Entry>>();
+std::shared_ptr<std::vector<Entry>> entries = std::make_shared<std::vector<Entry>>();
 Snapshot current;
 Scope scope;
 // A floor has to win `kSwitchFrames` classifications in a row before it is adopted, and
@@ -269,7 +271,7 @@ void Install(const std::filesystem::path& featureDataRoot, DescriptorStorage sto
     }
 
     std::lock_guard lock(stateMutex);
-    entries = std::make_shared<const std::vector<Entry>>(std::move(loaded));
+    entries = std::make_shared<std::vector<Entry>>(std::move(loaded));
     current = Snapshot{};
     pendingFloorId.clear();
     pendingCount = 0;
@@ -660,6 +662,29 @@ void ObserveMinimap(const ImageFeatureData& features, int scene, double x, doubl
     ApplyMinimap(features, scene, x, y);
 }
 
+// Called after the overlay and localization threads have exited. Leave the
+// index intact if a cancelled classifier still has its own immutable reference.
+void ReleaseSessionPages() {
+    std::lock_guard lock(stateMutex);
+    if (entries.use_count() != 1) {
+        Diagnostics::Record("floor-session-idle", "skipped=active-readers");
+        return;
+    }
+    std::map<cv::UMatData*, std::vector<cv::Mat*>> groups;
+    for (auto& entry : *entries) {
+        for (auto* view : {&entry.floor.features.imgDescriptors, &entry.floor.sampleFeatures.imgDescriptors})
+            if (MappedDescriptorStorage::IsMapped(*view)) groups[view->u].push_back(view);
+    }
+    size_t reopened = 0;
+    for (auto& [data, views] : groups) {
+        std::string error;
+        if (MappedDescriptorStorage::ReopenIdleViews(views, error)) reopened += data->size;
+        else Diagnostics::Record("floor-session-idle-error", error);
+    }
+    Diagnostics::Record("floor-session-idle", "sections=" + std::to_string(groups.size()) +
+        " reopenedLogicalBytes=" + std::to_string(reopened));
+}
+
 void CancelPending() {
     classifier.Cancel();
     lastAsyncSubmitAt = {};
@@ -876,7 +901,7 @@ MarkerRole RoleFor(const ItemDatas& item) {
 void Reset() {
     CancelPending();
     std::lock_guard lock(stateMutex);
-    entries = std::make_shared<const std::vector<Entry>>();
+    entries = std::make_shared<std::vector<Entry>>();
     current = Snapshot{};
     scope = Scope{};
     pendingFloorId.clear();
@@ -910,7 +935,7 @@ void SetEntriesForTest(int sceneId, std::vector<LayeredFloors::FloorEntry> floor
         loaded.push_back(std::move(entry));
     }
     std::lock_guard lock(stateMutex);
-    entries = std::make_shared<const std::vector<Entry>>(std::move(loaded));
+    entries = std::make_shared<std::vector<Entry>>(std::move(loaded));
     outsideFootprintSince = std::chrono::steady_clock::time_point{};
 }
 

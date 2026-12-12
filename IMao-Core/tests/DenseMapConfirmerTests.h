@@ -155,5 +155,12 @@ inline void TestDenseMapConfirmer(void (*check)(bool, const std::string&)) {
     check(!missing.available && !missing.accepted,
         "dense confirm stays inert when no reference imagery is installed");
 
+    check(DenseMapConfirmer::ReadCacheStorage().bytes > 0, "terrain tiles are cached during exploration");
+    DenseMapConfirmer::ReleaseSessionTiles();
+    check(DenseMapConfirmer::ReadCacheStorage().entries == 0, "stopping clears session terrain tiles");
+    const auto reopened = DenseMapConfirmer::Confirm(query, 1, prior, 1.0, root);
+    check(reopened.accepted, "a new session lazily reloads the reference tiles");
+    DenseMapConfirmer::ReleaseSessionTiles();
+
     fs::remove_all(root);
 }
