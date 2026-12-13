@@ -61,6 +61,9 @@ struct ImGui_ImplDX11_Data
     ID3D11InputLayout*          pInputLayout;
     ID3D11Buffer*               pVertexConstantBuffer;
     ID3D11PixelShader*          pPixelShader;
+    ID3D11PixelShader*          pAlpha8Shader;
+    bool                        PreferAlpha8Fonts;
+    bool                        Alpha8Uploaded;
     ID3D11SamplerState*         pFontSampler;
     ID3D11ShaderResourceView*   pFontTextureView;
     ID3D11RasterizerState*      pRasterizerState;
@@ -263,6 +266,7 @@ void ImGui_ImplDX11_RenderDrawData(ImDrawData* draw_data)
     int global_idx_offset = 0;
     int global_vtx_offset = 0;
     ImVec2 clip_off = draw_data->DisplayPos;
+    ID3D11PixelShader* activeShader = bd->pPixelShader;
     for (int n = 0; n < draw_data->CmdListsCount; n++)
     {
         const ImDrawList* draw_list = draw_data->CmdLists[n];
@@ -277,6 +281,7 @@ void ImGui_ImplDX11_RenderDrawData(ImDrawData* draw_data)
                     ImGui_ImplDX11_SetupRenderState(draw_data, device);
                 else
                     pcmd->UserCallback(draw_list, pcmd);
+                activeShader = nullptr;
             }
             else
             {
@@ -292,6 +297,13 @@ void ImGui_ImplDX11_RenderDrawData(ImDrawData* draw_data)
 
                 // Bind texture, Draw
                 ID3D11ShaderResourceView* texture_srv = (ID3D11ShaderResourceView*)pcmd->GetTexID();
+                if (bd->Alpha8Uploaded)
+                {
+                    ID3D11PixelShader* shader = texture_srv == bd->pFontTextureView ? bd->pAlpha8Shader : bd->pPixelShader;
+                    if (activeShader != shader)
+                        device->PSSetShader(shader, nullptr, 0);
+                    activeShader = shader;
+                }
                 device->PSSetShaderResources(0, 1, &texture_srv);
                 device->DrawIndexed(pcmd->ElemCount, pcmd->IdxOffset + global_idx_offset, pcmd->VtxOffset + global_vtx_offset);
             }
@@ -321,24 +333,30 @@ void ImGui_ImplDX11_RenderDrawData(ImDrawData* draw_data)
     device->IASetInputLayout(old.InputLayout); if (old.InputLayout) old.InputLayout->Release();
 }
 
-static void ImGui_ImplDX11_CreateFontsTexture()
+bool ImGui_ImplDX11_UsesAlpha8FontTexture()
+{
+    ImGui_ImplDX11_Data* bd = ImGui_ImplDX11_GetBackendData();
+    return bd && bd->Alpha8Uploaded;
+}
+
+static bool ImGui_ImplDX11_CreateFontsTexture()
 {
     // Build texture atlas
     ImGuiIO& io = ImGui::GetIO();
     ImGui_ImplDX11_Data* bd = ImGui_ImplDX11_GetBackendData();
     unsigned char* pixels;
     int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
-
-    // Upload texture to graphics system
+    const auto upload = [&](DXGI_FORMAT format, UINT pitch)
     {
+        if (!pixels || width <= 0 || height <= 0)
+            return false;
         D3D11_TEXTURE2D_DESC desc;
         ZeroMemory(&desc, sizeof(desc));
         desc.Width = width;
         desc.Height = height;
         desc.MipLevels = 1;
         desc.ArraySize = 1;
-        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.Format = format;
         desc.SampleDesc.Count = 1;
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -347,20 +365,38 @@ static void ImGui_ImplDX11_CreateFontsTexture()
         ID3D11Texture2D* pTexture = nullptr;
         D3D11_SUBRESOURCE_DATA subResource;
         subResource.pSysMem = pixels;
-        subResource.SysMemPitch = desc.Width * 4;
+        subResource.SysMemPitch = pitch;
         subResource.SysMemSlicePitch = 0;
-        bd->pd3dDevice->CreateTexture2D(&desc, &subResource, &pTexture);
-        IM_ASSERT(pTexture != nullptr);
+        if (FAILED(bd->pd3dDevice->CreateTexture2D(&desc, &subResource, &pTexture)))
+            return false;
 
         // Create texture view
         D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
         ZeroMemory(&srvDesc, sizeof(srvDesc));
-        srvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        srvDesc.Format = format;
         srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         srvDesc.Texture2D.MipLevels = desc.MipLevels;
         srvDesc.Texture2D.MostDetailedMip = 0;
-        bd->pd3dDevice->CreateShaderResourceView(pTexture, &srvDesc, &bd->pFontTextureView);
+        const HRESULT hr = bd->pd3dDevice->CreateShaderResourceView(pTexture, &srvDesc, &bd->pFontTextureView);
         pTexture->Release();
+        return SUCCEEDED(hr);
+    };
+
+    // Color information is known only after building the atlas. Avoid
+    // rebuilding a source that has no Alpha8 pixels left.
+    bd->Alpha8Uploaded = false;
+    if (bd->pAlpha8Shader && !io.Fonts->TexPixelsUseColors &&
+        (io.Fonts->TexPixelsAlpha8 || !io.Fonts->TexPixelsRGBA32))
+    {
+        io.Fonts->GetTexDataAsAlpha8(&pixels, &width, &height);
+        if (!io.Fonts->TexPixelsUseColors)
+            bd->Alpha8Uploaded = upload(DXGI_FORMAT_R8_UNORM, width);
+    }
+    if (!bd->Alpha8Uploaded)
+    {
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+        if (!upload(DXGI_FORMAT_R8G8B8A8_UNORM, width * 4))
+            return false;
     }
 
     // Store our identifier
@@ -371,16 +407,18 @@ static void ImGui_ImplDX11_CreateFontsTexture()
     // (64 MiB for the overlay's 4096-square atlas). Device recreation can
     // expand Alpha8 again without re-rasterizing fonts. Colored or RGBA-only
     // atlases must retain their original pixels to preserve their contents.
-    if (bd->pFontTextureView && !io.Fonts->TexPixelsUseColors && io.Fonts->TexPixelsAlpha8)
+    if (io.Fonts->TexPixelsRGBA32 && !io.Fonts->TexPixelsUseColors && io.Fonts->TexPixelsAlpha8)
     {
         ImGui::MemFree(io.Fonts->TexPixelsRGBA32);
         io.Fonts->TexPixelsRGBA32 = nullptr;
     }
+    return true;
 }
 
 static void ImGui_ImplDX11_DestroyFontsTexture()
 {
     ImGui_ImplDX11_Data* bd = ImGui_ImplDX11_GetBackendData();
+    bd->Alpha8Uploaded = false;
     if (bd->pFontTextureView)
     {
         bd->pFontTextureView->Release();
@@ -482,19 +520,26 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
             \
             float4 main(PS_INPUT input) : SV_Target\
             {\
-            float4 out_col = input.col * texture0.Sample(sampler0, input.uv); \
-            return out_col; \
+            return input.col * texture0.Sample(sampler0, input.uv); \
+            } \
+            float4 alpha8(PS_INPUT input) : SV_Target \
+            { \
+            return input.col * float4(1, 1, 1, texture0.Sample(sampler0, input.uv).r); \
             }";
 
-        ID3DBlob* pixelShaderBlob;
-        if (FAILED(D3DCompile(pixelShader, strlen(pixelShader), nullptr, nullptr, nullptr, "main", "ps_4_0", 0, 0, &pixelShaderBlob, nullptr)))
-            return false; // NB: Pass ID3DBlob* pErrorBlob to D3DCompile() to get error showing in (const char*)pErrorBlob->GetBufferPointer(). Make sure to Release() the blob!
-        if (bd->pd3dDevice->CreatePixelShader(pixelShaderBlob->GetBufferPointer(), pixelShaderBlob->GetBufferSize(), nullptr, &bd->pPixelShader) != S_OK)
+        const auto createShader = [&](const char* entry, ID3D11PixelShader** output)
         {
-            pixelShaderBlob->Release();
+            ID3DBlob* blob = nullptr;
+            if (FAILED(D3DCompile(pixelShader, strlen(pixelShader), nullptr, nullptr, nullptr, entry, "ps_4_0", 0, 0, &blob, nullptr)))
+                return false;
+            const HRESULT hr = bd->pd3dDevice->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, output);
+            blob->Release();
+            return SUCCEEDED(hr);
+        };
+        if (!createShader("main", &bd->pPixelShader))
             return false;
-        }
-        pixelShaderBlob->Release();
+        if (bd->PreferAlpha8Fonts && !createShader("alpha8", &bd->pAlpha8Shader))
+            bd->pAlpha8Shader = nullptr; // Use the normal RGBA upload.
     }
 
     // Create the blending setup
@@ -554,9 +599,7 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
         bd->pd3dDevice->CreateSamplerState(&desc, &bd->pFontSampler);
     }
 
-    ImGui_ImplDX11_CreateFontsTexture();
-
-    return true;
+    return ImGui_ImplDX11_CreateFontsTexture();
 }
 
 void    ImGui_ImplDX11_InvalidateDeviceObjects()
@@ -574,12 +617,13 @@ void    ImGui_ImplDX11_InvalidateDeviceObjects()
     if (bd->pDepthStencilState)     { bd->pDepthStencilState->Release(); bd->pDepthStencilState = nullptr; }
     if (bd->pRasterizerState)       { bd->pRasterizerState->Release(); bd->pRasterizerState = nullptr; }
     if (bd->pPixelShader)           { bd->pPixelShader->Release(); bd->pPixelShader = nullptr; }
+    if (bd->pAlpha8Shader)          { bd->pAlpha8Shader->Release(); bd->pAlpha8Shader = nullptr; }
     if (bd->pVertexConstantBuffer)  { bd->pVertexConstantBuffer->Release(); bd->pVertexConstantBuffer = nullptr; }
     if (bd->pInputLayout)           { bd->pInputLayout->Release(); bd->pInputLayout = nullptr; }
     if (bd->pVertexShader)          { bd->pVertexShader->Release(); bd->pVertexShader = nullptr; }
 }
 
-bool    ImGui_ImplDX11_Init(ID3D11Device* device, ID3D11DeviceContext* device_context)
+bool    ImGui_ImplDX11_Init(ID3D11Device* device, ID3D11DeviceContext* device_context, bool preferAlpha8Fonts)
 {
     ImGuiIO& io = ImGui::GetIO();
     IMGUI_CHECKVERSION();
@@ -587,6 +631,7 @@ bool    ImGui_ImplDX11_Init(ID3D11Device* device, ID3D11DeviceContext* device_co
 
     // Setup backend capabilities flags
     ImGui_ImplDX11_Data* bd = IM_NEW(ImGui_ImplDX11_Data)();
+    bd->PreferAlpha8Fonts = preferAlpha8Fonts;
     io.BackendRendererUserData = (void*)bd;
     io.BackendRendererName = "imgui_impl_dx11";
     io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;  // We can honor the ImDrawCmd::VtxOffset field, allowing for large meshes.

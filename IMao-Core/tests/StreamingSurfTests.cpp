@@ -59,6 +59,14 @@ int main(int argc,char**) {
                 if(argc>1)reference->detectAndCompute(gray,cv::noArray(),after.imgKeypoints,after.imgDescriptors);
                 else ExtractViewportSurf(gray,after.imgKeypoints,after.imgDescriptors,{},&measured);
                 check(Equal(before,after),"keypoint fields/order and descriptor bytes equal stock SURF");
+                if (size == cv::Size(4096,2016)) {
+                    // The 2x viewport used to keep a 31.5 MiB integral alive with
+                    // the Hessian bands, then with the output descriptors.
+                    const size_t limit = 22u * 1024 * 1024;
+                    check(measured.detectorScratchBytes <= limit, "2x viewport detector fits in 22 MiB");
+                    check(allocator.Peak()-live <= std::max(limit, after.imgDescriptors.total() *
+                        after.imgDescriptors.elemSize() + 65536), "large integral and descriptors never overlap");
+                }
                 check(allocator.Peak()-live<=gray.total()*36+after.imgDescriptors.total()*after.imgDescriptors.elemSize(),
                     "detector scratch stays below full-pyramid allocation");
                 const size_t compactScratch = gray.total()*15 + size_t(gray.rows+1)*(gray.cols+1)*sizeof(int);
@@ -92,6 +100,15 @@ int main(int argc,char**) {
             check(Equal(expected, actual), "odd strides, row seams and SIMD tail match stock SURF");
         }
         cv::Mat input(560,560,CV_8UC1);cv::RNG(17).fill(input,cv::RNG::UNIFORM,0,256);
+        for (const int height : {801, 1025, 1537, 2161}) {
+            cv::Mat backing(height + 4, 639, CV_8U);
+            cv::RNG(71 + height).fill(backing, cv::RNG::UNIFORM, 0, 256);
+            const auto gray = backing(cv::Rect(3, 1, 631, height));
+            ImageFeatureData expected, actual;
+            reference->detectAndCompute(gray, cv::noArray(), expected.imgKeypoints, expected.imgDescriptors);
+            ExtractViewportSurf(gray, actual.imgKeypoints, actual.imgDescriptors);
+            check(Equal(expected,actual), "tall odd-stride images preserve features across integral boundaries");
+        }
         for(int cancelAt:{1,4,13,28,35}) {
             const auto live=allocator.Live();
             std::vector<cv::KeyPoint> points;cv::Mat descriptors;int calls=0;bool cancelled=false;

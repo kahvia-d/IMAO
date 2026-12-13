@@ -441,7 +441,7 @@ int ImGuiOverWindows::start()
     // Setup Platform/Renderer backends
     platformReady = ImGui_ImplWin32_Init(overWindowsHwnd);
     if (!platformReady) return 1;
-    rendererReady = ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+    rendererReady = ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext, true);
     if (!rendererReady) stopFlag = true;
 
     // Load Fonts
@@ -499,7 +499,8 @@ int ImGuiOverWindows::start()
         " height=" + std::to_string(fontAtlas->TexHeight) +
         " alphaBytes=" + std::to_string(fontAtlas->TexPixelsAlpha8 ? atlasPixels : 0) +
         " rgbaRetainedBytes=" + std::to_string(fontAtlas->TexPixelsRGBA32 ? atlasPixels * 4 : 0) +
-        " rgbaUploadBytes=" + std::to_string(atlasPixels * 4) +
+        " rgbaUploadBytes=" + std::to_string(ImGui_ImplDX11_UsesAlpha8FontTexture() ? 0 : atlasPixels * 4) +
+        " alphaUploadBytes=" + std::to_string(ImGui_ImplDX11_UsesAlpha8FontTexture() ? atlasPixels : 0) +
         " fontSourceBytes=" + std::to_string(fontSourceBytes) +
         " glyphCapacityBytes=" + std::to_string(glyphBytes) +
         " colors=" + std::to_string(fontAtlas->TexPixelsUseColors));
@@ -763,7 +764,7 @@ int ImGuiOverWindows::start()
                     stopFlag = true;
                     break;
                 }
-                rendererReady = ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+                rendererReady = ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext, true);
                 if (!rendererReady) { stopFlag = true; break; }
             }
             // Recreated devices must also pass readback before any NewFrame.

@@ -254,7 +254,7 @@ interpolateKeypoint( float N9[3][9], int dx, int dy, int ds, KeyPoint& kpt )
 
 // Only the layer-local maxima routine is retained from the original invoker.
 struct SURFFindInvoker {
-    static void findMaximaInLayer(const Mat& sum, const Mat& mask_sum,
+    static void findMaximaInLayer(Size image, const Mat& mask_sum,
         const std::vector<Mat>& dets, const std::vector<Mat>& traces,
         const std::vector<int>& sizes, std::vector<KeyPoint>& keypoints,
         int octave, int layer, float hessianThreshold, int sampleStep, Range band, int firstRow);
@@ -268,7 +268,7 @@ Mutex SURFFindInvoker::findMaximaInLayer_m;
  * Find the maxima in the determinant of the Hessian in a layer of the
  * scale-space pyramid
  */
-void SURFFindInvoker::findMaximaInLayer( const Mat& sum, const Mat& mask_sum,
+void SURFFindInvoker::findMaximaInLayer( Size image, const Mat& mask_sum,
                    const std::vector<Mat>& dets, const std::vector<Mat>& traces,
                    const std::vector<int>& sizes, std::vector<KeyPoint>& keypoints,
                    int octave, int layer, float hessianThreshold, int sampleStep, Range band, int firstRow )
@@ -280,9 +280,9 @@ void SURFFindInvoker::findMaximaInLayer( const Mat& sum, const Mat& mask_sum,
 
     int size = sizes[layer];
 
-    // The integral image 'sum' is one pixel bigger than the source image
-    int layer_rows = (sum.rows-1)/sampleStep;
-    int layer_cols = (sum.cols-1)/sampleStep;
+    // Neighbourhood margins and keypoints are in full-image coordinates.
+    int layer_rows = image.height/sampleStep;
+    int layer_cols = image.width/sampleStep;
 
     // Ignore pixels without a 3x3x3 neighbourhood in the layer above
     int margin = (sizes[layer+1]/2)/sampleStep+1;
@@ -386,49 +386,17 @@ struct KeypointGreater
     }
 };
 
-static const float SURF_ORI_SIGMA = 2.5f;
 static const float SURF_DESC_SIGMA = 3.3f;
-static const int SURF_ORI_SEARCH_INC = 5;
 
+// This viewport extractor always uses upright SURF. The descriptor reads
+// grayscale pixels only, so the detector can release the integral first.
 struct SURFInvoker : ParallelLoopBody
 {
-    enum { ORI_RADIUS = 6, ORI_WIN = 60, PATCH_SZ = 20 };
+    enum { PATCH_SZ = 20 };
 
-    SURFInvoker( const Mat& _img, const Mat& _sum,
-                 std::vector<KeyPoint>& _keypoints, Mat& _descriptors,
-                 bool _extended, bool _upright )
+    SURFInvoker(const Mat& image, std::vector<KeyPoint>& points, Mat& output)
+        : img(&image), keypoints(&points), descriptors(&output), DW(PATCH_SZ*PATCH_SZ)
     {
-        keypoints = &_keypoints;
-        descriptors = &_descriptors;
-        img = &_img;
-        sum = &_sum;
-        extended = _extended;
-        upright = _upright;
-
-        // Simple bound for number of grid points in circle of radius ORI_RADIUS
-        const int nOriSampleBound = (2*ORI_RADIUS+1)*(2*ORI_RADIUS+1);
-
-        // Allocate arrays
-        apt.resize(nOriSampleBound);
-        aptw.resize(nOriSampleBound);
-        DW.resize(PATCH_SZ*PATCH_SZ);
-
-        /* Coordinates and weights of samples used to calculate orientation */
-        Mat G_ori = getGaussianKernel( 2*ORI_RADIUS+1, SURF_ORI_SIGMA, CV_32F );
-        nOriSamples = 0;
-        for( int i = -ORI_RADIUS; i <= ORI_RADIUS; i++ )
-        {
-            for( int j = -ORI_RADIUS; j <= ORI_RADIUS; j++ )
-            {
-                if( i*i + j*j <= ORI_RADIUS*ORI_RADIUS )
-                {
-                    apt[nOriSamples] = Point(i,j);
-                    aptw[nOriSamples++] = G_ori.at<float>(i+ORI_RADIUS,0) * G_ori.at<float>(j+ORI_RADIUS,0);
-                }
-            }
-        }
-        CV_Assert( nOriSamples <= nOriSampleBound );
-
         /* Gaussian used to weight descriptor samples */
         Mat G_desc = getGaussianKernel( PATCH_SZ, SURF_DESC_SIGMA, CV_32F );
         for( int i = 0; i < PATCH_SZ; i++ )
@@ -440,16 +408,6 @@ struct SURFInvoker : ParallelLoopBody
 
     void operator()(const Range& range) const CV_OVERRIDE
     {
-        /* X and Y gradient wavelet data */
-        const int NX=2, NY=2;
-        const int dx_s[NX][5] = {{0, 0, 2, 4, -1}, {2, 0, 4, 4, 1}};
-        const int dy_s[NY][5] = {{0, 0, 4, 2, 1}, {0, 2, 4, 4, -1}};
-
-        // Optimisation is better using nOriSampleBound than nOriSamples for
-        // array lengths.  Maybe because it is a constant known at compile time
-        const int nOriSampleBound =(2*ORI_RADIUS+1)*(2*ORI_RADIUS+1);
-
-        float X[nOriSampleBound], Y[nOriSampleBound], angle[nOriSampleBound];
         uchar PATCH[PATCH_SZ+1][PATCH_SZ+1];
         float DX[PATCH_SZ][PATCH_SZ], DY[PATCH_SZ][PATCH_SZ];
         Mat _patch(PATCH_SZ+1, PATCH_SZ+1, CV_8U, PATCH);
@@ -467,9 +425,8 @@ struct SURFInvoker : ParallelLoopBody
 
         for( k = k1; k < k2; k++ )
         {
-            int i, j, kk, nangle;
+            int i, j, kk;
             float* vec;
-            SurfHF dx_t[NX], dy_t[NY];
             KeyPoint& kp = (*keypoints)[k];
             float size = kp.size;
             Point2f center = kp.pt;
@@ -481,7 +438,7 @@ struct SURFInvoker : ParallelLoopBody
              We ensure the gradient wavelet size is even to ensure the
              wavelet pattern is balanced and symmetric around its center */
             int grad_wav_size = 2*cvRound( 2*s );
-            if( sum->rows < grad_wav_size || sum->cols < grad_wav_size )
+            if( img->rows + 1 < grad_wav_size || img->cols + 1 < grad_wav_size )
             {
                 /* when grad_wav_size is too big,
                  * the sampling of gradient will be meaningless
@@ -490,61 +447,7 @@ struct SURFInvoker : ParallelLoopBody
                 continue;
             }
 
-            float descriptor_dir = 360.f - 90.f;
-            if (upright == 0)
-            {
-                resizeHaarPattern( dx_s, dx_t, NX, 4, grad_wav_size, sum->cols );
-                resizeHaarPattern( dy_s, dy_t, NY, 4, grad_wav_size, sum->cols );
-                for( kk = 0, nangle = 0; kk < nOriSamples; kk++ )
-                {
-                    int x = cvRound( center.x + apt[kk].x*s - (float)(grad_wav_size-1)/2 );
-                    int y = cvRound( center.y + apt[kk].y*s - (float)(grad_wav_size-1)/2 );
-                    if( y < 0 || y >= sum->rows - grad_wav_size ||
-                        x < 0 || x >= sum->cols - grad_wav_size )
-                        continue;
-                    const int* ptr = &sum->at<int>(y, x);
-                    float vx = calcHaarPattern( ptr, dx_t, 2 );
-                    float vy = calcHaarPattern( ptr, dy_t, 2 );
-                    X[nangle] = vx*aptw[kk];
-                    Y[nangle] = vy*aptw[kk];
-                    nangle++;
-                }
-                if( nangle == 0 )
-                {
-                    // No gradient could be sampled because the keypoint is too
-                    // near too one or more of the sides of the image. As we
-                    // therefore cannot find a dominant direction, we skip this
-                    // keypoint and mark it for later deletion from the sequence.
-                    kp.size = -1;
-                    continue;
-                }
-
-                phase( Mat(1, nangle, CV_32F, X), Mat(1, nangle, CV_32F, Y), Mat(1, nangle, CV_32F, angle), true );
-
-                float bestx = 0, besty = 0, descriptor_mod = 0;
-                for( i = 0; i < 360; i += SURF_ORI_SEARCH_INC )
-                {
-                    float sumx = 0, sumy = 0, temp_mod;
-                    for( j = 0; j < nangle; j++ )
-                    {
-                        int d = std::abs(cvRound(angle[j]) - i);
-                        if( d < ORI_WIN/2 || d > 360-ORI_WIN/2 )
-                        {
-                            sumx += X[j];
-                            sumy += Y[j];
-                        }
-                    }
-                    temp_mod = sumx*sumx + sumy*sumy;
-                    if( temp_mod > descriptor_mod )
-                    {
-                        descriptor_mod = temp_mod;
-                        bestx = sumx;
-                        besty = sumy;
-                    }
-                }
-                descriptor_dir = fastAtan2( -besty, bestx );
-            }
-            kp.angle = descriptor_dir;
+            kp.angle = 270.f;
             if( !descriptors || !descriptors->data )
                 continue;
 
@@ -553,78 +456,7 @@ struct SURFInvoker : ParallelLoopBody
             CV_Assert( imaxSize >= win_size );
             Mat win(win_size, win_size, CV_8U, winbuf.data());
 
-            if( !upright )
             {
-                descriptor_dir *= (float)(CV_PI/180);
-                float sin_dir = -std::sin(descriptor_dir);
-                float cos_dir =  std::cos(descriptor_dir);
-
-                /* Subpixel interpolation version (slower). Subpixel not required since
-                the pixels will all get averaged when we scale down to 20 pixels */
-                /*
-                float w[] = { cos_dir, sin_dir, center.x,
-                -sin_dir, cos_dir , center.y };
-                CvMat W = cvMat(2, 3, CV_32F, w);
-                cvGetQuadrangleSubPix( img, &win, &W );
-                */
-
-                float win_offset = -(float)(win_size-1)/2;
-                float start_x = center.x + win_offset*cos_dir + win_offset*sin_dir;
-                float start_y = center.y - win_offset*sin_dir + win_offset*cos_dir;
-                uchar* WIN = win.data;
-#if 0
-                // Nearest neighbour version (faster)
-                for( i = 0; i < win_size; i++, start_x += sin_dir, start_y += cos_dir )
-                {
-                    float pixel_x = start_x;
-                    float pixel_y = start_y;
-                    for( j = 0; j < win_size; j++, pixel_x += cos_dir, pixel_y -= sin_dir )
-                    {
-                        int x = std::min(std::max(cvRound(pixel_x), 0), img->cols-1);
-                        int y = std::min(std::max(cvRound(pixel_y), 0), img->rows-1);
-                        WIN[i*win_size + j] = img->at<uchar>(y, x);
-                    }
-                }
-#else
-                int ncols1 = img->cols-1, nrows1 = img->rows-1;
-                size_t imgstep = img->step;
-                for( i = 0; i < win_size; i++, start_x += sin_dir, start_y += cos_dir )
-                {
-                    double pixel_x = start_x;
-                    double pixel_y = start_y;
-                    for( j = 0; j < win_size; j++, pixel_x += cos_dir, pixel_y -= sin_dir )
-                    {
-                        int ix = cvFloor(pixel_x), iy = cvFloor(pixel_y);
-                        if( (unsigned)ix < (unsigned)ncols1 &&
-                            (unsigned)iy < (unsigned)nrows1 )
-                        {
-                            float a = (float)(pixel_x - ix), b = (float)(pixel_y - iy);
-                            const uchar* imgptr = &img->at<uchar>(iy, ix);
-                            WIN[i*win_size + j] = (uchar)
-                                cvRound(imgptr[0]*(1.f - a)*(1.f - b) +
-                                        imgptr[1]*a*(1.f - b) +
-                                        imgptr[imgstep]*(1.f - a)*b +
-                                        imgptr[imgstep+1]*a*b);
-                        }
-                        else
-                        {
-                            int x = std::min(std::max(cvRound(pixel_x), 0), ncols1);
-                            int y = std::min(std::max(cvRound(pixel_y), 0), nrows1);
-                            WIN[i*win_size + j] = img->at<uchar>(y, x);
-                        }
-                    }
-                }
-#endif
-            }
-            else
-            {
-                // extract rect - slightly optimized version of the code above
-                // TODO: find faster code, as this is simply an extract rect operation,
-                //       e.g. by using cvGetSubRect, problem is the border processing
-                // descriptor_dir == 90 grad
-                // sin_dir == 1
-                // cos_dir == 0
-
                 float win_offset = -(float)(win_size-1)/2;
                 int start_x = cvRound(center.x + win_offset);
                 int start_y = cvRound(center.y - win_offset);
@@ -728,22 +560,15 @@ struct SURFInvoker : ParallelLoopBody
 
     // Parameters
     const Mat* img;
-    const Mat* sum;
     std::vector<KeyPoint>* keypoints;
     Mat* descriptors;
-    bool extended;
-    bool upright;
-
-    // Pre-calculated values
-    int nOriSamples;
-    std::vector<Point> apt;
-    std::vector<float> aptw;
+    static constexpr bool extended = true;
     std::vector<float> DW;
 };
 
 
 // Avoid launching another OpenCV parallel region for every layer in every
-// band. One dispatch per phase, with the caller and at most three helpers.
+// band. A strip uses the caller and at most three helpers.
 static unsigned ViewportWorkers(unsigned chunks) {
     return std::min({4u, std::max(1u, std::thread::hardware_concurrency()), chunks});
 }
@@ -788,21 +613,24 @@ static void RunViewportChunks(int chunks, unsigned workerCount,
     if (failure) std::rethrow_exception(failure);
 }
 
-static void DetectViewportSurf(const Mat& sum, std::vector<KeyPoint>& points,
+static void DetectViewportSurf(const Mat& gray, std::vector<KeyPoint>& points,
     const std::function<bool()>& interrupted, ViewportSurfStatistics* statistics) {
     // Each band needs one neighbouring row on either side to find 3x3x3
     // maxima. Emit only interior rows. All Haar offsets stay image-relative.
     constexpr int bandHeight = 32;
-    const int height = sum.rows - 1, width = sum.cols - 1;
+    const int height = gray.rows, width = gray.cols;
     const int bufferRows = std::min(height, bandHeight + 2);
     const unsigned workerCount = ViewportWorkers(height / bufferRows);
-    struct Band { int octave; Range rows; };
-    std::vector<Band> bands;
-    for (int octave = 0; octave < 4; ++octave) {
-        const int rows = height >> octave;
-        for (int y = 0; y < rows; y += bandHeight)
-            bands.push_back({octave, Range(y, std::min(rows, y + bandHeight))});
-    }
+    // One rolling integral. Finish all octaves in a strip before recycling
+    // rows. A 33*8 kernel, one adjacent sample and rounding to a multiple
+    // of 8 require 144 pixels on either side of the strip.
+    constexpr int stripHeight = 512, halo = 144;
+    static_assert(stripHeight % (bandHeight * 8) == 0 && halo % 8 == 0);
+    static_assert(halo >= (SURF_HAAR_SIZE0 + 4 * SURF_HAAR_SIZE_INC) * 4 + 8);
+    const int capacity = std::min(height, stripHeight + 2 * halo);
+    Mat integralRows(capacity + 1, width + 1, CV_32S);
+    Mat carry;
+    if (capacity < height) carry.create(1, width + 1, CV_32S);
 
     struct Layers {
         std::vector<Mat> dets = std::vector<Mat>(3);
@@ -810,7 +638,7 @@ static void DetectViewportSurf(const Mat& sum, std::vector<KeyPoint>& points,
         std::vector<int> sizes = std::vector<int>(3);
     };
     std::vector<Layers> buffers(workerCount);
-    size_t held = sum.total() * sum.elemSize();
+    size_t held = (integralRows.total() + carry.total()) * sizeof(int);
     for (auto& layers : buffers) {
         for (auto& m : layers.dets) { m.create(bufferRows, width, CV_32F); held += m.total() * m.elemSize(); }
         for (auto& m : layers.traces) { m.create(bufferRows, width, CV_8S); held += m.total() * m.elemSize(); }
@@ -820,34 +648,70 @@ static void DetectViewportSurf(const Mat& sum, std::vector<KeyPoint>& points,
         statistics->detectorScratchBytes = held;
     }
 
-    RunViewportChunks(static_cast<int>(bands.size()), workerCount, interrupted, [&](unsigned worker, int chunk) {
-        const auto& [octave, band] = bands[chunk];
-        auto& [dets, traces, sizes] = buffers[worker];
-        const int step = 1 << octave;
-        const int firstRow = std::max(0, band.start - 1);
-        for (int layer = 0; layer < 5; ++layer) {
-            const int slot = std::min(2, layer);
-            if (layer >= 3) {
-                std::rotate(dets.begin(), dets.begin()+1, dets.end());
-                std::rotate(traces.begin(), traces.begin()+1, traces.end());
-                std::rotate(sizes.begin(), sizes.begin()+1, sizes.end());
-            }
-            sizes[slot] = (SURF_HAAR_SIZE0 + SURF_HAAR_SIZE_INC * layer) << octave;
-            calcLayerDetAndTraceSign(sum, sizes[slot], step, dets[slot], traces[slot], firstRow);
-            if (layer >= 2) {
-                SURFFindInvoker::findMaximaInLayer(sum, Mat{}, dets, traces, sizes, points,
-                    octave, 1, 100.f, step, band, firstRow);
+    struct Band { int octave; Range rows; };
+    std::vector<Band> bands;
+    int previousTop = 0, filled = 0;
+    const int stride = capacity == height ? height : stripHeight;
+    for (int y = 0; y < height; y += stride) {
+        const int top = std::max(0, y - halo);
+        const int bottom = std::min(height, y + stride + halo);
+        Mat sum = integralRows.rowRange(0, bottom - top + 1);
+        if (y == 0) {
+            integral(gray.rowRange(0, bottom), sum, CV_32S);
+        } else {
+            // Keep the shared prefix rows. OpenCV starts each extension at
+            // zero, so add back its original first row, modulo 2^32.
+            const int overlap = filled - top;
+            std::memmove(sum.data, integralRows.ptr(top - previousTop),
+                (overlap + 1) * sum.step[0]);
+            if (bottom > filled) {
+                sum.row(overlap).copyTo(carry);
+                Mat suffix = sum.rowRange(overlap, sum.rows);
+                integral(gray.rowRange(filled, bottom), suffix, CV_32S);
+                const auto* offset = carry.ptr<unsigned>();
+                for (int r = 0; r < suffix.rows; ++r) {
+                    auto* row = suffix.ptr<unsigned>(r);
+                    for (int x = 0; x <= width; ++x) row[x] += offset[x];
+                }
             }
         }
-    });
+        previousTop = top;
+        filled = bottom;
+        bands.clear();
+        for (int octave = 0; octave < 4; ++octave) {
+            const int end = std::min(height, y + stride) >> octave;
+            for (int row = y >> octave; row < end; row += bandHeight)
+                bands.push_back({octave, Range(row, std::min(end, row + bandHeight))});
+        }
+        RunViewportChunks(static_cast<int>(bands.size()), workerCount, interrupted, [&](unsigned worker, int chunk) {
+            const auto& [octave, band] = bands[chunk];
+            auto& [dets, traces, sizes] = buffers[worker];
+            const int step = 1 << octave;
+            const int firstRow = std::max(0, band.start - 1);
+            for (int layer = 0; layer < 5; ++layer) {
+                const int slot = std::min(2, layer);
+                if (layer >= 3) {
+                    std::rotate(dets.begin(), dets.begin()+1, dets.end());
+                    std::rotate(traces.begin(), traces.begin()+1, traces.end());
+                    std::rotate(sizes.begin(), sizes.begin()+1, sizes.end());
+                }
+                sizes[slot] = (SURF_HAAR_SIZE0 + SURF_HAAR_SIZE_INC * layer) << octave;
+                calcLayerDetAndTraceSign(sum, sizes[slot], step, dets[slot], traces[slot], firstRow - top / step);
+                if (layer >= 2) {
+                    SURFFindInvoker::findMaximaInLayer(gray.size(), Mat{}, dets, traces, sizes, points,
+                        octave, 1, 100.f, step, band, firstRow);
+                }
+            }
+        });
+    }
 }
 
-static void DescribeViewportSurf(const Mat& gray, const Mat& sum, std::vector<KeyPoint>& points,
+static void DescribeViewportSurf(const Mat& gray, std::vector<KeyPoint>& points,
     Mat& descriptors, const std::function<bool()>& interrupted,
     ViewportSurfStatistics* statistics) {
     if (points.empty()) return;
     descriptors.create(static_cast<int>(points.size()), 128, CV_32F);
-    const SURFInvoker describe(gray, sum, points, descriptors, true, true);
+    const SURFInvoker describe(gray, points, descriptors);
     constexpr int chunkSize = 32;
     const int chunks = static_cast<int>((points.size() + chunkSize - 1) / chunkSize);
     const unsigned workerCount = ViewportWorkers(chunks);
@@ -924,16 +788,14 @@ void ExtractViewportSurf(const cv::Mat& gray, std::vector<cv::KeyPoint>& points,
     const auto started = std::chrono::steady_clock::now();
     std::vector<cv::KeyPoint> found;
     checkpoint();
-    cv::Mat sum;
-    cv::integral(gray, sum, CV_32S);
-    DetectViewportSurf(sum, found, interrupted, statistics);
+    DetectViewportSurf(gray, found, interrupted, statistics);
     checkpoint();
     std::sort(found.begin(),found.end(),KeypointGreater());
     // 贴合大地图 2:1 宽屏比例的 8×4 网格分桶 Top-K：稀疏图（点数 <= maxKeypoints）不触发裁剪。
     if (maxKeypoints > 0) PruneKeypointsGrid(found, gray.size(), 8, 4, maxKeypoints);
     const auto detected = std::chrono::steady_clock::now();
     cv::Mat computed;
-    DescribeViewportSurf(gray,sum,found,computed,interrupted,statistics);
+    DescribeViewportSurf(gray,found,computed,interrupted,statistics);
     checkpoint();
     if (statistics) {
         statistics->detectMilliseconds = std::chrono::duration<double,std::milli>(detected-started).count();

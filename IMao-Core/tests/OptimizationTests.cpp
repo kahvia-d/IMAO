@@ -1215,6 +1215,17 @@ void TestFramePublication() {
     frame.minimapMarkers.markers.push_back({"point", "type", {}, {}, false, {8, 1, "floor", "level"}});
     channel.Publish(frame);
     const auto retained = channel.Read();
+    {
+        PresentedOverlayFrame display{retained, {1.25, {4, 7}}, true, false, frame.capturedAt,
+            std::make_shared<CapturedFrame>()};
+        std::weak_ptr<const CapturedFrame> pixels = display.capture;
+        const auto gesture = display.ForPlanning();
+        Expect(gesture.source == retained && gesture.motion.scale == 1.25 &&
+            gesture.motion.offset.x == 4 && gesture.presentedAt == frame.capturedAt &&
+            gesture.mapVisible && display.capture != nullptr, "planning keeps the displayed transform and original timestamp");
+        display.capture.reset();
+        Expect(pixels.expired(), "a pending planning gesture does not retain the last map capture");
+    }
     std::atomic_bool torn{false};
     std::thread writer([&] {
         for (uint64_t i = 2; i < 10000; ++i) {

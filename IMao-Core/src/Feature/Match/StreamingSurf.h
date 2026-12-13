@@ -5,7 +5,7 @@
 #include <cstdint>
 
 struct ViewportSurfStatistics {
-    // Integral image + live float Hessian determinants/int8 trace signs only.
+    // Rolling integral (including its carry row) + live Hessian determinants/trace signs.
     // Excludes caller pixels, descriptors, keypoints and library/parallel overhead.
     size_t detectorScratchBytes = 0;
     double detectMilliseconds = 0;
@@ -16,7 +16,8 @@ struct ViewportSurfStatistics {
     int descriptorMaxWindow = 0;
 };
 
-// Same CPU SURF(100,4,3,true,true), with bands of three adjacent Hessian layers.
+// Same CPU SURF(100,4,3,true,true). All octaves share one rolling integral,
+// released before description. Each worker holds three adjacent Hessian bands.
 // Trace storage keeps only the sign consumed by keypoint class_id.
 // No mask, scale omission, feature pruning or changed descriptor arithmetic.
 // Input is the same grayscale conversion used by FeatureMatch. On cancellation,

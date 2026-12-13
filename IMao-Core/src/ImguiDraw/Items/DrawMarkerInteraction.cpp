@@ -1641,7 +1641,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
     currentBinding.candidates = std::move(eligible.onCanvas); currentBinding.positions = std::move(eligible.canvasPositions);
     for (const auto& item : planning.selected) currentBinding.selectedKeys.insert(AutoRoute::Key(item));
     if (presented && presented->source) {
-        currentBinding.presented = *presented;
+        currentBinding.presented = presented->ForPlanning();
         currentBinding.valid = presented->Fresh() && presented->mapVisible && frame.filterRevision == DrawItemBase::MarkerFilterRevision() &&
             presented->source->viewportScene == sceneId && presented->source->mapMotion.pixelsPerUnit > 0 &&
             std::isfinite(presented->motion.scale) && presented->motion.scale > 0 &&

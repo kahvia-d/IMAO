@@ -3,6 +3,7 @@
 #include <opencv2/imgproc.hpp>
 #include <chrono>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,24 @@ int main(int argc, char** argv) {
         auto noCursor = map.clone();
         cv::rectangle(noCursor, ringPatch, cv::Scalar(70, 90, 80), cv::FILLED);
         Case("controller map without cursor retains real map and teleport icons", noCursor, false);
+        {
+            struct Frame { CapturePixels image; RECT clientRect; };
+            GamepadMapCursorCache<Frame> cache;
+            const RECT client{0, 0, map.cols, map.rows};
+            cv::Mat pixels;
+            cv::cvtColor(map, pixels, cv::COLOR_BGR2BGRA);
+            auto capture = std::make_shared<const Frame>(Frame{pixels, client});
+            std::weak_ptr<const Frame> original = capture;
+            Check(cache.Read(capture).visible && cache.Read(capture).visible,
+                "repeated cursor requests keep the result for the displayed frame");
+            capture.reset();
+            Check(original.expired() && pixels.u->refcount == 1,
+                "cursor cache releases the last 2K frame when presentation ends");
+            // A returned pool slot can carry different pixels at the same address.
+            cv::cvtColor(noCursor, pixels, cv::COLOR_BGR2BGRA);
+            auto next = std::make_shared<const Frame>(Frame{pixels, client});
+            Check(!cache.Read(next).visible, "a reused capture buffer requires a new cursor verdict");
+        }
         auto covered = map.clone();
         cv::rectangle(covered, {center.x, center.y - 58, 58, 116}, cv::Scalar(18, 25, 32), cv::FILLED);
         Case("half ring obscured by an opaque panel", covered, false);

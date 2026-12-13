@@ -108,6 +108,11 @@ struct PresentedOverlayFrame {
     // Exact current pixels to which motion attached the rendered marker layout.
     // Kept last among data members for existing aggregate initializers.
     std::shared_ptr<const CapturedFrame> capture;
+    // Planning gestures project coordinates through the original overlay.
+    // Only the live cursor detector needs the corresponding game pixels.
+    PresentedOverlayFrame ForPlanning() const {
+        return {source, motion, mapVisible, minimapVisible, presentedAt, {}};
+    }
     bool Fresh() const {
         return source && source->Fresh() &&
             std::chrono::steady_clock::now() - presentedAt < std::chrono::milliseconds(100);

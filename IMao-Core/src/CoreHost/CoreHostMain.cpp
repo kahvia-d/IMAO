@@ -331,8 +331,7 @@ GamepadContextRead ReadGamepadContext() {
 
 GamepadCursorTargets::View ReadCursorTargets(const GamepadContextRead& current) {
     static std::mutex detectorMutex;
-    static std::shared_ptr<const CapturedFrame> detectedCapture;
-    static GamepadMapCursorDetection detection;
+    static GamepadMapCursorCache<CapturedFrame> cursorCache;
     std::scoped_lock detectorLock(detectorMutex);
     auto& targets = GamepadCursorTargets::Shared();
     auto& geometry = GamepadCursorGeometry::Shared();
@@ -349,11 +348,7 @@ GamepadCursorTargets::View ReadCursorTargets(const GamepadContextRead& current) 
         if (!frame || !frame->capture || !frame->evidence.frameValid || !GamepadCursorTargets::FreshFrame(frame->evidence)) {
             targets.Clear("地图显示帧已过期或定位尚未确认"); return read(ReadGamepadContext());
         }
-        if (detectedCapture != frame->capture) {
-            const auto decoded = GamepadMapCursorDetector::Detect(frame->capture->image.Full(),frame->capture->clientRect);
-            detection = decoded;
-            detectedCapture = frame->capture;
-        }
+        const auto detection = cursorCache.Read(frame->capture);
         const auto latest = geometry.Read();
         if (!latest || !GamepadCursorGeometry::SamePaint(*frame,*latest) ||
             !GamepadCursorTargets::FreshFrame(frame->evidence) || !GamepadCursorTargets::FreshFrame(latest->evidence)) continue;
