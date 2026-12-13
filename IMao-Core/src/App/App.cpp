@@ -1821,6 +1821,10 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
     };
 
     if (runLegacyLocalizationDiagnostics && !localizationServiceOnly) prepareVisualFrame();
+    const auto canUseReadoutLock = [&] {
+        return coordinateTrust.CanUseReadoutLock(playerLocationLock.valid, playerLocationLock.sceneId,
+            playerLocationLock.generation, coordinateUiGeneration);
+    };
     bool acceptedReadoutThisCycle = false;
 	CoordinateRecognitionResult ocrResult;
     localizationLatency.SetStage("ocr-take", snapshotFrameId);
@@ -1924,14 +1928,15 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
             // The recovery controller also records global-search failures while
             // independent local SURF is healthy. Source health owns handoff;
             // display-recovery state alone must not let a standby OCR take over.
-			const bool lockDoubtful = coordinateHandoff.NeedsReadout(now) || !playerLocationLock.valid ||
+			const bool currentLock = canUseReadoutLock();
+			const bool lockDoubtful = coordinateHandoff.NeedsReadout(now) || !currentLock ||
 				LocalTrackingStalled(now);
 			if (!ocrAssistEnabled) {
 				ocrCoordinateGate.Reset();
 			}
 			else {
 				OcrCoordinateGate::Lock lock;
-				if (playerLocationLock.valid) {
+				if (currentLock) {
 					lock.valid = true;
 					lock.sceneId = playerLocationLock.sceneId;
 					lock.mapCoordinate = playerLocationLock.mapCoordinate;
@@ -1955,7 +1960,8 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 					visualPrior.mapCoordinate = lastVisualFixMapCoordinate;
 				}
 				std::vector<const CoordinateCandidate*> ordered;
-				std::vector<const CoordinateCandidate*> repaired;				for (const auto& candidate : ocrResult.candidates) {
+				std::vector<const CoordinateCandidate*> repaired;
+				for (const auto& candidate : ocrResult.candidates) {
 					(candidate.correction.empty() ? ordered : repaired).push_back(&candidate);
 				}
 				std::sort(ordered.begin(), ordered.end(),
@@ -1972,7 +1978,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 					OcrCoordinateGate::Reading reading;
 					reading.valid = true;
 					reading.score = candidate->modelScore;
-					const std::string world = std::to_string(candidate->x) + "," + std::to_string(candidate->y);
+					std::string world = std::to_string(candidate->x) + "," + std::to_string(candidate->y);
 					if (lock.valid) {
 						reading.sceneId = lock.sceneId;
 						reading.mapCoordinate =
@@ -1992,15 +1998,17 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 						if (!coordinateTrust.HasScene()) {
 							Diagnostics::Record("coordinate-publish-rejected",
 								"reason=no-region world=" + world + " (open the big map once)");
-							continue;
+							break;
 						}
 						std::vector<CoordinateTrust::Candidate> trustCandidates;
+						trustCandidates.reserve(ocrResult.candidates.size());
 						for (const auto& item : ocrResult.candidates) {
 							CoordinateTrust::Candidate entry;
 							entry.mapCoordinate = MapCoordinate::IdentifyCoorToImgMapCoord(
 								item.Position(), coordinateTrust.Scene());
 							entry.score = item.modelScore;
 							entry.repaired = !item.correction.empty();
+							entry.sourceIndex = trustCandidates.size();
 							trustCandidates.push_back(entry);
 						}
 						const auto chosen = coordinateTrust.Choose(coordinateTrust.Scene(), trustCandidates,
@@ -2008,8 +2016,13 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 						if (!chosen.has_value()) {
 							Diagnostics::Record("coordinate-publish-rejected", "reason=not-reachable scene=" +
 								std::to_string(coordinateTrust.Scene()) + " world=" + world);
-							continue;
+							break;
 						}
+						// The reachable candidate may be a repaired alternative. Use
+						// that same observation for confidence, agreement and logging.
+						candidate = &ocrResult.candidates.at(chosen->sourceIndex);
+						world = std::to_string(candidate->x) + "," + std::to_string(candidate->y);
+						reading.score = chosen->score;
 						reading.sceneId = coordinateTrust.Scene();
 						reading.mapCoordinate = chosen->mapCoordinate;
 					}
@@ -2027,14 +2040,15 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 								" correction=" + (candidate->correction.empty() ? "none" : candidate->correction) +
 								" request=" + std::to_string(ocrResult.requestId));
 						}
+						// Without a lock Choose has already considered the entire frame.
+						if (!lock.valid) break;
 						continue;
 					}
 					// Exactly one reading per frame: the gate counts frames, so feeding the
 					// variants of a single read would fake an agreement.
 					const auto decision = ocrCoordinateGate.Feed(reading, lock);
                     CoordinateHandoff::ReadoutPrior prior;
-                    if (decision.Publishable() && playerLocationLock.valid &&
-                        playerLocationLock.generation == coordinateUiGeneration &&
+                    if (decision.Publishable() && currentLock &&
                         playerLocationLock.sceneId == reading.sceneId && routeFixSequence != 0 &&
                         now >= playerLocationLock.confirmedAt &&
                         now - playerLocationLock.confirmedAt <= std::chrono::milliseconds(1500)) {
@@ -2305,7 +2319,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
         ocrRequest.completionSignal = localizationSignal;
         ocrRequest.deadlineScheduled = coordinateHandoff.ReadoutActive();
 		ocrRequest.clientRect = rect;
-		if (playerLocationLock.valid && now - playerLocationLock.confirmedAt < std::chrono::seconds(2))
+		if (canUseReadoutLock() && now - playerLocationLock.confirmedAt < std::chrono::seconds(2))
 			ocrRequest.previousTrusted = identifyCoordinate;
 		// Preserve thin minus signs. OCR agreement never substitutes for
 		// independent image confirmation.
@@ -2430,9 +2444,13 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
                 }
                 const auto layerEnded = CoordinateHandoff::Clock::now();
                 bool committed = false;
-                if (probe.globalMatched && probe.source.globalRequest == latestReadoutGlobalRequest)
-                    committed = commitVisualPosition(probe.global, true, false, true,
-                        probe.source.capturedAt, probe.source.frame, CoordinateHandoff::VisualSource::Global);
+                if (probe.source.globalHint && probe.source.globalRequest == latestReadoutGlobalRequest) {
+                    if (probe.globalMatched)
+                        committed = commitVisualPosition(probe.global, true, false, true,
+                            probe.source.capturedAt, probe.source.frame, CoordinateHandoff::VisualSource::Global);
+                    else
+                        observeVisualFailure(CoordinateHandoff::VisualSource::Global, probe.source.frame, probe.source.capturedAt);
+                }
                 if (!committed && probe.localMatched)
                     committed = commitVisualPosition(probe.local, false, false, true,
                         probe.source.capturedAt, probe.source.frame, CoordinateHandoff::VisualSource::Local);
@@ -2444,7 +2462,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
                     readoutVisualAnchorGeneration = coordinateUiGeneration;
                 }
                 if (coordinateHandoff.ReadoutActive() && probe.prepared && !visualRequestInFlight &&
-                    consumedAt - lastVisualSubmitAt >= std::chrono::milliseconds(500) && GlobalVisualLocalizer::IsReady()) {
+                    coordinateHandoff.GlobalSearchDue(consumedAt, lastVisualSubmitAt) && GlobalVisualLocalizer::IsReady()) {
                     LocalizationLatencyTrace::Scope submitPhase(localizationLatency, "global-submit", snapshotFrameId);
                     VisualLocalizationRequest request;
                     request.sessionId = coordinateSessionId; request.uiGeneration = coordinateUiGeneration;

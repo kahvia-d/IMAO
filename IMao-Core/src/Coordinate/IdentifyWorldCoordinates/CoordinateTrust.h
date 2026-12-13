@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -68,6 +69,7 @@ struct Candidate {
     Coordinate mapCoordinate{};
     float score = 0.f;
     bool repaired = false;    // 解析器给出的符号/分隔符修复候选
+    std::size_t sourceIndex = 0;
 };
 
 class Trust {
@@ -98,11 +100,17 @@ public:
 
     // 一条被采纳的读数写回数组（用户的设计：符合趋势的读数可以加入数组，参与下一次拟合）。
     void NoteReadoutAccepted(int sceneId, const Coordinate& map, double secondsAt) {
-        if (sceneId <= 0) return;
+        if (!hasScene_ || sceneId != sceneId_) return;
         Append(sceneId, map, secondsAt);
     }
 
     bool HasScene() const { return hasScene_; }
+    // A previous HUD's display lock remains useful to visual search, but
+    // cannot pick a coordinate plane or corroborate this HUD's OCR reads.
+    bool CanUseReadoutLock(bool valid, int scene, std::uint64_t generation,
+                           std::uint64_t currentGeneration) const {
+        return valid && hasScene_ && scene == sceneId_ && generation == currentGeneration;
+    }
 
     // 轨迹趋势：只取记录里**物理上说得通的那段后缀**（相邻步长 ≤ max(60, 400×dt)）做线性最小二乘，
     // 预测 secondsAt 时刻的位置。任何一条错读都会截断这段后缀，所以它既污染不了趋势，

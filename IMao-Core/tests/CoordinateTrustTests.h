@@ -2,6 +2,8 @@
 // 区域 T 与正确坐标记录的判据。用日志里出现过的真实数字做用例：
 //   02:43:54 世界坐标 -446,1288（正确）  02:44:10 读成 446,1288（丢负号，偏 892 单位）
 #include "Coordinate/IdentifyWorldCoordinates/CoordinateTrust.h"
+#include "Coordinate/IdentifyWorldCoordinates/CoordinateHandoff.h"
+#include "Coordinate/IdentifyWorldCoordinates/OcrCoordinateGate.h"
 
 #include <string>
 
@@ -20,6 +22,80 @@ inline void TestCoordinateTrust(void (*check)(bool, const std::string&)) {
 
     Trust trust;
     check(!trust.HasScene(), "no scene is claimed before any certain state happens");
+
+    // 2026-12-13, Tethys -> Jinzhou. Two agreeing reads can still name
+    // the wrong coordinate plane if the old display lock survives the map.
+    {
+        Trust switched;
+        switched.NoteVisualMatch(2, {8456.12, 2268.04}, 10);
+        check(switched.CanUseReadoutLock(true, 2, 17, 17), "a current same-scene lock remains usable");
+        check(!switched.CanUseReadoutLock(true, 2, 17, 20), "a previous UI generation cannot authorize OCR");
+        switched.NoteBigMapSolve(1, {5711.148, 5631.870}, 70);
+        check(!switched.CanUseReadoutLock(true, 2, 20, 20), "an old region cannot override the big-map arrow");
+        switched.NoteReadoutAccepted(2, {11833.51, 5080.72}, 71);
+        check(switched.Newest() && switched.Newest()->sceneId == 1 && switched.Record().size() == 2,
+            "a stale readout cannot pollute the new region history");
+        const auto recovered = switched.Choose(1, {Candidate{{5712.08, 5626.62}, .9999f}}, 72);
+        check(recovered && recovered->mapCoordinate.x == 5712.08, "the current Jinzhou reading is reachable");
+        const auto repaired = switched.Choose(1, {Candidate{{11833.51, 5080.72}, .999f, false, 0},
+            Candidate{{5712.08, 5626.62}, .96f, true, 1}}, 72);
+        check(repaired && repaired->sourceIndex == 1 && repaired->repaired && repaired->score == .96f,
+            "a reachable repaired reading keeps its own evidence for confirmation");
+
+        // First two independent reads after closing the map at 20:52:51.
+        using namespace std::chrono_literals;
+        OcrCoordinateGate::Gate gate;
+        CoordinateHandoff handoff(750ms);
+        const auto read = [&](std::uint64_t frame, std::chrono::milliseconds at, int y, float score) {
+            const auto mapped = switched.Choose(switched.Scene(), {candidate(2688, y, score)}, at.count() / 1000.);
+            if (!mapped) return false;
+            const auto decision = gate.Feed({true, switched.Scene(), mapped->mapCoordinate, mapped->score}, {});
+            const bool confirmed = handoff.ConfirmReadout(frame, CoordinateHandoff::Clock::time_point{} + at,
+                switched.Scene(), 2688, y);
+            check(!handoff.UsedReadoutPrior() &&
+                std::hypot(mapped->mapCoordinate.x - 5712.08, mapped->mapCoordinate.y - 5626.62) < 3.,
+                "fresh OCR agrees with the Jinzhou visual fix without using the old lock");
+            return decision.Publishable() && confirmed;
+        };
+        check(!read(3114, 71731ms, 3047, .999944f), "the arrow cannot replace a second fresh OCR observation");
+        check(read(3119, 72004ms, 3046, .999900f), "two current reads agree with the Jinzhou visual position");
+    }
+
+    {
+        using namespace std::chrono_literals;
+        using Source = CoordinateHandoff::VisualSource;
+        const auto t = CoordinateHandoff::Clock::time_point{} + 10s;
+        CoordinateHandoff handoff(750ms);
+        handoff.ObserveReadout(t);
+        check(!handoff.GlobalSearchDue(t+450ms,t), "idle OCR keeps the normal global search throttle");
+        // Fresh visual probes arrive every third 150 ms capture. A global
+        // search returned on one probe is rechecked on the following one.
+        // Capture times relative to frame 3120. Assume that a new search
+        // can be revalidated on the next probe, including previously skipped ones.
+        const int offsets[] = {509, 964, 1418, 1872, 2327};
+        auto last = t;
+        bool ready = true, committed = false;
+        int i = 0;
+        for (const int offset : offsets) {
+            ++i;
+            const auto capture = t + std::chrono::milliseconds(offset);
+            if (ready) committed = handoff.ObserveVisual(3121+i*3, capture, 5710+i, 5629, 1, Source::Global);
+            check(!committed || i >= 3, "an isolated or short global streak cannot take over");
+            if (committed) break;
+            handoff.ObserveFailure(Source::Local, capture);
+            ready = handoff.GlobalSearchDue(capture, last);
+            if (ready) last = capture;
+        }
+        check(committed && !handoff.ReadoutActive(), "balanced probes can confirm Jinzhou before the recovery gap expires");
+        check(!handoff.GlobalSearchDue(last+454ms,last), "successful recovery restores the normal throttle");
+        handoff.Reset();
+        handoff.ObserveReadout(t);
+        handoff.ObserveVisual(1,t+10ms,5711,5629,1,Source::Global);
+        check(!handoff.GlobalSearchDue(t+200ms,t) && handoff.GlobalSearchDue(t+450ms,t),
+            "confirmation uses the next paced probe without an immediate second request");
+        handoff.ObserveFailure(Source::Global,t+460ms);
+        check(!handoff.GlobalSearchDue(t+470ms,t), "a failed global search cancels the confirmation priority");
+    }
 
     // 小地图特征匹配成功 → 更新 T 并记入记录
     trust.NoteVisualMatch(8, toMap(0.0, 0.0), 100.0);

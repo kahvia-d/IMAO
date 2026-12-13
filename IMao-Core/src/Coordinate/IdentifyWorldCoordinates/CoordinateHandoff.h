@@ -22,6 +22,14 @@ public:
         : stableDuration_(stableDuration) {}
     void Reset() { *this = CoordinateHandoff(stableDuration_); }
     bool ReadoutActive() const { return readoutActive_; }
+    bool GlobalSearchDue(Clock::time_point now, Clock::time_point submitted) const {
+        // A 500 ms throttle sampled by 450 ms probes normally fires every
+        // 900 ms, too late to confirm the previous result. Only while a
+        // fresh revalidated global match is waiting, use the next probe.
+        const bool pending = readoutActive_ && globalRecovery_.count > 0 &&
+            now >= globalRecovery_.last && now - globalRecovery_.last <= kMaxEvidenceGap;
+        return now - submitted >= std::chrono::milliseconds(pending ? 250 : 500);
+    }
     bool NeedsReadout(Clock::time_point now) const {
         return readoutActive_ || failing_ || (!Healthy(localHealth_, now) && !Healthy(globalHealth_, now));
     }
@@ -89,7 +97,7 @@ public:
         if (readoutActive_) {
             auto& recovery = source == VisualSource::Global ? globalRecovery_ : localRecovery_;
             const bool consistent = recovery.count > 0 && scene == recovery.scene &&
-                capturedAt - recovery.last <= std::chrono::milliseconds(750) &&
+                capturedAt - recovery.last <= kMaxEvidenceGap &&
                 std::hypot(x - recovery.x, y - recovery.y) <= 120.0 * 1.205;
             if (!consistent) { recovery = {}; recovery.start = capturedAt; }
             ++recovery.count; recovery.last = capturedAt; recovery.scene = scene; recovery.x = x; recovery.y = y;
@@ -100,6 +108,7 @@ public:
         return true;
     }
 private:
+    static constexpr auto kMaxEvidenceGap = std::chrono::milliseconds(750);
     struct SourceHealth { Clock::time_point observed{}; bool failed = true; };
     static bool Healthy(const SourceHealth& health, Clock::time_point now) {
         return !health.failed && health.observed != Clock::time_point{} && now >= health.observed &&
