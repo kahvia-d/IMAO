@@ -3,17 +3,14 @@
 #include "Match/FeatureMatch.h"
 
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
 // Which floor of a layered map ("分层地图") the player is standing in.
 //
-// The region pack cannot answer this. Several floors share one tile coordinate, so every
-// appearance sits at the same coordinates and the visual index merges them; the pack knows
-// the position but not the layer. The floor is identifiable from the imagery though - on a
-// real 叩天关 minimap the correct floor's own composite scored 21 near-anchor matches where
-// the other floors scored 0-6 - so scripts/New-LayeredFloorIndex.ps1 writes one small
-// descriptor set per floor and this votes on the live minimap.
+// V2 identifies floor rows in the regional localization IMF. V1 stores a second
+// set of descriptors per floor, which remains supported for existing packs.
 //
 // The index is optional. A pack without one is not an error: callers simply keep treating
 // every layered marker the same way they do today.
@@ -80,6 +77,10 @@ struct FloorEntry {
     /// exactly as it did.
     bool openToSurface = false;
     ImageFeatureData features;
+    // Only the live v2 path uses these global rows. The query owns the
+    // repository reference, so this index cannot pin a mapped session.
+    std::vector<std::uint32_t> sourceRows;
+    std::size_t sampleStride = 1;
     /// A capped copy of `features`, used only when every floor in the game is a candidate.
     ///
     /// The cold start compares all 90 floors and only needs an answer good enough to scope a
@@ -122,9 +123,19 @@ struct FloorEntry {
     bool hasCenter = false;
 };
 
+struct SourceView {
+    const ImageFeatureData* data = nullptr;
+    std::uint32_t first = 0, count = 0;
+    std::string sha256;
+};
+using ResolveSource = std::function<SourceView()>;
+
 struct Index {
     std::vector<FloorEntry> floors;
     Transform transform;
+    // Real surface rows also visible on the dimmed background of a floor.
+    // They stay in the localization map but cannot independently confirm exit.
+    std::vector<std::uint32_t> sharedSurfaceRows;
 };
 
 struct FloorVote {
@@ -139,10 +150,17 @@ struct FloorVote {
     // Index of this floor in the vector handed to Classify. Two regions can name a floor the
     // same way, so a caller that wants to report *which* region won cannot look the id up again.
     std::size_t sourceIndex = 0;
+    // Tighter geometry, with at least two unambiguous pairs in the cluster.
+    int aligned = 0, alignedOwn = 0;
 };
 
 struct Classification {
     bool identified = false;
+    // Local comparisons exclude points also present on a floor composite.
+    bool local = false;
+    int surfaceMatches = 0;
+    int surfaceRows = 0;
+    int localRows = 0;
     int layerId = 0;
     std::string floorId;
     int winnerMatches = 0;
@@ -185,20 +203,14 @@ struct Classification {
     }
 };
 
-/// Reads <packDirectory>/layered-floors/floor-index.json plus the .imf files it names.
-/// Returns false only on a malformed index; a missing index is (false, ...) with `error`
-/// describing it, and the caller decides whether that matters.
-///
-/// `maxKeypointsPerFloor` caps the descriptors kept per floor (0 = keep all). The index only
-/// ever answers "which floor is this", never "where exactly", so a few hundred descriptors
-/// carry the same decision at a fraction of the cost: with 90 floors across the game, keeping
-/// everything made one classification roughly ten times slower and the indexes ten times
-/// larger.
-/// The cold start, where every floor in the game is a candidate, votes against `sampleFeatures`
-/// (see FloorEntry); `maxKeypointsPerFloor` is the cap for that copy, 0 disabling it. The full
-/// `features` set is always loaded: it is what the deciding vote uses.
+/// Reads layered-floors/floor-index.json. An absent or invalid index returns false with an error.
+/// V1 reads each floor IMF. V2 resolves rows of the merged map, or loads the pack IMF when
+/// called by a standalone probe without a resolver.
+/// `maxKeypointsPerFloor` caps only the cold-start vote (0 disables sampling). A linked
+/// floor stores its sampling stride instead of keeping a copy of the sampled descriptors.
+/// The deciding vote always has access to the full set.
 bool Load(const std::filesystem::path& packDirectory, Index& index, std::string& error,
-    int maxKeypointsPerFloor = 0, bool keepQuantized = false);
+    int maxKeypointsPerFloor = 0, bool keepQuantized = false, const ResolveSource& resolve = {});
 
 /// True when the map coordinate falls inside this floor's cave. One coordinate can be inside
 /// several floors' footprints only where two caves overlap, and it is inside none of them out
@@ -253,6 +265,8 @@ bool ArtIsSurfaceCopy(const FloorEntry& floor, double gate = 0.5);
 /// because its ground is the layer's own and the surface's markers do not belong on it.
 bool SharesSurfaceGround(const FloorEntry& floor);
 
+Classification RankVotes(std::vector<FloorVote> votes, int minimumMatches, double margin, double minimumOwnShare);
+
 /// Votes every floor against the query descriptors and returns the winner. `identified` is
 /// false when the winner has too few matches or does not lead the runner-up by `margin`,
 /// which is the common case out in the open; callers must treat that as "unknown", never as
@@ -278,7 +292,7 @@ bool SharesSurfaceGround(const FloorEntry& floor);
 /// the user reported on 2026-09-26 evening.
 Classification Classify(const ImageFeatureData& query, const std::vector<const FloorEntry*>& floors,
     int minimumMatches = 10, double margin = 2.0, float ratio = 0.75f, float maxDistance = 0.6f,
-    bool useSamples = false, double minimumOwnShare = 0.20);
+    bool useSamples = false, double minimumOwnShare = 0.20, const ImageFeatureData* sharedMap = nullptr);
 
 /// Convenience overload for callers that hold the floors by value. The pointer form above is the
 /// real one: a FloorEntry owns its descriptors, so passing a vector of them by value copies tens

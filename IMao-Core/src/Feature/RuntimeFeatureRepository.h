@@ -35,6 +35,10 @@ struct RuntimeFeatureResources {
     // descriptors: kuroVisualShards says which rows of the merged map belong to
     // which pack, and the feature rows themselves are read through the index.
     std::vector<VisualFeatureShardRange> kuroVisualShards;
+    // Local IMF rows are stable across installs. Global row bases depend on
+    // exactly which regions the player enabled in the current snapshot.
+    struct PackRows { std::string directory, sha256; std::uint32_t first, count; int scene; };
+    std::vector<PackRows> packRows;
     bool visualIndexReady = false;
     RuntimeIndexStorage runtimeIndex;
     bool CompactRuntimeIndex(std::string& error) {

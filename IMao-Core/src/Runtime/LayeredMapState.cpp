@@ -1,4 +1,5 @@
 #include "LayeredMapState.h"
+#include "LayerTransition.h"
 #include "TextEncoding.h"
 #include "LatestTaskWorker.h"
 #include <memory>
@@ -8,9 +9,11 @@
 
 #include "../Diagnostics/Diagnostics.h"
 #include "../Feature/FloorDescriptorStorage.h"
+#include "../Feature/LocalFloorEvidence.h"
 #include "../Runtime/ResourceSnapshotContext.h"
 
 #include <nlohmann/json.hpp>
+#include <opencv2/xfeatures2d.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -30,12 +33,20 @@ struct Entry {
     std::string regionId;
     LayeredFloors::FloorEntry floor;
     LayeredFloors::Transform transform;
+    std::vector<cv::Point2f> positions;
+    LayeredFloors::Local::PackProjection toPack;
+    std::shared_ptr<const std::vector<bool>> linkedRows;
 };
 
 std::mutex stateMutex;
 std::shared_ptr<std::vector<Entry>> entries = std::make_shared<std::vector<Entry>>();
 Snapshot current;
 Scope scope;
+LayerTransition transition;
+using FloorReference = LayeredFloors::Local::FloorReference;
+std::shared_ptr<const FloorReference> floorReference;
+int evidenceScene = 0;
+std::uint64_t evidenceSession = 0, evidenceGeneration = 0;
 // A floor has to win `kSwitchFrames` classifications in a row before it is adopted, and
 // `kClearFrames` unknowns in a row before the state clears. Walking in and out of a cave
 // otherwise flickers the entire marker set on and off.
@@ -93,13 +104,9 @@ int pendingCount = 0;
 int unknownCount = 0;
 std::chrono::steady_clock::time_point lastClassifyAt{};
 std::chrono::steady_clock::time_point lastReportAt{};
-// Classification is a BFMatcher sweep over every floor's descriptors. Captures arrive
-// several times a second; three per second is plenty to follow a player around.
+// Full-index cold start and descriptor-only control. The local path uses the
+// shorter transition intervals and slower stable cadence in LayerTransition.
 constexpr auto kMinimumInterval = std::chrono::milliseconds(300);
-// Out in the open the classifier is only waiting to notice that the player walked into a cave,
-// and that answer does not change within a second. Every floor in the game is a candidate, so
-// the cheaper cadence matters: three times a second is kept for the cases that are actually
-// tracking a layered floor, or have no position yet and are using the vote as a search scope.
 constexpr auto kIdleInterval = std::chrono::milliseconds(1000);
 
 // Two floors count as the same place when their votes are within this factor. Inside 下层金库's
@@ -142,31 +149,137 @@ constexpr int kFloorDescriptorCap = 600;
 // Immutable index ownership outlives replacement/reset while background work is running.
 struct ClassificationRequest {
     std::shared_ptr<const std::vector<Entry>> index;
+    std::shared_ptr<const RuntimeFeatureResources> resources;
+    std::shared_ptr<const FloorReference> reference;
     ImageFeatureData features;
+    cv::Mat normalized;
+    int enclosedLayer = 0;
+    std::string heldFloor;
     int scene = 0;
     double x = 0, y = 0;
     std::chrono::steady_clock::time_point submittedAt{};
+    std::chrono::steady_clock::time_point capturedAt{};
     std::uint64_t session = 0, generation = 0;
     std::function<void()> beforeCompute;
+};
+struct CenterProbe {
+    bool attempted = false, used = false;
+    int outerHits = 0, retryHits = 0;
 };
 struct ClassificationResult {
     ClassificationRequest source;
     LayeredFloors::Classification classification;
     double computeMs = 0;
+    bool continuous = false;
+    CenterProbe center;
 };
 std::function<void()> beforeAsyncClassifyForTest;
 std::chrono::steady_clock::time_point lastAsyncSubmitAt{};
+
+void ClearFloorLocked() {
+    floorReference.reset();
+    const auto next = current.revision + 1;
+    current = Snapshot{};
+    current.revision = next;
+    pendingFloorId.clear();
+    pendingCount = unknownCount = decisiveStreak = closeStreak = sharedGroundFrames = 0;
+    sharedGround = sharedGroundLogged = false;
+    outsideFootprintSince = {};
+}
+LayeredFloors::Classification ClassifyFrame(const ImageFeatureData& features, const std::vector<Entry>& index,
+        int scene, double x, double y, const RuntimeFeatureResources* resources) {
+    std::vector<const LayeredFloors::FloorEntry*> floors;
+    if (scene && resources && resources->visualIndexReady &&
+        features.imgKeypoints.size() == static_cast<size_t>(features.imgDescriptors.rows)) {
+        LayeredFloors::Local::Neighborhood local(x, y, Scene::MinimapScale(scene));
+        size_t row = 0;
+        bool complete = true;
+        for (const auto& entry : index) {
+            if (entry.sceneId != scene) continue;
+            const bool eligible = LayeredFloors::Contains(entry.floor, entry.transform, x, y);
+            if (eligible && entry.floor.ownArt.size() != entry.positions.size()) {
+                // Old packs cannot separate own art from shared ground.
+                // Keep their original full-scene vote and report the fallback.
+                complete = false;
+                break;
+            }
+            if (entry.linkedRows) local.linkedRows = entry.linkedRows.get();
+            local.AddFloor(features, entry.floor, entry.positions, eligible, row++, entry.toPack, &resources->map);
+        }
+        if (complete) return local.Finish(features, *resources, scene);
+    }
+    for (const auto& entry : index)
+        if (!scene || entry.sceneId == scene) floors.push_back(&entry.floor);
+    return LayeredFloors::Classify(features, floors, 4, scene ? 2.0 : 1.5, .75f, .6f, !scene, .20,
+        resources ? &resources->map : nullptr);
+}
+// Read under stateMutex, or from the single-threaded replay.
+int EnclosedLayer(int scene) {
+    return current.active && scene && current.sceneId == scene && !current.openToSurface && !current.sharedGround
+        ? current.layerId : 0;
+}
+
+LayeredFloors::Classification ClassifyWithCenter(const ImageFeatureData& query, const std::vector<Entry>& index,
+        int scene, double x, double y, const RuntimeFeatureResources* resources, int layer,
+        const std::string& held, const cv::Mat& normalized, CenterProbe& probe) {
+    using namespace LayeredFloors::Local;
+    auto outer = ClassifyFrame(query,index,scene,x,y,resources);
+    probe.outerHits = outer.winnerMatches;
+    if (normalized.empty() || !NeedsCenterVote(outer,layer)) return outer;
+    // Sparse minimaps sometimes already used TerrainMask during localization.
+    // Re-extracting those points would not provide independent evidence.
+    constexpr float radius = MinimapTerrainEvidence::PlayerMaskRadius - 1.f;
+    for (const auto& point : query.imgKeypoints) {
+        const auto delta = point.pt - cv::Point2f(92,92);
+        if (delta.dot(delta) < radius*radius) return outer;
+    }
+    bool covered = false;
+    for (const auto& entry : index) {
+        if (entry.sceneId != scene || !LayeredFloors::Contains(entry.floor,entry.transform,x,y)) continue;
+        if (entry.floor.openToSurface || (LayeredFloors::SharesSurfaceGround(entry.floor) &&
+            LayeredFloors::SharedFraction(entry.floor,entry.transform,x,y) >= kSharedGroundFraction)) return outer;
+        if (entry.floor.layerId == layer) covered = true;
+    }
+    if (!covered) return outer;
+    auto mask = CenterMask(normalized);
+    if (mask.empty()) return outer;
+    probe.attempted = true;
+    cv::Mat gray;
+    cv::cvtColor(normalized,gray,cv::COLOR_BGR2GRAY);
+    ImageFeatureData center;
+    auto surf = cv::xfeatures2d::SURF::create(60.,8,4,true,true);
+    surf->detectAndCompute(gray,mask,center.imgKeypoints,center.imgDescriptors);
+    if (center.imgKeypoints.size() < 3) return outer;
+    // Rank one combined query so a coherent room can span the edge of the
+    // mask. Match deduplicates training rows; do not add two vote counts.
+    ImageFeatureData combined;
+    combined.imgKeypoints = query.imgKeypoints;
+    combined.imgKeypoints.insert(combined.imgKeypoints.end(),center.imgKeypoints.begin(),center.imgKeypoints.end());
+    cv::vconcat(query.imgDescriptors,center.imgDescriptors,combined.imgDescriptors);
+    auto retry = ClassifyFrame(combined,index,scene,x,y,resources);
+    probe.retryHits = retry.winnerMatches;
+    if (!UseCenterVote(outer,retry,layer,held)) return outer;
+    probe.used = true;
+    retry.surfaceMatches = std::max(outer.surfaceMatches,retry.surfaceMatches);
+    return retry;
+}
+
+bool FollowsFloor(const std::shared_ptr<const FloorReference>& reference, const ImageFeatureData& features,
+        const LayeredFloors::Classification& vote, int scene, cv::Point2d xy, FloorReference::Clock::time_point at) {
+    return reference && vote.local && vote.winnerMatches <= 1 && vote.surfaceMatches <= 1 &&
+        reference->Follows(features,xy,static_cast<float>(Scene::MinimapScale(scene)),at);
+}
 LatestTaskWorker<ClassificationRequest, ClassificationResult> classifier([](ClassificationRequest request) {
     if (request.beforeCompute) request.beforeCompute();
     const auto begin = std::chrono::steady_clock::now();
-    std::vector<const LayeredFloors::FloorEntry*> floors;
-    for (const auto& entry : *request.index)
-        if (request.scene == 0 || entry.sceneId == request.scene) floors.push_back(&entry.floor);
-    auto vote = request.scene == 0
-        ? LayeredFloors::Classify(request.features, floors, 4, 1.5, 0.75f, 0.6f, true)
-        : LayeredFloors::Classify(request.features, floors, 4, 2.0);
+    CenterProbe center;
+    auto vote = ClassifyWithCenter(request.features,*request.index,request.scene,request.x,request.y,
+        request.resources.get(),request.enclosedLayer,request.heldFloor,request.normalized,center);
+    request.normalized.release();
+    const bool continuous = FollowsFloor(request.reference,request.features,vote,request.scene,
+        {request.x,request.y},request.capturedAt);
     const double elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
-    return ClassificationResult{std::move(request), std::move(vote), elapsed};
+    return ClassificationResult{std::move(request), std::move(vote), elapsed, continuous, center};
 });
 
 std::string JoinFloors(const std::vector<std::string>& floors) {
@@ -195,7 +308,9 @@ std::string VoteSummary(const std::vector<LayeredFloors::FloorVote>& votes,
 
 } // namespace
 
-void Install(const std::filesystem::path& featureDataRoot, DescriptorStorage storage) {
+void Install(const std::filesystem::path& featureDataRoot, DescriptorStorage storage, SourceProvider provide) {
+    std::shared_ptr<const RuntimeFeatureResources> source;
+    std::shared_ptr<std::vector<bool>> linkedRows;
     std::vector<Entry> loaded;
     const auto packsRoot = featureDataRoot / "KuroTilePacks";
     std::error_code error;
@@ -231,6 +346,7 @@ void Install(const std::filesystem::path& featureDataRoot, DescriptorStorage sto
         if (!std::filesystem::exists(packRoot / "layered-floors" / "floor-index.json")) continue;
         int sceneId = 0;
         int kuroStateId = 0;
+        nlohmann::json packTransform;
         try {
             std::ifstream manifest(packRoot / "manifest.json");
             if (manifest) {
@@ -238,6 +354,7 @@ void Install(const std::filesystem::path& featureDataRoot, DescriptorStorage sto
                 manifest >> json;
                 sceneId = json.value("sceneId", 0);
                 kuroStateId = json["source"].value("state", 0);
+                if (json.contains("coordinateTransform")) packTransform = json.at("coordinateTransform");
             }
         }
         catch (...) {
@@ -246,40 +363,71 @@ void Install(const std::filesystem::path& featureDataRoot, DescriptorStorage sto
         }
         LayeredFloors::Index index;
         std::string loadError;
-        if (!LayeredFloors::Load(packRoot, index, loadError, kFloorDescriptorCap, true)) {
+        LayeredFloors::ResolveSource resolve;
+        if (provide) resolve = [&]() -> LayeredFloors::SourceView {
+            if (!source) source = provide();
+            if (source) {
+                for (const auto& pack : source->packRows) {
+                    if (pack.directory == packRoot.filename().string() && pack.scene == sceneId)
+                        return {&source->map, pack.first, pack.count, pack.sha256};
+                }
+            }
+            return {};
+        };
+        if (!LayeredFloors::Load(packRoot, index, loadError, kFloorDescriptorCap, true, resolve)) {
             Diagnostics::Record("layered-floor-index", "region=" + Utf8Text(directory.path().filename()) +
                 " loaded=0 error=" + loadError);
             continue;
         }
         const auto region = packRoot.filename().string();
+        LayeredFloors::Local::PackProjection toPack;
+        const auto& src = index.transform;
+        if (packTransform.is_object() && packTransform["originX"].is_number() &&
+            packTransform["originY"].is_number() && packTransform["scale"].is_number() &&
+            packTransform["scale"].get<double>() > 0) {
+            const double ratio = packTransform["scale"].get<double>() / src.scale;
+            toPack = {ratio, packTransform["originX"].get<double>() - ratio * src.originX,
+                             packTransform["originY"].get<double>() - ratio * src.originY};
+        } else {
+            Diagnostics::Record("layered-floor-index", "region=" + region +
+                " fallback=identity reason=missing-or-invalid-pack-transform");
+        }
         const bool useFileStorage = storage == DescriptorStorage::FileBacked;
-        const bool mapped = useFileStorage && LayeredFloors::MapRegionDescriptors(index, loadError);
+        const bool linked = !index.floors.front().sourceRows.empty();
+        if (linked && !linkedRows) linkedRows = std::make_shared<std::vector<bool>>(source->map.imgKeypoints.size());
+        for (auto row : index.sharedSurfaceRows) (*linkedRows)[row] = true;
+        const bool mapped = !linked && useFileStorage && LayeredFloors::MapRegionDescriptors(index, loadError);
+        std::size_t positionBytes = 0;
         for (auto& floor : index.floors) {
-            // The loader uses keypoints to validate the rows and align the masks.
-            // Runtime floor votes only read descriptors and the two own-art masks.
+            // Keep just projected XY, in descriptor order, for local geometry.
+            std::vector<cv::Point2f> positions;
+            positions.reserve(floor.features.imgKeypoints.size());
+            for (const auto& point : floor.features.imgKeypoints) positions.push_back(point.pt);
+            positionBytes += positions.capacity() * sizeof(cv::Point2f);
+            if (floor.ownArt.size() != positions.size())
+                Diagnostics::Record("layered-floor-index", "fallback=full-scene reason=missing-art-mask floor=" + floor.floorId);
             if (useFileStorage) {
                 std::vector<cv::KeyPoint>().swap(floor.features.imgKeypoints);
                 std::vector<cv::KeyPoint>().swap(floor.sampleFeatures.imgKeypoints);
             }
-            loaded.push_back(Entry{sceneId, kuroStateId, region, std::move(floor), index.transform});
+            for (auto row : floor.sourceRows) (*linkedRows)[row] = true;
+            loaded.push_back(Entry{sceneId, kuroStateId, region, std::move(floor), index.transform,
+                std::move(positions), toPack, linked ? linkedRows : nullptr});
         }
         Diagnostics::Record("layered-floor-index", "region=" + region + " scene=" + std::to_string(sceneId) +
             " kuroState=" + std::to_string(kuroStateId) + " floors=" + std::to_string(index.floors.size()) +
             " descriptorCap=" + std::to_string(kFloorDescriptorCap) +
-            (mapped ? " storage=mapped" : " storage=heap") +
+            " positionBytes=" + std::to_string(positionBytes) +
+            (linked ? " storage=pack-rows" : mapped ? " storage=mapped" : " storage=heap") +
             (loadError.empty() ? "" : " mappingError=" + loadError));
     }
 
     std::lock_guard lock(stateMutex);
     entries = std::make_shared<std::vector<Entry>>(std::move(loaded));
-    current = Snapshot{};
-    pendingFloorId.clear();
-    pendingCount = 0;
-    unknownCount = 0;
-    sharedGroundFrames = 0;
-    sharedGround = false;
-    sharedGroundLogged = false;
-    outsideFootprintSince = std::chrono::steady_clock::time_point{};
+    ClearFloorLocked();
+    transition = {};
+    evidenceScene = 0;
+    lastClassifyAt = lastAsyncSubmitAt = {};
     Diagnostics::Record("layered-floor-index", "stage=ready floors=" + std::to_string(entries->size()) +
         " packsSkipped=" + std::to_string(skipped) + " selectedPacks=" +
         std::to_string(ResourceSnapshotContext::Configured() ? selected.size() : 0));
@@ -302,9 +450,10 @@ VoteSupport SupportOf(const LayeredFloors::Classification& classification, int l
 }
 
 static void ApplyMinimap(const ImageFeatureData& minimapFeatures, int sceneId, double mapX, double mapY,
-    const LayeredFloors::Classification* prepared = nullptr) {
+    const LayeredFloors::Classification* prepared = nullptr,
+    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now(),
+    cv::Point2d capturePosition = {}, bool continuous = false) {
     if (!prepared && minimapFeatures.imgDescriptors.empty()) return;
-    const auto now = std::chrono::steady_clock::now();
 
     // Cold start: no scene is known, so no position can be interpreted either. The minimap can
     // still say which floor's cave it is looking at, and that floor's footprint is somewhere to
@@ -371,14 +520,8 @@ static void ApplyMinimap(const ImageFeatureData& minimapFeatures, int sceneId, d
         const auto interval = current.active ? kMinimumInterval : kIdleInterval;
         if (!prepared && lastClassifyAt.time_since_epoch().count() != 0 && now - lastClassifyAt < interval) return;
         lastClassifyAt = now;
-        // Every floor of the scene is a candidate, deliberately: the SPREAD between the floors is
-        // itself the evidence that the player is in a cave at all. A surface frame taken over a
-        // cave matches every one of its floors almost equally - the field log has 黯原's 虚妄摇篮 at
-        // 21/21/18 from the field above it - while inside the cave the cave texture separates them.
-        // Comparing only the floors that contain the player threw that away: one candidate always
-        // wins its own vote, so a 4-match field frame read as a decision and held the cave for 22 s
-        // while the player walked away from it. Containment is still what says which floor the
-        // player can physically be standing in - see the adoption test below.
+        // Keep scene order for diagnostic vote IDs even when a local comparison
+        // decoded only the floors that contain this position.
         for (const auto& entry : *entries) {
             if (entry.sceneId != sceneId) continue;
             candidates.push_back(&entry);
@@ -436,10 +579,7 @@ static void ApplyMinimap(const ImageFeatureData& minimapFeatures, int sceneId, d
     std::vector<const LayeredFloors::FloorEntry*> floors;
     floors.reserve(candidates.size());
     for (const auto* entry : candidates) floors.push_back(&entry->floor);
-    // Full descriptors, and every floor of the scene on the table: this vote decides both whether
-    // the frame is a cave frame at all (a 2x lead) and which floor it is. A low absolute bar is
-    // safe here because the margin carries the meaning: in-cave winners can be small (4-9 on a
-    // real 眠龙庭·上层 position) while a surface frame ties every floor of the cave it is above.
+    // Without a surface index retain the full-scene comparison as a control.
     const auto classification = prepared ? *prepared : LayeredFloors::Classify(minimapFeatures, floors, 4, 2.0);
 
     const auto contained = [&](const std::string& floorId) {
@@ -480,25 +620,83 @@ static void ApplyMinimap(const ImageFeatureData& minimapFeatures, int sceneId, d
     }
 
     std::lock_guard lock(stateMutex);
+    const bool sameFloor = current.active && classification.floorId == current.floorId;
+    // Overlap is symmetric. A winner in the held group, or a new group
+    // containing the held floor, should not flip every marker in a shared hall.
+    const auto inGroup = [&](const std::string& floor) {
+        return std::find(current.equivalentFloorIds.begin(), current.equivalentFloorIds.end(), floor) !=
+               current.equivalentFloorIds.end();
+    };
+    const bool equivalentToCurrent = current.active && (inGroup(classification.floorId) ||
+        std::any_of(equivalent.begin(), equivalent.end(), [&](const std::string& floor) {
+            return floor == current.floorId || inGroup(floor);
+        }));
+    bool confirmed = false;
+    if (classification.local) {
+        const auto oldPhase = transition.State();
+        const auto support = SupportOf(classification, current.layerId, current.floorId);
+        const bool openWinner = std::any_of(inside.begin(), inside.end(), [&](const Entry* entry) {
+            return entry->floor.floorId == classification.floorId && entry->floor.openToSurface;
+        });
+        const bool sharedOrOpen = current.sharedGround || current.openToSurface || openWinner;
+        const bool keep = continuous && current.active && !current.uncertain && !sharedOrOpen &&
+            contained(current.floorId);
+        const bool checkAlignment = current.active && !sharedOrOpen && winnerContained &&
+            current.layerId == classification.layerId && (sameFloor || support.total <= 1);
+        const bool aligned = checkAlignment && LayeredFloors::Local::AlignedLead(classification,sameFloor);
+        // A doorway tied with the ground is never decisive. Require both
+        // rankings to agree before giving the tie any extra weight.
+        const bool doorway = !current.active && !sharedOrOpen && adopted && classification.identified &&
+            classification.winnerOwnMatches == classification.surfaceMatches &&
+            LayeredFloors::Local::AlignedWinner(classification) &&
+            classification.votes.front().alignedOwn >= 2*classification.surfaceMatches &&
+            classification.votes.front().aligned >= classification.winnerMatches;
+        const auto action = transition.Observe({classification.floorId, adopted, sameFloor || equivalentToCurrent,
+            current.active, keep || (support.total > 0 && support.share >= kRetainOwnShare),
+            sharedOrOpen, classification.winnerMatches,
+            classification.winnerOwnMatches, classification.runnerUpMatches, classification.surfaceMatches,
+            winnerContained && current.layerId == classification.layerId,
+            aligned, checkAlignment && !sameFloor && !aligned &&
+                LayeredFloors::Local::AlignedLead(classification,false,true), doorway}, now);
+        if (oldPhase != transition.State() || transition.Strength()) {
+            Diagnostics::Record("layered-environment", "scene=" + std::to_string(sceneId) +
+                " phase=" + transition.Name() + " current=" + current.floorId +
+                " winner=" + classification.floorId + " own=" + std::to_string(classification.winnerOwnMatches) +
+                " total=" + std::to_string(classification.winnerMatches) +
+                " next=" + std::to_string(classification.runnerUpMatches) +
+                " surface=" + std::to_string(classification.surfaceMatches) +
+                " aligned=" + std::to_string(aligned) + " continuous=" + std::to_string(keep) +
+                " strength=" + std::to_string(transition.Strength()));
+        }
+        if (action == LayerTransition::Action::ConfirmSurface || action == LayerTransition::Action::Forget) {
+            Diagnostics::Record("layered-floor-change", "scene=" + std::to_string(sceneId) +
+                " floor=cleared previous=" + current.floorId + " reason=" +
+                (action == LayerTransition::Action::ConfirmSurface ? "surface-confirmed" : "evidence-expired"));
+            ClearFloorLocked();
+            return;
+        }
+        if (action == LayerTransition::Action::ShowAlternatives && !current.uncertain) {
+            current.uncertain = true;
+            ++current.revision;
+        }
+        confirmed = action == LayerTransition::Action::ConfirmFloor;
+        // Only direct floor evidence can establish a reference. A fresh vote
+        // for the surface or another floor invalidates it immediately.
+        if (sharedOrOpen || current.uncertain || !contained(current.floorId) ||
+            classification.surfaceMatches >= 3 || (!sameFloor && classification.winnerMatches >= 3))
+            floorReference.reset();
+        if (confirmed && !sharedOrOpen && (sameFloor || !equivalentToCurrent) && classification.identified &&
+            classification.winnerOwnMatches >= 2 && classification.winnerOwnMatches > classification.surfaceMatches &&
+            FloorReference::Usable(minimapFeatures)) {
+            floorReference = std::make_shared<FloorReference>(minimapFeatures,capturePosition,now);
+        }
+        if (confirmed && current.uncertain) { current.uncertain = false; ++current.revision; }
+        pendingFloorId = transition.Pending();
+        pendingCount = transition.Strength();
+        adopted = confirmed;
+    }
     if (adopted) {
         unknownCount = 0;
-        // The imagery confirmed a floor, so the rim clock starts over.
-        const bool sameFloor = current.active && classification.floorId == current.floorId;
-        // A winner that is already in the equivalence set is another candidate for where the
-        // player stands, not a floor change. 下层金库's four marble floors trade the lead from
-        // frame to frame (9/4, 6/5, 12/5), and treating that as a change flipped every marker's
-        // role several times a second.
-        const bool equivalentToCurrent = current.active &&
-            (std::find(current.equivalentFloorIds.begin(), current.equivalentFloorIds.end(),
-                classification.floorId) != current.equivalentFloorIds.end() ||
-             // Symmetric test: this frame cannot separate the winner from the floor already held,
-             // so holding is right even when the winner changes. Without it the state flipped
-             // A -> B -> A every three frames, which is the flicker the user saw.
-             std::any_of(equivalent.begin(), equivalent.end(), [&](const std::string& floor) {
-                 return floor == current.floorId ||
-                     std::find(current.equivalentFloorIds.begin(), current.equivalentFloorIds.end(), floor) !=
-                         current.equivalentFloorIds.end();
-             }));
         if (sameFloor || equivalentToCurrent) {
             pendingFloorId.clear();
             pendingCount = 0;
@@ -544,14 +742,14 @@ static void ApplyMinimap(const ImageFeatureData& minimapFeatures, int sceneId, d
                 current.equivalentFloorIds.push_back(current.floorId);
             }
         }
-        else if (classification.floorId == pendingFloorId) {
-            ++pendingCount;
+        else if (!confirmed) {
+            if (classification.floorId == pendingFloorId) ++pendingCount;
+            else {
+                pendingFloorId = classification.floorId;
+                pendingCount = 1;
+            }
         }
-        else {
-            pendingFloorId = classification.floorId;
-            pendingCount = 1;
-        }
-        if (pendingCount >= kSwitchFrames && !sameFloor && !equivalentToCurrent) {
+        if ((confirmed || pendingCount >= kSwitchFrames) && !sameFloor && !equivalentToCurrent) {
             const auto found = std::find_if(candidates.begin(), candidates.end(), [&](const Entry* entry) {
                 return entry->floor.floorId == classification.floorId;
             });
@@ -585,7 +783,7 @@ static void ApplyMinimap(const ImageFeatureData& minimapFeatures, int sceneId, d
                 " equivalent=[" + JoinFloors(equivalent) + "]");
         }
     }
-    else {
+    else if (!classification.local) {
         pendingFloorId.clear();
         pendingCount = 0;
         ++unknownCount;
@@ -666,6 +864,7 @@ void ObserveMinimap(const ImageFeatureData& features, int scene, double x, doubl
 // index intact if a cancelled classifier still has its own immutable reference.
 void ReleaseSessionPages() {
     std::lock_guard lock(stateMutex);
+    floorReference.reset();
     if (entries.use_count() != 1) {
         Diagnostics::Record("floor-session-idle", "skipped=active-readers");
         return;
@@ -687,6 +886,8 @@ void ReleaseSessionPages() {
 
 void CancelPending() {
     classifier.Cancel();
+    std::lock_guard lock(stateMutex);
+    floorReference.reset();
     lastAsyncSubmitAt = {};
 }
 
@@ -704,20 +905,36 @@ bool NeedsMinimapClassificationLocked(int scene, double x, double y) {
 }
 
 bool TryQueueMinimap(const ImageFeatureData& features, int scene, std::uint64_t session, std::uint64_t generation, double x, double y,
-    bool checkCoverage) {
+    bool checkCoverage, std::shared_ptr<const RuntimeFeatureResources> resources = {},
+    std::chrono::steady_clock::time_point capturedAt = {}, const cv::Mat& normalized = {}) {
     if (features.imgDescriptors.empty() || !classifier.CanSubmit()) return false;
     const auto now = std::chrono::steady_clock::now();
     ClassificationRequest request;
     {
         std::lock_guard lock(stateMutex);
-        const auto interval = scene == 0 || current.active ? kMinimumInterval : kIdleInterval;
+        const auto interval = scene && resources ? transition.Interval(current.uncertain) :
+            (scene == 0 || current.active ? kMinimumInterval : kIdleInterval);
         if (entries->empty() || (lastAsyncSubmitAt.time_since_epoch().count() != 0 && now - lastAsyncSubmitAt < interval)) return false;
-        if (checkCoverage && !NeedsMinimapClassificationLocked(scene, x, y)) return false;
+        if (checkCoverage && !NeedsMinimapClassificationLocked(scene, x, y)) {
+            floorReference.reset();
+            transition = {};
+            return false;
+        }
         request.index = entries;
+        if (scene && evidenceScene == scene && evidenceSession == session && evidenceGeneration == generation) {
+            request.reference = floorReference;
+            request.enclosedLayer = EnclosedLayer(scene);
+            if (request.enclosedLayer) request.heldFloor = current.floorId;
+        }
     }
-    // Only descriptors are needed by Classify. Clone the small query, never the floor index.
+    request.resources = std::move(resources);
+    if (request.enclosedLayer && request.resources && normalized.size() == cv::Size(184,184) &&
+        (normalized.type() == CV_8UC3 || normalized.type() == CV_8UC4))
+        request.normalized = normalized.clone();
+    if (request.resources && scene) request.features.imgKeypoints = features.imgKeypoints;
     request.features.imgDescriptors = features.imgDescriptors.clone();
     request.x = x; request.y = y; request.submittedAt = now;
+    request.capturedAt = capturedAt == std::chrono::steady_clock::time_point{} ? now : capturedAt;
     request.scene = scene; request.session = session; request.generation = generation;
     request.beforeCompute = beforeAsyncClassifyForTest;
     if (!classifier.Submit(std::move(request))) return false;
@@ -735,8 +952,10 @@ bool QueueMinimap(const ImageFeatureData& features, int scene, std::uint64_t ses
     return TryQueueMinimap(features, scene, session, generation, x, y, false);
 }
 
-bool QueueMinimapIfNeeded(const ImageFeatureData& features, int scene, std::uint64_t session, std::uint64_t generation, double x, double y) {
-    return TryQueueMinimap(features, scene, session, generation, x, y, true);
+bool QueueMinimapIfNeeded(const ImageFeatureData& features, int scene, std::uint64_t session, std::uint64_t generation,
+    double x, double y, std::shared_ptr<const RuntimeFeatureResources> resources,
+    std::chrono::steady_clock::time_point capturedAt, const cv::Mat& normalized) {
+    return TryQueueMinimap(features, scene, session, generation, x, y, true, std::move(resources), capturedAt, normalized);
 }
 
 bool ConsumeMinimap(int scene, double x, double y, std::uint64_t session, std::uint64_t generation) {
@@ -751,10 +970,12 @@ bool ConsumeMinimap(int scene, double x, double y, std::uint64_t session, std::u
     bool valid;
     {
         std::lock_guard lock(stateMutex);
-        valid = source.index == entries && source.scene == scene && source.session == session && source.generation == generation;
+        valid = source.index == entries && source.scene == scene && source.session == session && source.generation == generation &&
+            (!result.center.used || (source.enclosedLayer == EnclosedLayer(scene) && source.heldFloor == current.floorId));
     }
     bool samePositionEvidence = true;
     if (valid && scene != 0) {
+        if (result.classification.local && std::hypot(x-source.x, y-source.y) > 32.) samePositionEvidence = false;
         for (const auto& entry : *source.index) {
             if (entry.sceneId != scene) continue;
             if (LayeredFloors::Contains(entry.floor, entry.transform, source.x, source.y) !=
@@ -768,15 +989,35 @@ bool ConsumeMinimap(int scene, double x, double y, std::uint64_t session, std::u
     }
     valid = valid && samePositionEvidence;
     Diagnostics::Record("layered-floor-async", "stage=" + std::string(valid ? "consume" : "discard") +
+        " local=" + std::to_string(result.classification.local) +
+        " rows=" + std::to_string(result.classification.localRows) +
+        " surfaceRows=" + std::to_string(result.classification.surfaceRows) +
         " scene=" + std::to_string(source.scene) + " session=" + std::to_string(source.session) +
         " generation=" + std::to_string(source.generation) + " computeMs=" + std::to_string(result.computeMs) +
         " positionEvidenceChanged=" + std::to_string(!samePositionEvidence) +
+        " centerTried=" + std::to_string(result.center.attempted) +
+        " centerUsed=" + std::to_string(result.center.used) +
+        " outerHits=" + std::to_string(result.center.outerHits) +
+        " retryHits=" + std::to_string(result.center.retryHits) +
         " submitToConsumeMs=" + std::to_string(std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - source.submittedAt).count()));
     if (!valid) return false;
+    {
+        std::lock_guard lock(stateMutex);
+        if (evidenceSession != session || evidenceGeneration != generation) {
+            transition = {};
+            pendingFloorId.clear();
+            pendingCount = unknownCount = 0;
+            floorReference.reset();
+            evidenceSession = session;
+            evidenceGeneration = generation;
+        }
+        result.continuous = result.continuous && source.reference == floorReference;
+    }
     // Only the localization thread commits. Do not combine an old image with new containment
     // or shared-ground evidence: movement within the same evidence region remains admissible.
-    ApplyMinimap({}, scene, x, y, &result.classification);
+    ApplyMinimap(source.features, scene, x, y, &result.classification, source.capturedAt,
+        {source.x,source.y}, result.continuous);
     return true;
 }
 
@@ -796,12 +1037,15 @@ Scope ScopeHint() {
     return scope;
 }
 
-void ObservePosition(int sceneId, double mapX, double mapY) {
-    const auto now = std::chrono::steady_clock::now();
+static void ObservePositionAt(int sceneId, double mapX, double mapY, std::chrono::steady_clock::time_point now) {
     std::lock_guard lock(stateMutex);
     if (entries->empty()) return;
-    // Only the scene the state belongs to can judge it: another scene's coordinates say nothing,
-    // and ObserveMinimap ends a state whose scene changed.
+    if (sceneId > 0 && evidenceScene != sceneId) {
+        if ((current.active && sceneId != current.sceneId) || evidenceScene != 0) ClearFloorLocked();
+        transition = {};
+        evidenceScene = sceneId;
+        lastAsyncSubmitAt = {};
+    }
     if (!current.active || sceneId == 0 || sceneId != current.sceneId) {
         outsideFootprintSince = std::chrono::steady_clock::time_point{};
         return;
@@ -820,21 +1064,52 @@ void ObservePosition(int sceneId, double mapX, double mapY) {
     if (outsideFootprintSince.time_since_epoch().count() == 0) { outsideFootprintSince = now; return; }
     if (now - outsideFootprintSince < kLeftFootprintFor) return;
     const auto previous = current.floorId;
-    current = Snapshot{};
-    pendingFloorId.clear();
-    pendingCount = 0;
-    unknownCount = 0;
-    decisiveStreak = 0;
-    closeStreak = 0;
-    sharedGroundFrames = 0;
-    sharedGround = false;
-    sharedGroundLogged = false;
-    outsideFootprintSince = std::chrono::steady_clock::time_point{};
-    ++current.revision;
+    ClearFloorLocked();
+    transition = {};
     Diagnostics::Record("layered-floor-change", "scene=" + std::to_string(sceneId) +
         " floor=cleared previous=" + previous + " reason=left-footprint map=" +
         std::to_string(mapX) + "," + std::to_string(mapY));
 }
+
+void ObservePosition(int sceneId, double mapX, double mapY) {
+    ObservePositionAt(sceneId, mapX, mapY, std::chrono::steady_clock::now());
+}
+
+#ifdef IMAO_VISUAL_REGRESSION
+bool ReplayVoteDue(double seconds) {
+    using namespace std::chrono;
+    const auto now = steady_clock::time_point{} + hours(1) + microseconds(std::llround(seconds * 1e6));
+    return now - lastClassifyAt >= transition.Interval(current.uncertain);
+}
+nlohmann::json ReplayMinimap(const ImageFeatureData& query, int scene, double x, double y, double seconds,
+    const RuntimeFeatureResources& resources, const cv::Mat& normalized) {
+    using namespace std::chrono;
+    if (entries->empty()) throw std::runtime_error("no floor index in replay snapshot");
+    const auto now = steady_clock::time_point{} + hours(1) + microseconds(std::llround(seconds * 1e6));
+    ObservePositionAt(scene, x, y, now);
+    const auto before = lastClassifyAt;
+    const auto start = steady_clock::now();
+    LayeredFloors::Classification c;
+    bool continuous = false;
+    CenterProbe center;
+    if (!query.imgDescriptors.empty() && ReplayVoteDue(seconds) &&
+        NeedsMinimapClassification(scene, x, y)) {
+        c = ClassifyWithCenter(query,*entries,scene,x,y,&resources,EnclosedLayer(scene),current.floorId,normalized,center);
+        continuous = FollowsFloor(floorReference,query,c,scene,{x,y},now);
+        ApplyMinimap(query, scene, x, y, &c, now, {x,y},continuous);
+    }
+    return {{"sampled", before != lastClassifyAt}, {"ms", duration<double,std::milli>(steady_clock::now()-start).count()},
+        {"winner",c.floorId},{"hits",c.winnerMatches},{"own",c.winnerOwnMatches},{"next",c.runnerUpMatches},
+        {"centerTried",center.attempted},{"centerUsed",center.used},
+        {"outerHits",center.outerHits},{"retryHits",center.retryHits},
+        {"aligned",c.votes.empty() ? 0 : c.votes.front().aligned},
+        {"alignedOwn",c.votes.empty() ? 0 : c.votes.front().alignedOwn},{"continuityMatch",continuous},
+        {"surface",c.surfaceMatches},{"groundRows",c.surfaceRows},{"rows",c.localRows},{"local",c.local},
+        {"floor",current.floorId}, {"phase",transition.Name()}, {"uncertain",current.uncertain},
+        {"pending",pendingFloorId}, {"count",pendingCount},
+        {"unknown",unknownCount}, {"shared",current.sharedGround}, {"open",current.openToSurface}};
+}
+#endif
 
 Snapshot Read() {
     std::lock_guard lock(stateMutex);
@@ -856,7 +1131,8 @@ MarkerRole SurfaceRole(const Snapshot& state) {
 } // namespace
 
 MarkerRole RoleFor(const ItemDatas& item) {
-    const auto state = Read();    if (!state.active) return MarkerRole::Normal;
+    const auto state = Read();
+    if (!state.active || state.uncertain) return MarkerRole::Normal;
     // The marker carries the Kuro state (World = 8); the state holds that same field. Keeping
     // the two id spaces apart is what makes this check meaningful - comparing it against the
     // runtime scene id matched nothing and silently skipped every layered rule.
@@ -918,6 +1194,10 @@ void Reset() {
     CancelPending();
     std::lock_guard lock(stateMutex);
     entries = std::make_shared<std::vector<Entry>>();
+    evidenceScene = 0;
+    floorReference.reset();
+    evidenceSession = evidenceGeneration = 0;
+    transition = {};
     current = Snapshot{};
     scope = Scope{};
     pendingFloorId.clear();
@@ -946,6 +1226,7 @@ void SetEntriesForTest(int sceneId, std::vector<LayeredFloors::FloorEntry> floor
         entry.sceneId = sceneId;
         entry.kuroStateId = sceneId;   // one scene in these tests, so the two spaces coincide
         entry.regionId = "test";
+        for (const auto& point : floor.features.imgKeypoints) entry.positions.push_back(point.pt);
         entry.floor = std::move(floor);
         entry.transform = transform;
         loaded.push_back(std::move(entry));

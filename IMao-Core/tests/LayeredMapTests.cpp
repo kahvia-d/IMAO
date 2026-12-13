@@ -4,6 +4,9 @@
 // revisions mixed those up and silently drew every marker as if no floor were known.
 
 #include "Runtime/LayeredMapState.h"
+#include "Runtime/LayerTransition.h"
+#include "Feature/LocalFloorEvidence.h"
+#include "Feature/Match/LayerMatchReuse.h"
 #include "Runtime/NearbySelection.h"
 #include "Feature/Processing/FeatureBinaryCodec.h"
 
@@ -168,10 +171,546 @@ LayeredFloors::FloorEntry ClassifierFloor(const std::string& floorId, int layerI
     return floor;
 }
 
+void TestEnvironmentTransitions() {
+    using Transition = LayeredMap::LayerTransition;
+    using Action = Transition::Action;
+    using Phase = Transition::Phase;
+    using namespace std::chrono_literals;
+    auto t = Transition::Clock::time_point{} + 10s;
+    Transition policy;
+    Transition::Observation upper{"-1/3", true, false, false, false, false, 10, 8, 0, 0};
+    auto ground = upper;
+    ground.surface = 17;
+    Require(policy.Observe(ground,t) == Action::Wait && policy.State() == Phase::Surface,
+        "strong surface evidence prevents an apparent cave win");
+    const auto stable = policy.Interval();
+    Require(policy.Observe(upper,t+=750ms) == Action::Wait && policy.State() == Phase::Entering &&
+        policy.Interval() < stable, "entry needs fresh corroboration at faster cadence");
+    Require(policy.Observe(upper,t) == Action::Wait, "one capture cannot confirm itself");
+    Require(policy.Observe(upper,t+=250ms) == Action::ConfirmFloor, "two strong upper frames enter");
+    Require(policy.Interval(true) < policy.Interval(),
+        "a provisional floor must continue checking promptly until resolved");
+    auto lower = upper;
+    lower.floor = "-2/3"; lower.active = true; lower.own = 3; lower.hits = 5;
+    Transition::Observation weak;
+    weak.active = true;
+    Require(policy.Observe(lower,t+=500ms) == Action::Wait && policy.State() == Phase::Switching,
+        "a weak candidate does not immediately switch");
+    Require(policy.Observe(weak,t+=250ms) == Action::Wait &&
+        policy.Observe(lower,t+=250ms) == Action::Wait &&
+        policy.Observe(lower,t+=250ms) == Action::ConfirmFloor,
+        "consistent observations survive one uninformative frame");
+    upper.active = true;
+    Require(policy.Observe(upper,t+=500ms) == Action::Wait &&
+        policy.Observe(upper,t+=2s) == Action::Wait, "expired votes never combine");
+    lower.same = true;
+    Require(policy.Observe(lower,t+=250ms) == Action::ConfirmFloor &&
+        policy.Observe(upper,t+=250ms) == Action::Wait, "returning to the held floor cancels a switch");
+    ground.active = true; ground.eligible = false; ground.own = 0;
+    Require(policy.Observe(ground,t+=250ms) == Action::Wait && policy.State() == Phase::Leaving &&
+        policy.Observe(ground,t+=250ms) == Action::ConfirmSurface,
+        "surface can win even inside a cave footprint");
+    ground.sharedOrOpen = true;
+    Require(policy.Observe(ground,t+=500ms) == Action::Wait &&
+        policy.Observe(ground,t+=500ms) == Action::Wait && policy.State() == Phase::Unresolved,
+        "shared ground cannot be evidence of a definite exit");
+    Require(policy.Observe(weak,t+=1s) == Action::ShowAlternatives, "weak imagery releases suppression first");
+    for (int i=0; i<3; ++i) policy.Observe(weak,t+=1s);
+    Require(policy.Observe(weak,t+=1s) == Action::Forget && policy.State() == Phase::Nearby,
+        "long uncertainty forgets the floor without claiming a surface fix");
+    auto held = State(3,"-1/3",-1);
+    held.uncertain = true;
+    LayeredMap::SetForTest(held);
+    Require(LayeredMap::RoleFor(Marker(8,"","")) == MarkerRole::Normal,
+        "an uncertain floor cannot hide the surface");
+    LayeredMap::Reset();
+}
+
+void TestConsistentFloorEvidence() {
+    using T = LayeredMap::LayerTransition;
+    using A = T::Action;
+    using namespace std::chrono_literals;
+    auto t = T::Clock::time_point{} + 10s;
+    T entry;
+    T::Observation hall{"-1/15", true, false, false, false, false, 14, 3, 3, 3};
+    for (int i=0; i<6; ++i)
+        Require(entry.Observe(hall,t+=250ms) == A::Wait, "repeated surface ties alone cannot hide markers");
+    hall.surface = 2;
+    const bool weakEntry = entry.Observe(hall,t+=250ms) == A::ConfirmFloor;
+
+    T change;
+    T::Observation next{"-4/15", true, false, true, false, false, 5, 5, 2, 0};
+    const auto first = change.Observe(next,t+=250ms);
+    next.eligible = false;
+    next.hits = next.own = 3;
+    next.runner = 0;
+    const auto second = change.Observe(next,t+=250ms);
+    next.hits = next.own = 2;
+    const auto third = change.Observe(next,t+=250ms);
+
+    T sparse;
+    next.active = false;
+    for (int i=0;i<6;++i)
+        Require(sparse.Observe(next,t+=250ms) != A::ConfirmFloor, "sparse frames cannot enter from the surface");
+    next.active = true;
+    next.supported = true;
+    for (int i=0;i<6;++i)
+        Require(sparse.Observe(next,t+=250ms) != A::ConfirmFloor, "sparse frames cannot override a supported floor");
+
+    Require(weakEntry, "consistent enclosed floor beats shared art once a distinct lead arrives");
+    Require(first == A::ShowAlternatives && second != A::ConfirmFloor && third == A::ConfirmFloor,
+        "release the unsupported old filter, then confirm consistent sparse observations");
+
+    T stairs;
+    T::Observation step{"-1/15", true, false, true, false, false, 6, 3, 1, 1};
+    Require(stairs.Observe(step,t+=250ms) != A::ConfirmFloor,
+        "one stair landing observation cannot switch floors");
+    step.hits = 8; step.own = 4;
+    Require(stairs.Observe(step,t+=250ms) == A::ConfirmFloor,
+        "two independent clear leads can switch within the same building when the old floor loses support");
+
+    // 2 Hz sampling can leave two thin observations between independent
+    // leads. Neither the first lead nor a single landmark is a decision.
+    auto landing = next;
+    landing.active = true;
+    landing.supported = false;
+    landing.hits = landing.own = 3;
+    landing.runner = landing.surface = 0;
+    landing.alignedLead = true;
+    T isolated;
+    auto pair = landing;
+    pair.hits = pair.own = 2;
+    pair.alignedLead = false;
+    Require(isolated.Observe(landing,t+=500ms)==A::Wait &&
+            isolated.Observe(pair,t+=500ms)==A::Wait &&
+            isolated.Observe(pair,t+=250ms)==A::Wait,
+        "alignment of one sparse cluster cannot turn a later pair into a deciding vote");
+    Require(isolated.Observe(landing,t+=250ms)==A::ConfirmFloor,
+        "a separate exclusive cluster can finish a sparse switch");
+    auto trace = landing;
+    trace.hits = trace.own = 1;
+    trace.alignedLead = false;
+    for (int variant=0; variant<4; ++variant) {
+        T lift;
+        auto one = trace;
+        if (variant==1) one.own = 0;
+        if (variant==2) one.runner = 1;
+        Require(lift.Observe(landing,t+=500ms) == A::Wait &&
+                lift.Observe(one,t+=500ms) == A::Wait &&
+                lift.Observe(one,t+=500ms) == A::Wait, "a lone landmark cannot complete a switch");
+        auto end = landing;
+        end.alignedLead = false;
+        const auto action = lift.Observe(end,t+=(variant==3 ? 750ms : 500ms));
+        Require((action == A::ConfirmFloor) == (variant==0),
+            "only supporting art can bridge the original confirmation window");
+    }
+    T doorway;
+    auto threshold = hall;
+    threshold.surface = threshold.own;
+    threshold.alignedEntrance = true;
+    Require(doorway.Observe(threshold,t+=500ms) == A::Wait, "even a coherent tie cannot enter");
+    Require(doorway.Observe(hall,t+=1s) == A::ConfirmFloor,
+        "a separate strict floor win can confirm a coherent doorway pattern");
+
+    T freshDoorway;
+    auto early = threshold;
+    early.alignedEntrance = false;
+    early.eligible = false;
+    early.own = early.surface = 2;
+    Require(freshDoorway.Observe(early,t+=500ms)==A::Wait &&
+            freshDoorway.Observe(threshold,t+=1s)==A::Wait &&
+            freshDoorway.Observe(hall,t+=1s)==A::ConfirmFloor,
+        "an independent, recent doorway pattern must survive expiration of an older weak observation");
+    T provisional;
+    auto shortLead = landing;
+    shortLead.hits = shortLead.own = 4;
+    Require(provisional.Observe(shortLead,t+=500ms)==A::ShowAlternatives,
+        "aligned evidence must retain the release of an unsupported filter on a short lead");
+    T stalled;
+    auto moving = landing;
+    moving.own = 1;
+    Require(stalled.Observe(moving,t+=500ms)==A::Wait &&
+            stalled.Observe(T::Observation{"-4/15",false,false,true,false,false,1,0,0,0},t+=500ms)==A::ShowAlternatives,
+        "an unconfirmed switch must stop hiding alternatives when the next capture is late and weak");
+    T descent;
+    T::Observation hint{"-1/15", false, false, true, true, false, 4, 0, 1, 1};
+    hint.alignedHint = true;
+    auto decisive = hint;
+    decisive.alignedHint = false;
+    decisive.alignedLead = true;
+    decisive.own = 1;
+    decisive.hits = 7;
+    for (int i=0;i<5;++i)
+        Require(descent.Observe(hint,t+=250ms)==A::Wait, "aligned background alone must not change floors");
+    Require(descent.Observe(decisive,t+=500ms)==A::ConfirmFloor,
+        "a recent supporting pattern may corroborate a clear lead for the same stairway");
+    for (int variant = 0; variant < 4; ++variant) {
+        T interrupted;
+        auto prior = hint;
+        if (variant==0) prior.floor = "-3/15";
+        if (variant==1) prior.sharedOrOpen = true;
+        if (variant==2) prior.sameBuilding = false;
+        interrupted.Observe(prior,t+=250ms);
+        Require(interrupted.Observe(decisive,t+=variant==3 ? 1s : 250ms)!=A::ConfirmFloor,
+            "other floors, open ground, other buildings and stale hints cannot authorize a switch");
+    }
+
+    T boundary;
+    step.sameBuilding = false;
+    Require(boundary.Observe(step,t+=250ms) != A::ConfirmFloor, "one vote across buildings is insufficient");
+    step.eligible = false;
+    step.hits = step.own = 3;
+    step.surface = 0;
+    for (int i=0;i<3;++i)
+        Require(boundary.Observe(step,t+=250ms) != A::ConfirmFloor,
+            "sparse votes cannot complete a switch across buildings");
+
+    T elevator;
+    step.sameBuilding = true;
+    step.runner = 0;
+    Require(elevator.Observe(step,t+=330ms) != A::ConfirmFloor,
+        "a single isolated cluster of three cannot switch a floor");
+    step.hits = step.own = 2;
+    step.runner = 1;
+    Require(elevator.Observe(step,t+=330ms) != A::ConfirmFloor, "a weak pair is still provisional");
+    step.hits = step.own = 3;
+    step.runner = 0;
+    Require(elevator.Observe(step,t+=330ms) == A::ConfirmFloor,
+        "independent unanimous observations around a weak frame can finish an elevator switch");
+}
+
+void TestCenterTerrain() {
+    using namespace LayeredFloors;
+    auto outer = RankVotes({{15,"-4/15",1,1}},4,2.,.20);
+    outer.local = true;
+    auto inner = RankVotes({{15,"-4/15",5,4,0,7,5},{15,"-3/15",1,1,1,2,1}},4,2.,.20);
+    inner.local = true;
+    Require(Local::UseCenterVote(outer,inner,15), "distinct enclosed terrain can resolve a weak outer ring");
+    Require(!Local::UseCenterVote(outer,inner,0) && !Local::UseCenterVote(outer,inner,16),
+        "the center cannot enter a building or cross to another building");
+    auto rival = inner;
+    rival.votes[1].aligned = 4;
+    Require(!Local::UseCenterVote(outer,rival,15), "another spatially plausible floor vetoes center evidence");
+    rival = inner;
+    rival.winnerOwnMatches = 2;
+    Require(!Local::UseCenterVote(outer,rival,15), "center evidence needs three exclusive matches");
+    auto same = RankVotes({{15,"-4/15",3,2,0,7,4},{15,"-3/15",1,1,1,1,1}},4,2.,.20);
+    same.local = true;
+    Require(Local::UseCenterVote(outer,same,15,"-4/15") && !Local::UseCenterVote(outer,same,15,"-3/15"),
+        "a cluster straddling the mask edge can confirm only the existing floor with two exclusive anchors");
+    auto competing = RankVotes({{15,"-3/15",2,2}},4,2.,.20);
+    competing.local = true;
+    Require(!Local::UseCenterVote(competing,inner,15,"-4/15"), "an exclusive rival in the ring vetoes recovery");
+    rival = inner;
+    rival.surfaceMatches = 2;
+    Require(!Local::UseCenterVote(outer,rival,15), "inner ground support blocks the fallback");
+    outer.surfaceMatches = 2;
+    Require(!Local::UseCenterVote(outer,inner,15), "outer ground support must survive a retry");
+    outer.surfaceMatches = 0;
+    outer.winnerMatches = 3;
+    Require(!Local::UseCenterVote(outer,inner,15), "preserve a possible three-point stair or elevator lead");
+    outer.winnerMatches = 1;
+    outer.local = false;
+    Require(!Local::UseCenterVote(outer,inner,15), "full-scene comparisons never use the local retry");
+
+    cv::Mat image(184,184,CV_8UC3,cv::Scalar(80,80,80));
+    image.at<cv::Vec3b>(92,115) = {0,255,255};
+    auto mask = Local::CenterMask(image);
+    Require(mask.at<uchar>(92,92)==0 && mask.at<uchar>(92,116)==0 &&
+            mask.at<uchar>(92,66)!=0 && mask.at<uchar>(92,42)==0,
+        "only inner terrain outside the arrow and dilated HUD symbols is visible");
+    Require(Local::CenterMask({}).empty() && Local::CenterMask(cv::Mat(184,184,CV_8U)).empty(),
+        "color is required to reject HUD symbols");
+}
+
+void TestFloorContinuity() {
+    using namespace std::chrono_literals;
+    using LayeredFloors::Local::FloorReference;
+    auto basis = QueryWithDescriptors(20);
+    for (int i=0;i<20;++i) basis.imgKeypoints[i].pt = {45.f+(i%5)*20.f,45.f+(i/5)*20.f};
+    const auto t = std::chrono::steady_clock::time_point{}+10s;
+    FloorReference ref{basis,{500.,600.},t};
+    auto move = basis;
+    for (auto& k : move.imgKeypoints) k.pt.x -= 10;
+    Require(ref.Follows(move,{510.,600.},1.f,t+2s), "distinct minimap features move with a walking player");
+    Require(!ref.Follows(basis,{510.,600.},1.f,t+2s), "stationary HUD cannot support a moving floor");
+    Require(!ref.Follows(basis,{500.,600.},1.f,t+2s), "a static view provides no proof of movement");
+    Require(!ref.Follows(move,{490.,600.},1.f,t+2s), "motion opposite the position change is rejected");
+    Require(!ref.Follows(move,{510.,600.},1.f,t+5s), "weak matches cannot extend a reference indefinitely");
+    auto corridor = basis;
+    for (auto& k : corridor.imgKeypoints) k.pt.x -= 36;
+    Require(ref.Follows(corridor,{536.,600.},1.f,t+3750ms), "a moving corridor retains enough overlapping features");
+    for (auto& k : corridor.imgKeypoints) k.pt.x -= 20;
+    Require(!ref.Follows(corridor,{556.,600.},1.f,t+3750ms), "a jump over half the minimap radius invalidates support");
+    for (int i=0;i<7;++i) move.imgKeypoints[i].pt.y += 25;
+    Require(!ref.Follows(move,{510.,600.},1.f,t+2s), "a competing displacement vetoes continuity");
+    for (auto& k : basis.imgKeypoints) k.pt = {92.f,92.f};
+    for (auto& k : move.imgKeypoints) k.pt = {82.f,92.f};
+    FloorReference clustered{basis,{500.,600.},t};
+    Require(!clustered.Follows(move,{510.,600.},1.f,t+2s), "a cluster on a single icon is insufficient");
+}
+
+void TestLocalEnvironment() {
+    using namespace std::chrono_literals;
+    auto floor = ClassifierFloor("-1/3",3,{0,1,2,3,4,5,6,7,8,9},{1,1,1,1,1,1,1,1,1,1});
+    floor.level = -1;
+    CoverTile(floor);
+    LayeredFloors::Transform transform;
+    const double x = 2.5 * transform.virtualMapSize * transform.scale + transform.originX;
+    const double y = 0.5 * transform.virtualMapSize * transform.scale + transform.originY;
+    const cv::Point2f center(static_cast<float>(x),static_cast<float>(y));
+    auto query = QueryWithDescriptors(10);
+    auto surface = QueryWithDescriptors(10);
+    const auto index = std::make_shared<RuntimeFeatureResources>();
+    index->visualIndexReady = true;
+    index->map = QueryWithDescriptors(20);
+    const auto scale = static_cast<float>(Scene::MinimapScale(1));
+    std::vector<cv::Point2f> points;
+    for (int i=0;i<10;++i) {
+        const cv::Point2f offset(static_cast<float>(i*10-45), i%2 ? 23.f : -20.f);
+        query.imgKeypoints[i].pt = cv::Point2f(92,92)+offset;
+        points.push_back(center+offset*scale);
+        floor.features.imgKeypoints[i].pt = points.back();
+        index->map.imgKeypoints[i].pt = points.back(); // layered in the merged visual index
+        surface.imgKeypoints[i].pt = cv::Point2f(92,92)-offset;
+        index->map.imgKeypoints[10+i].pt = center-offset*scale;
+    }
+    surface.imgDescriptors = index->map.imgDescriptors.rowRange(10,20).clone();
+    MapVisualTile tile;
+    tile.sceneId = 1; tile.minX = center.x-120; tile.maxX = center.x+120;
+    tile.minY = center.y-120; tile.maxY = center.y+120; tile.featureRowCount = 20;
+    index->visualIndex.tiles.push_back(tile);
+    for (int row=0;row<20;++row) index->visualIndex.featureRows.push_back(row);
+    auto compare = [&](const ImageFeatureData& input) {
+        LayeredFloors::Local::Neighborhood local(x,y,scale);
+        local.AddFloor(input,floor,points,true,0);
+        return local.Finish(input,*index,1);
+    };
+    const auto a = compare(query), b = compare(surface);
+    Require(a.surfaceRows==10 && a.winnerOwnMatches==10 && a.surfaceMatches==0,
+        "overlay rows cannot be counted as surface matches");
+    Require(b.surfaceMatches==10 && !b.identified,"surface and cave at identical XY remain distinguishable");
+    auto displaced = query;
+    for (auto& point : displaced.imgKeypoints) point.pt.x += 55;
+    Require(!compare(displaced).identified, "similar descriptors far from expected position must not vote");
+
+    LayeredMap::SetEntriesForTest(1,{floor},transform);
+    LayeredMap::ObservePosition(1,x,y);
+    auto deliver = [&](const ImageFeatureData& input, int generation) {
+        LayeredMap::CancelPending();
+        Require(LayeredMap::QueueMinimapIfNeeded(input,1,1,generation,x,y,index),"local job queued");
+        LayeredMap::WaitAsyncForTest();
+        Require(LayeredMap::ConsumeMinimap(1,x,y,1,generation),"current local result consumed");
+    };
+    deliver(query,1);
+    deliver(query,2);
+    Require(!LayeredMap::Read().active, "a generation change clears entry evidence");
+    deliver(query,2);
+    Require(LayeredMap::Read().floorId=="-1/3", "worker forwards query geometry and surface data");
+    deliver(surface,2);
+    Require(LayeredMap::Read().active,"one ground observation cannot clear the cave");
+    deliver(surface,2);
+    Require(!LayeredMap::Read().active,"returning to the surface at the same XY clears the floor");
+    deliver(query,2); deliver(query,2);
+    LayeredMap::ObservePosition(2,x,y);
+    Require(!LayeredMap::Read().active,"a confirmed change of scene ends the prior layer");
+    LayeredMap::Reset();
+
+    // Real SURF, with no useful keypoints in the ordinary query. Establish
+    // the worker generation first, then exercise the color crop handoff.
+    cv::Mat gray(184,184,CV_8U), color;
+    cv::RNG rng(932);
+    rng.fill(gray,cv::RNG::UNIFORM,0,255);
+    cv::cvtColor(gray,color,cv::COLOR_GRAY2BGRA);
+    auto room = floor;
+    auto& pattern = room.features;
+    auto detector = cv::xfeatures2d::SURF::create(60.,8,4,true,true);
+    detector->detectAndCompute(gray,LayeredFloors::Local::CenterMask(color),
+        pattern.imgKeypoints,pattern.imgDescriptors);
+    Require(pattern.imgKeypoints.size() >= 6,"center terrain fixture contains a distributed pattern");
+    room.ownArt.assign(pattern.imgKeypoints.size(),1);
+    for (auto& point : pattern.imgKeypoints)
+        point.pt = center + (point.pt-cv::Point2f(92,92))*scale;
+    LayeredMap::SetEntriesForTest(1,{room},transform);
+    LayeredMap::ObservePosition(1,x,y);
+    auto uninformative = UnrelatedQuery();
+    deliver(uninformative,3);
+    auto recover = [&](const LayeredMap::Snapshot& before, const cv::Mat& pixels, int generation) {
+        LayeredMap::SetForTest(before);
+        LayeredMap::CancelPending();
+        Require(LayeredMap::QueueMinimapIfNeeded(uninformative,1,1,generation,x,y,index,{},pixels),
+            "weak outer ring submitted");
+        LayeredMap::WaitAsyncForTest();
+        Require(LayeredMap::ConsumeMinimap(1,x,y,1,generation),"center result consumed");
+        return LayeredMap::Read();
+    };
+    auto unsure = State(3,"-1/3",-1);
+    unsure.uncertain = true;
+    Require(recover(unsure,{},3).uncertain, "an absent crop cannot authorize filtering");
+    Require(!recover({},color,3).active && !recover({},color,3).active,
+        "the center alone cannot activate an enclosed floor");
+    auto plaza = unsure;
+    plaza.openToSurface = true;
+    Require(recover(plaza,color,3).uncertain, "an open plaza cannot borrow enclosed-floor recovery");
+    Require(recover(unsure,color,4).uncertain,"a new generation cannot inherit a center retry");
+    const auto recovered = recover(unsure,color,4);
+    Require(recovered.active && !recovered.uncertain && recovered.floorId=="-1/3",
+        "fresh geometry under the player mask restores the known floor");
+    LayeredMap::Reset();
+
+    // On a stairway only three strict pairs survive. Seven more have a
+    // similar neighbour, but only the nearest one is in the right place.
+    auto stairs = ClassifierFloor("-2/3",3,{0,1,2,3,4,5,6,7,8,9,3,4,5,6,7,8,9},
+        {1,0,0,1,1,1,1,1,1,1,0,0,0,0,0,0,0});
+    stairs.level = -2;
+    CoverTile(stairs);
+    auto& data = stairs.features;
+    for (int i=0; i<17; ++i) {
+        data.imgKeypoints[i].pt = i < 10 ? points[i] : points[i-7] + cv::Point2f(40.f,0.f);
+        if (i >= 3) data.imgDescriptors.at<float>(i, 30) = i < 10 ? .40f : .45f;
+    }
+    auto checkStairs = [&](const LayeredMap::Snapshot& held, const ImageFeatureData& view,
+                           const std::string& expected) {
+        LayeredMap::Reset();
+        LayeredMap::SetEntriesForTest(1,{stairs},transform);
+        LayeredMap::ObservePosition(1,x,y);
+        LayeredMap::SetForTest(held);
+        deliver(view,6);
+        Require(LayeredMap::Read().floorId == held.floorId, "one aligned frame never switches floors");
+        deliver(view,6);
+        Require(LayeredMap::Read().floorId == expected, "stairway evidence must respect building and geometry");
+    };
+    checkStairs({},query,"");
+    checkStairs(State(9,"-1/9",-1),query,"-1/9");
+    auto shifted = query;
+    for (auto& pt : shifted.imgKeypoints) pt.pt.x += 22.f;
+    checkStairs(State(3,"-1/3",-1),shifted,"-1/3");
+    auto open = State(3,"-1/3",-1);
+    open.openToSurface = true;
+    checkStairs(open,query,"-1/3");
+    checkStairs(State(3,"-1/3",-1),query,"-2/3");
+    auto noArt = stairs.ownArt;
+    stairs.ownArt.assign(noArt.size(), 0);
+    checkStairs(State(3,"-1/3",-1),query,"-1/3");
+    stairs.ownArt = std::move(noArt);
+    for (int i=3;i<10;++i) data.imgKeypoints[i].pt.y += (i%2 ? 9.f : -9.f);
+    checkStairs(State(3,"-1/3",-1),query,"-1/3");
+    LayeredMap::Reset();
+
+
+    // Same scene and descriptors, but the pack used different calibration from
+    // the floor. A duplicate in the merged map must not vote for the surface.
+    const auto root = std::filesystem::temp_directory_path() /
+        ("imao-layer-projection-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto pack = root / "KuroTilePacks" / "offset";
+    const auto dir = pack / "layered-floors";
+    std::filesystem::create_directories(dir);
+    std::string error;
+    Require(FeatureBinaryCodec::Save(dir / "floor.imf", floor.features, {}, error), "write projected fixture");
+    std::ofstream(pack / "manifest.json")
+        << R"({"sceneId":1,"source":{"state":8},"coordinateTransform":{"originX":-12,"originY":4,"scale":1.01}})";
+    std::ofstream(dir / "floor-index.json")
+        << R"({"formatVersion":1,"regionId":"offset","frame":8,"gridSize":4,)"
+        << R"("coordinateTransform":{"originX":0,"originY":0,"scale":1},)"
+        << R"("floors":[{"layerId":3,"floorId":"-1/3","file":"floor.imf","keypointCount":10,)"
+        << R"("ownMask":"ff3","ownMaskKeypoints":10,"tiles":[{"x":3,"y":0,"occupancy":"ffff"}]}]})";
+    for (int i=0; i<10; ++i)
+        index->map.imgKeypoints[i].pt = points[i]*1.01f + cv::Point2f(-12,4);
+    LayeredMap::Install(root, LayeredMap::DescriptorStorage::HeapControl);
+    LayeredMap::ObservePosition(1,x,y);
+    deliver(query,3); deliver(query,3);
+    const bool entered = LayeredMap::Read().floorId == "-1/3";
+    deliver(surface,3); deliver(surface,3);
+    const bool left = !LayeredMap::Read().active;
+    LayeredMap::Reset();
+    // A v2 sidecar references sorted rows of the pack. It must work with no
+    // per-floor IMF, and may never reinterpret stale indices as a new floor.
+    Require(FeatureBinaryCodec::Save(pack / "features.imf", index->map, {}, error), "write source fixture");
+    auto writeSources = [&](const std::string& hash, std::string rows, std::string shared = "") {
+        std::ofstream(dir / "floor-index.json")
+            << R"({"formatVersion":2,"regionId":"offset","frame":8,"gridSize":4,)"
+            << R"("sourceSha256":")" << hash << R"(","sourceCount":20,)"
+            << R"("sharedSurfaceRows":[)" << shared << R"(],)"
+            << R"("sourceTransform":{"originX":-12,"originY":4,"scale":1.01},)"
+            << R"("coordinateTransform":{"originX":0,"originY":0,"scale":1},)"
+            << R"("floors":[{"layerId":3,"floorId":"-1/3","sourceRows":[)" << rows
+            << R"(],"keypointCount":10,"ownMask":"ff3","ownMaskKeypoints":10,)"
+            << R"("tiles":[{"x":3,"y":0,"occupancy":"ffff"}]}]})";
+    };
+    const std::string valid = "0,1,2,3,4,5,6,7,8,9";
+    writeSources(std::string(64,'0'), valid);
+    LayeredFloors::Index linked;
+    Require(LayeredFloors::Load(pack,linked,error,4) && linked.floors.size()==1 &&
+            linked.floors[0].features.imgDescriptors.rows==10 &&
+            cv::norm(linked.floors[0].features.imgKeypoints[0].pt-points[0])<0.001 &&
+            linked.floors[0].sampleOwnArt.size()==4,"load reference-only index and preserve calibrated XY");
+    {
+        LayerMatchReuse reuse(true);
+        const std::vector<uint32_t> subset{0,1,2,3,4,5,6,7};
+        reuse.Begin(index->map,query,subset,8);
+        cv::Mat distances;
+        cv::batchDistance(index->map.imgDescriptors,query.imgDescriptors,distances,CV_32F,cv::noArray(),cv::NORM_L2);
+        std::vector<std::vector<cv::DMatch>> pairs, baseline;
+        const std::vector<int> target{0,2,3,4,5,7,9,10};
+        for (int j=0;j<7;++j) reuse.Add(j,distances.ptr<float>(j));
+        Require(!reuse.Neighbors(index->map,query,target,pairs),"an incomplete tracker comparison cannot be used");
+        reuse.Add(7,distances.ptr<float>(7));
+        Require(!reuse.Neighbors(index->map,surface,target,pairs),"distance reuse is bound to one capture");
+        Require(reuse.Neighbors(index->map,query,target,pairs) && reuse.savedRows==6,
+            "a partial tracker lookup must only skip rows actually covered");
+        cv::Mat expected;
+        for (int r:target) expected.push_back(index->map.imgDescriptors.row(r));
+        cv::BFMatcher(cv::NORM_L2).knnMatch(query.imgDescriptors,expected,baseline,2);
+        for (size_t i=0;i<baseline.size();++i) for (int k=0;k<2;++k)
+            Require(pairs[i][k].trainIdx==baseline[i][k].trainIdx && pairs[i][k].distance==baseline[i][k].distance,
+                "both neighbours and distances, including ties and missing tiles, agree with a fresh search");
+    }
+    Require(!LayerMatchReuse::current,"no capture state crosses frames");
+    const auto resolver = [&] { return LayeredFloors::SourceView{&index->map,0,20,std::string(64,'0')}; };
+    Require(LayeredFloors::Load(pack,linked,error,4,true,resolver) &&
+            linked.floors[0].features.imgDescriptors.empty() && linked.floors[0].sourceRows.size()==10,
+            "a linked floor must not retain any second descriptor matrix");
+    const std::vector<const LayeredFloors::FloorEntry*> refs{&linked.floors[0]};
+    Require(LayeredFloors::Classify(query,refs,4,1.5,.75f,.6f,false,.2,&index->map).winnerMatches==10 &&
+            LayeredFloors::Classify(query,refs,4,1.5,.75f,.6f,true,.2,&index->map).winnerMatches==4,
+            "reference-only full vote and cold-start stride");
+    index->packRows.push_back({"offset",std::string(64,'0'),0,20,1});
+    LayeredMap::Install(root, LayeredMap::DescriptorStorage::FileBacked, [&] { return index; });
+    LayeredMap::ObservePosition(1,x,y);
+    deliver(query,4); deliver(query,4);
+    Require(LayeredMap::Read().floorId=="-1/3","live source rows support entry");
+    deliver(surface,4); deliver(surface,4);
+    Require(!LayeredMap::Read().active,"live source rows retain ground evidence");
+    LayeredMap::Reset();
+    writeSources(std::string(64,'0'),valid,"10,11,12,13,14,15,16,17,18,19");
+    LayeredMap::Install(root,LayeredMap::DescriptorStorage::FileBacked,[&] { return index; });
+    LayeredMap::ObservePosition(1,x,y);
+    deliver(query,5); deliver(query,5);
+    deliver(surface,5); deliver(surface,5);
+    Require(LayeredMap::Read().active,"a shared surface pattern must not claim an exit");
+    LayeredMap::Reset();
+    writeSources(std::string(64,'0'),valid,"9,11");
+    Require(!LayeredFloors::Load(pack,linked,error),"a source row cannot also be a surface row");
+    writeSources(std::string(64,'1'), valid);
+    Require(!LayeredFloors::Load(pack,linked,error),"reject stale feature source");
+    for (const auto rows : {"0,1,2,3,4,5,6,7,8,8","0,1,2,3,4,5,6,7,8,20","0,1,2,3,4,5,6,7,9,8"}) {
+        writeSources(std::string(64,'0'),rows);
+        Require(!LayeredFloors::Load(pack,linked,error),"reject duplicate, foreign or reordered source rows");
+    }
+    std::filesystem::remove_all(root);
+    Require(entered, "a projected duplicate in the merged pack must not block entry");
+    Require(left, "real ground must still clear an offset floor");
+}
+
 } // namespace
 
 int main() {
     try {
+    TestEnvironmentTransitions();
+    TestCenterTerrain();
+    TestFloorContinuity();
+    TestLocalEnvironment();
+    TestConsistentFloorEvidence();
     // Hold a real background classification before it starts: the caller must remain
     // responsive, reject backlog, and discard results across UI generations/index swaps.
     {

@@ -4,7 +4,9 @@
 #include "../Feature/LayeredFloorIndex.h"
 
 #include <cstdint>
+#include <chrono>
 #include <functional>
+#include <memory>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -15,6 +17,7 @@
 // Layers share the surface's coordinates, so "am I in a layer" is not a position test: the
 // per-floor classifier reads the minimap imagery (LayeredFloorIndex) and this holds its
 // answer, debounced so one odd frame cannot flip the whole marker display.
+struct RuntimeFeatureResources;
 namespace LayeredMap {
 
 /// What to draw for one marker.
@@ -74,6 +77,9 @@ struct Snapshot {
     /// a guess the imagery cannot support, and the field log shows what the guess cost: at
     /// 虚妄摇篮's mouth the surface's markers stayed hidden while the player stood in the open.
     bool sharedGround = false;
+    // The layered area is retained while its exact floor lacks support.
+    // Never hide markers on the basis of this provisional state.
+    bool uncertain = false;
 };
 
 /// Where to point a search when the tool has no position at all yet.
@@ -95,8 +101,9 @@ struct Scope {
 /// Loads every <featureDataRoot>/KuroTilePacks/<region>/layered-floors index. A pack
 /// without one is normal - most regions have no layered maps - and is simply skipped.
 enum class DescriptorStorage { FileBacked, HeapControl };
+using SourceProvider = std::function<std::shared_ptr<const RuntimeFeatureResources>()>;
 void Install(const std::filesystem::path& featureDataRoot,
-    DescriptorStorage storage = DescriptorStorage::FileBacked);
+    DescriptorStorage storage = DescriptorStorage::FileBacked, SourceProvider provide = {});
 
 /// Classifies one minimap capture and debounces the answer into the state.
 ///
@@ -113,7 +120,9 @@ void ObserveMinimap(const ImageFeatureData& minimapFeatures, int sceneId, double
 bool NeedsMinimapClassification(int scene, double x, double y);
 bool QueueMinimap(const ImageFeatureData& features, int scene, std::uint64_t session, std::uint64_t generation, double x, double y);
 // Production gate: check worker capacity and cadence before scanning the floor footprints.
-bool QueueMinimapIfNeeded(const ImageFeatureData& features, int scene, std::uint64_t session, std::uint64_t generation, double x, double y);
+bool QueueMinimapIfNeeded(const ImageFeatureData& features, int scene, std::uint64_t session, std::uint64_t generation,
+    double x, double y, std::shared_ptr<const RuntimeFeatureResources> resources = {},
+    std::chrono::steady_clock::time_point capturedAt = {}, const cv::Mat& normalized = {});
 bool ConsumeMinimap(int scene, double x, double y, std::uint64_t session, std::uint64_t generation);
 void CancelPending();
 void ReleaseSessionPages();
@@ -133,6 +142,12 @@ void WaitAsyncForTest();
 /// Called wherever a player coordinate becomes known. Cheap: one footprint test against the
 /// already-parsed index.
 void ObservePosition(int sceneId, double mapX, double mapY);
+#ifdef IMAO_VISUAL_REGRESSION
+bool ReplayVoteDue(double seconds);
+// Run the production vote and state transitions synchronously on the source clock.
+nlohmann::json ReplayMinimap(const ImageFeatureData& query, int scene, double x, double y, double seconds,
+    const RuntimeFeatureResources& resources, const cv::Mat& normalized = {});
+#endif
 
 /// The current cold-start search scope; invalid once a scene is known.
 Scope ScopeHint();

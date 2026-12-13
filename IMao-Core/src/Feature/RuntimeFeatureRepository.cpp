@@ -332,6 +332,8 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
                 }
                 ApplyLegacyFeatureExclusions(*loaded, kuro.directoryPath / "manifest.json", sourceImfSha, baselineRows);
                 if (!streamReady) mapFeatureAdditions.push_back(&kuro.featureData);
+                loaded->packRows.push_back({kuro.directoryPath.filename().string(),
+                    FeatureBinaryCodec::Sha256Hex(kuro.sourceSha256), rowBase, packRows, kuro.sceneId});
                 mergedFeatureRows += packRows;
                 Diagnostics::Record("kuro-tile-feature-index", "id=" + kuro.packId +
                     " durationMs=" + std::to_string(ElapsedMilliseconds(kuroMergeStart)) +

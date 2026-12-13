@@ -97,9 +97,10 @@ void MapPointOfCell(const Transform& transform, int tileX, int tileY, int cellX,
 }
 
 bool Load(const std::filesystem::path& packDirectory, Index& index, std::string& error,
-    int maxKeypointsPerFloor, bool keepQuantized) {
+    int maxKeypointsPerFloor, bool keepQuantized, const ResolveSource& resolve) try {
     FrameStorage::Scope owner(FrameStorage::Origin::FloorDescriptors);
-    index.floors.clear();
+    index = {};
+    error.clear();
     const auto indexPath = packDirectory / "layered-floors" / "floor-index.json";
     if (!std::filesystem::exists(indexPath)) {
         error = "no layered floor index at " + Utf8Text(indexPath);
@@ -118,7 +119,8 @@ bool Load(const std::filesystem::path& packDirectory, Index& index, std::string&
         error = "cannot parse " + Utf8Text(indexPath) + ": " + exception.what();
         return false;
     }
-    if (parsed.value("formatVersion", 0) != 1) {
+    const bool linked = parsed.value("formatVersion", 0) == 2;
+    if (!linked && parsed.value("formatVersion", 0) != 1) {
         error = "unsupported layered floor index format";
         return false;
     }
@@ -140,6 +142,57 @@ bool Load(const std::filesystem::path& packDirectory, Index& index, std::string&
         error = "layered floor index has an invalid transform";
         return false;
     }
+    // Resolve only after detecting a v2 sidecar. V1 installation still runs
+    // concurrently with the main repository preload.
+    SourceView source;
+    ImageFeatureData standalone;
+    std::vector<bool> used;
+    double ratio = 1, dx = 0, dy = 0;
+    if (linked) {
+        if (resolve) source = resolve();
+        else {
+            // A standalone floor probe has no merged map. Decode one region at
+            // a time and materialize just the requested rows for that tool.
+            FeatureBinaryHeader header;
+            if (!FeatureBinaryCodec::Load(packDirectory / "features.imf", standalone, error, &header, nullptr, true))
+                return false;
+            source = {&standalone, 0, header.keypointCount, FeatureBinaryCodec::Sha256Hex(header.sourceXmlSha256)};
+        }
+        const auto& pack = parsed.at("sourceTransform");
+        const double scale = pack.at("scale").get<double>();
+        json manifest;
+        std::ifstream(packDirectory / "manifest.json") >> manifest;
+        if (manifest.at("coordinateTransform") != pack ||
+            manifest.at("source").at("state") != parsed.at("frame") ||
+            manifest.value("resourceVersion", "") != parsed.value("tileResourceVersion", ""))
+            throw std::runtime_error("stale source projection or generation");
+        if (!source.data || !source.count || source.count != parsed.at("sourceCount").get<std::uint64_t>() ||
+            source.sha256.size() != 64 || source.sha256 != parsed.at("sourceSha256").get<std::string>() ||
+            size_t(source.first) + source.count > source.data->imgKeypoints.size() ||
+            size_t(source.first) + source.count > size_t(source.data->imgDescriptors.rows) ||
+            !parsed.contains("coordinateTransform") || !(scale > 0)) {
+            error = "unavailable or inconsistent layered source pack";
+            return false;
+        }
+        ratio = index.transform.scale / scale;
+        dx = index.transform.originX - ratio * pack.at("originX").get<double>();
+        dy = index.transform.originY - ratio * pack.at("originY").get<double>();
+        if (!std::isfinite(ratio) || !std::isfinite(dx) || !std::isfinite(dy))
+            throw std::runtime_error("invalid layered source calibration");
+        used.resize(source.count);
+        const auto& shared = parsed.at("sharedSurfaceRows");
+        if (!shared.is_array() || shared.size() > source.count)
+            throw std::runtime_error("invalid shared surface rows");
+        std::int64_t previous = -1;
+        for (const auto& id : shared) {
+            const auto row = id.get<std::int64_t>();
+            if (!id.is_number_integer() || row <= previous || row >= source.count)
+                throw std::runtime_error("invalid shared surface row");
+            used[row] = true;
+            previous = row;
+            if (resolve) index.sharedSurfaceRows.push_back(source.first + static_cast<std::uint32_t>(row));
+        }
+    }
     const auto root = indexPath.parent_path();
     for (const auto& node : *entries) {
         FloorEntry entry;
@@ -160,7 +213,7 @@ bool Load(const std::filesystem::path& packDirectory, Index& index, std::string&
         }
         entry.openToSurface = surfaceAccess == "open";
         const auto file = ReadString(node, "file");
-        if (entry.floorId.empty() || file.empty()) {
+        if (entry.floorId.empty() || (linked ? !file.empty() : file.empty())) {
             error = "layered floor index entry is missing floorId or file";
             return false;
         }
@@ -176,20 +229,45 @@ bool Load(const std::filesystem::path& packDirectory, Index& index, std::string&
             }
         }
         std::string loadError;
-        if (!FeatureBinaryCodec::Load(root / file, entry.features, loadError, nullptr, nullptr, keepQuantized)) {
+        if (linked) {
+            const auto& rows = node.at("sourceRows");
+            if (!rows.is_array() || rows.empty() || rows.size() > source.count ||
+                rows.size() != node.at("keypointCount").get<std::uint64_t>() || entry.layerId != FloorLayerId(entry.floorId))
+                throw std::runtime_error("invalid source rows for " + entry.floorId);
+            if (resolve) entry.sourceRows.reserve(rows.size());
+            else entry.features.imgDescriptors.create(static_cast<int>(rows.size()), source.data->imgDescriptors.cols, CV_32F);
+            entry.features.imgKeypoints.reserve(rows.size());
+            std::int64_t last = -1;
+            for (const auto& id : rows) {
+                const auto local = id.get<std::int64_t>();
+                if (!id.is_number_integer() || local <= last || local >= source.count || used[local])
+                    throw std::runtime_error("invalid, unordered or duplicate layered source row");
+                last = local;
+                used[local] = true;
+                const auto row = source.first + static_cast<std::uint32_t>(local);
+                auto point = source.data->imgKeypoints[row];
+                point.pt = {static_cast<float>(point.pt.x * ratio + dx), static_cast<float>(point.pt.y * ratio + dy)};
+                if (resolve) entry.sourceRows.push_back(row);
+                else source.data->CopyDescriptorRowTo(row,entry.features.imgDescriptors.ptr<float>(
+                    static_cast<int>(entry.features.imgKeypoints.size())));
+                entry.features.imgKeypoints.push_back(point);
+            }
+        } else if (!FeatureBinaryCodec::Load(root / file, entry.features, loadError, nullptr, nullptr, keepQuantized)) {
             error = "cannot load " + Utf8Text(root / file) + ": " + loadError;
             return false;
         }
-        // The index answers "which floor", never "where exactly" - the pack does that. Keeping a
-        // The full set stays: it is what the deciding vote uses. The cap only fills the sample the
-        // cold start compares against every floor in the game - see sampleFeatures' comment for the
-        // measurement that made this split necessary (a 600-descriptor sample picked the wrong
-        // floor in 下层金库 where the full set picked the right one).
+        // Only a cold start samples the rows. In 下层金库 a 600-row sample picked
+        // the wrong floor where the final vote using all rows picked the right one.
         // Which of those descriptors came from this layer's own art rather than the surface base
         // plate the composite carries underneath it. See FloorEntry::ownArt for why the distinction
         // is the whole point; absent on an old index, which Classify reads as "all of them".
         entry.ownArt = DecodeOwnMask(node, entry.features.imgKeypoints.size());
-        if (maxKeypointsPerFloor > 0 &&
+        if (linked && (entry.ownArt.empty() || ReadString(node,"ownMask").find_first_not_of("0123456789abcdefABCDEF") != std::string::npos))
+            throw std::runtime_error("invalid v2 own-art mask");
+        if (!entry.sourceRows.empty()) {
+            if (maxKeypointsPerFloor > 0)
+                entry.sampleStride = (entry.sourceRows.size() + maxKeypointsPerFloor - 1) / maxKeypointsPerFloor;
+        } else if (maxKeypointsPerFloor > 0 &&
             entry.features.imgKeypoints.size() > static_cast<std::size_t>(maxKeypointsPerFloor)) {
             const auto count = entry.features.imgKeypoints.size();
             const auto stride = (count + maxKeypointsPerFloor - 1) / maxKeypointsPerFloor;
@@ -216,7 +294,7 @@ bool Load(const std::filesystem::path& packDirectory, Index& index, std::string&
             entry.sampleOwnArt = entry.ownArt;
         }
         if (entry.features.imgKeypoints.empty() ||
-            entry.features.imgDescriptors.rows != static_cast<int>(entry.features.imgKeypoints.size())) {
+            (entry.sourceRows.empty() && entry.features.imgDescriptors.rows != static_cast<int>(entry.features.imgKeypoints.size()))) {
             error = "layered floor " + entry.floorId + " has an invalid feature set";
             return false;
         }
@@ -263,6 +341,10 @@ bool Load(const std::filesystem::path& packDirectory, Index& index, std::string&
     // player as below.
     AssignHeightRanks(index.floors);
     return true;
+} catch (const std::exception& exception) {
+    error = std::string("invalid layered index: ") + exception.what();
+    index = {};
+    return false;
 }
 
 namespace {
@@ -534,7 +616,7 @@ double SharedFraction(const FloorEntry& floor, const Transform& transform, doubl
 
 Classification Classify(const ImageFeatureData& query, const std::vector<const FloorEntry*>& floors,
     int minimumMatches, double margin, float ratio, float maxDistance, bool useSamples,
-    double minimumOwnShare) {
+    double minimumOwnShare, const ImageFeatureData* sharedMap) {
     Classification result;
     if (query.imgDescriptors.empty() || query.imgDescriptors.rows < 2 || floors.empty()) return result;
 
@@ -551,23 +633,28 @@ Classification Classify(const ImageFeatureData& query, const std::vector<const F
         // vote that decides a floor compares a handful and uses the full set.
         const bool sampled = useSamples && !floor->sampleFeatures.imgDescriptors.empty();
         const auto& source = sampled ? floor->sampleFeatures : floor->features;
-        if (source.imgDescriptors.empty()) continue;
+        const bool linked = !floor->sourceRows.empty();
+        if (linked && !sharedMap) throw std::runtime_error("missing source map for layer classification");
+        if (!linked && source.imgDescriptors.empty()) continue;
+        const size_t stride = linked && useSamples ? floor->sampleStride : 1;
+        const size_t count = linked ? floor->sourceRows.size() : static_cast<size_t>(source.imgDescriptors.rows);
         // The flags follow whichever descriptor set is actually being matched, so the capping stride
         // cannot shift them off their descriptors. An index without the grid - before it existed, or
         // one whose mask was rejected as misaligned - counts every descriptor as the layer's own,
         // which is exactly the behaviour that shipped before the distinction was made.
         const auto& own = sampled ? floor->sampleOwnArt : floor->ownArt;
-        const bool hasOwn = own.size() == static_cast<std::size_t>(source.imgDescriptors.rows);
+        const bool hasOwn = own.size() == count;
         knn.clear();
         FrameStorage::Scope owner(FrameStorage::Origin::FloorDescriptors);
         cv::Mat descriptors = source.imgDescriptors;
-        if (descriptors.type() != CV_32FC1) {
-            const int rows = descriptors.rows;
-            if (decoded.rows < rows || decoded.cols != descriptors.cols)
-                decoded.create(rows, descriptors.cols, CV_32FC1);
+        if (linked || descriptors.type() != CV_32FC1) {
+            const auto& storage = linked ? *sharedMap : source;
+            const int rows = static_cast<int>((count + stride - 1) / stride);
+            const int cols = storage.imgDescriptors.cols;
+            if (decoded.rows < rows || decoded.cols != cols) decoded.create(rows, cols, CV_32FC1);
             descriptors = decoded.rowRange(0, rows);
             for (int row = 0; row < rows; ++row)
-                source.CopyDescriptorRowTo(row, descriptors.ptr<float>(row));
+                storage.CopyDescriptorRowTo(linked ? floor->sourceRows[row * stride] : row, descriptors.ptr<float>(row));
         }
         matcher.knnMatch(query.imgDescriptors, descriptors, knn, 2);
         FloorVote vote;
@@ -580,11 +667,17 @@ Classification Classify(const ImageFeatureData& query, const std::vector<const F
             // and stay inside an absolute distance.
             if (pair[0].distance < ratio * pair[1].distance && pair[0].distance < maxDistance) {
                 ++vote.matches;
-                if (!hasOwn || own[static_cast<std::size_t>(pair[0].trainIdx)] != 0) ++vote.ownMatches;
+                if (!hasOwn || own[static_cast<std::size_t>(pair[0].trainIdx) * stride] != 0) ++vote.ownMatches;
             }
         }
         result.votes.push_back(std::move(vote));
     }
+    return RankVotes(std::move(result.votes), minimumMatches, margin, minimumOwnShare);
+}
+
+Classification RankVotes(std::vector<FloorVote> votes, int minimumMatches, double margin, double minimumOwnShare) {
+    Classification result;
+    result.votes = std::move(votes);
     std::sort(result.votes.begin(), result.votes.end(),
         [](const FloorVote& left, const FloorVote& right) {
             if (left.matches != right.matches) return left.matches > right.matches;

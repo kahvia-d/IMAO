@@ -1572,7 +1572,8 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
     {
         LocalizationLatencyTrace::Scope phase(localizationLatency, "layered-observe", snapshotFrameId);
         LayeredMap::QueueMinimapIfNeeded(minMapFeatureData, playerCurrentSceneId, coordinateSessionId,
-            coordinateUiGeneration, lastPlayerImgMapCoordinate.x, lastPlayerImgMapCoordinate.y);
+            coordinateUiGeneration, lastPlayerImgMapCoordinate.x, lastPlayerImgMapCoordinate.y, featureResources,
+            snapshotCapturedAt, normalizedMinimap);
     }
 	if (std::chrono::steady_clock::now() - lastMinimapFeatureReportAt >= std::chrono::seconds(2)) {
 		lastMinimapFeatureReportAt = std::chrono::steady_clock::now();
@@ -2440,7 +2441,8 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
                 {
                     LocalizationLatencyTrace::Scope layerPhase(localizationLatency, "layered-observe", snapshotFrameId);
                     LayeredMap::QueueMinimapIfNeeded(minMapFeatureData, playerCurrentSceneId, coordinateSessionId,
-                        coordinateUiGeneration, probe.source.center.x, probe.source.center.y);
+                        coordinateUiGeneration, probe.source.center.x, probe.source.center.y, featureResources,
+                        probe.source.capturedAt, normalizedMinimap);
                 }
                 const auto layerEnded = CoordinateHandoff::Clock::now();
                 bool committed = false;

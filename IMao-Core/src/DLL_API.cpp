@@ -326,7 +326,12 @@ void Initi()
 	// Layered-floor indexes travel inside the region packs; load whatever is there so the
 	// marker display can tell which floor the player is standing on. Regions without layered
 	// maps have no index and behave exactly as before.
-	LayeredMap::Install(assetRoot / "FeaturesDatas");
+	LayeredMap::Install(assetRoot / "FeaturesDatas", LayeredMap::DescriptorStorage::FileBacked, [] {
+        std::string error;
+        auto resources = RuntimeFeatureRepository::Instance().AwaitReady(error);
+        if (!resources) Diagnostics::Record("layered-floor-index", "source unavailable: " + error);
+        return resources;
+    });
 	Diagnostics::RecordMemory("layered-floor-index");
     FrameStorage::Mark("floor-index-ready");
 	Diagnostics::Record("ocr-preload", "deferred=until-app-ready background preload");
