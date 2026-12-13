@@ -68,6 +68,7 @@
 
 | 文档 | 内容 / 阅读提示 |
 |---|---|
+| [LayeredFeatureSources.md](architecture/LayeredFeatureSources.md) | 分层特征一次提取、区域行引用、旧包兼容与对照步骤 |
 | [LayeredMapFeaturePackPlan.md](architecture/LayeredMapFeaturePackPlan.md) | 分层地图特征包落地方案（草案，2026-09-22） |
 | [LayeredMapOpenness_20260927.md](architecture/LayeredMapOpenness_20260927.md) | 开放分层地图 / 封闭分层地图（设计决定，2026-09-27） |
 | [MapRegionOnDemandHandoff.md](architecture/MapRegionOnDemandHandoff.md) | 区域按需下载 / 删除 · 设计说明（续篇） |
@@ -172,6 +173,8 @@
 | [MinimapRetrievalAudit_20260907.md](research/MinimapRetrievalAudit_20260907.md) | 小地图跨区域定位排查（2026-09-07 晚间） |
 | [OcrSignWitness_20260930.md](research/OcrSignWitness_20260930.md) | 坐标读数丢负号：为什么位移预算拦不住，以及现在由谁作证 |
 | [OfflinePerformance_20261213.md](research/OfflinePerformance_20261213.md) | 截图、大地图检索、资源加载和坐标识别的离线对照与实机复测方法 |
+| [PerformanceAndFloors_20261214.md](research/PerformanceAndFloors_20261214.md) | 12 月 12 日至 14 日的性能、回放与分层识别进展，含实测范围和待验收项 |
+| [VideoReplay.md](research/VideoReplay.md) | 本地录像分段、倍速回放、识别性能与逐帧对照 |
 | [OverlayContinuityFix_20260908.md](research/OverlayContinuityFix_20260908.md) | 小地图闪烁与大地图快拖错位（2026-09-08） |
 | [OverlayDragRecovery_20261004.md](research/OverlayDragRecovery_20261004.md) | 拖动大地图误关闭手绘草稿（2026-10-04） |
 | [OverlayFocusStateFix_20261004.md](research/OverlayFocusStateFix_20261004.md) | IMAO 切屏状态保留修复（2026-10-04） |
