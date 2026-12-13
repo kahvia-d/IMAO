@@ -186,7 +186,7 @@ void SimpleCapture::Close() noexcept
 }
 
 bool SimpleCapture::WaitForFirstFrame(cv::Mat& outputFrame, std::chrono::milliseconds timeout,
-    std::uint64_t* frameSequence, nlohmann::json* readbackInfo)
+    std::uint64_t* frameSequence, nlohmann::json* readbackInfo, WgcFrameDelivery* delivery)
 {
     // Based on the last sequence this call itself handed out, not on whether a frame is being held:
     // the callback now overwrites one retained buffer, so "not empty" can no longer mean "not seen".
@@ -197,7 +197,7 @@ bool SimpleCapture::WaitForFirstFrame(cv::Mat& outputFrame, std::chrono::millise
     }) || m_latestFrame.empty() || m_frameSequence <= afterSequence) {
         return false;
     }
-    CopyLatestLocked(outputFrame);
+    DeliverLatestLocked(outputFrame, delivery);
     m_deliveredSequence = m_frameSequence;
     if (frameSequence != nullptr) *frameSequence = m_frameSequence;
     if (readbackInfo != nullptr) *readbackInfo = m_latestReadbackInfo;

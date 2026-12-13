@@ -20,8 +20,8 @@ inline void InstallFromEnvironment() noexcept {
         cv::Mat::setDefaultAllocator(ActiveAllocator());
     }
     if (!verboseTrace) return;
-    Diagnostics::Record("frame-storage-enabled", "minimumBytes=1048576 compactMotionIncluded=1 channels=BGR,BGRA uniqueBackingAllocations=1 readerTrace=1 knownReadersOnly=1 readoutScope=compute allocationFields=id,bytes,matRefs,ageMs readerFields=role,frame,allocationId,phase,heldMs,phaseMs");
-    Diagnostics::Record("mat-storage-enabled", "minimumBytes=65536 compactMotionIncluded=1 owned2DOnly=1 allTypes=1 containsFrameStorage=1 excludesMappedDescriptors=1 logicalAllocationBytes=1");
+    Diagnostics::Record("frame-storage-enabled", "minimumBytes=1048576 compactMotionIncluded=1 compactCaptureIncluded=1 channels=BGR,BGRA uniqueBackingAllocations=1 readerTrace=1 knownReadersOnly=1 readoutScope=compute allocationFields=id,bytes,matRefs,ageMs readerFields=role,frame,allocationId,phase,heldMs,phaseMs");
+    Diagnostics::Record("mat-storage-enabled", "minimumBytes=65536 compactMotionIncluded=1 compactCaptureIncluded=1 owned2DOnly=1 allTypes=1 containsFrameStorage=1 excludesMappedDescriptors=1 logicalAllocationBytes=1");
     } catch (...) {
         try { Diagnostics::Record("frame-storage-error", "point=install dataIncomplete=1"); }
         catch (...) { OutputDebugStringA("IMao frame-storage install and error logging failed\n"); }
@@ -38,6 +38,32 @@ inline Allocator::ReadLease Observe(const cv::Mat& image, ReaderRole role, uint6
 inline const char* Name(ReaderRole role) {
     constexpr const char* names[]{"localizer", "state-detector", "renderer", "readout-worker"};
     return names[static_cast<size_t>(role)];
+}
+// The lifecycle sampler queues stages. Take this small, synchronous census
+// before the next session can create frames, including in non-verbose traces.
+inline void ReportCaptureStop() noexcept {
+    if (!verboseTrace && !stageSink) return;
+    try {
+        if (!ActiveAllocator()) {
+            Diagnostics::Record("frame-storage-error", "point=session-stopped allocatorUnavailable=1");
+            return;
+        }
+        const auto state = ActiveAllocator()->Read();
+        size_t buffers = 0, bytes = 0, references = 0;
+        for (const auto& frame : state.details) {
+            if (!IsCapture(frame.origin)) continue;
+            ++buffers;
+            bytes += frame.bytes;
+            references += frame.references;
+        }
+        Diagnostics::Record("capture-storage-stopped", "backings=" + std::to_string(buffers) +
+            " bytes=" + std::to_string(bytes) + " matRefs=" + std::to_string(references) +
+            " trackedReaders=" + std::to_string(state.readers.size()) +
+            " trackingFailures=" + std::to_string(state.trackingFailures));
+    } catch (...) {
+        try { Diagnostics::Record("frame-storage-error", "point=session-stopped captureCensusIncomplete=1"); }
+        catch (...) { OutputDebugStringA("IMao stop census and error logging failed\n"); }
+    }
 }
 inline void Report(const char* point, const cv::Mat& published = {}, const cv::Mat& presented = {}, const cv::Mat& cursor = {}, const cv::Mat& descriptors = {}) noexcept {
     if (!verboseTrace || !ActiveAllocator()) return;
@@ -85,7 +111,7 @@ inline void Report(const char* point, const cv::Mat& published = {}, const cv::M
         " denseIncludedInMats=1 atomicAcrossSources=0 trackingFailures=" + std::to_string(state.trackingFailures));
     std::string allocations, readers;
     for (const auto& a : state.details) {
-        if (a.origin != Origin::CaptureDelivery) continue;
+        if (!IsCapture(a.origin)) continue;
         if (!allocations.empty()) allocations += ';';
         allocations += std::to_string(a.id) + ':' + std::to_string(a.bytes) + ':' + std::to_string(a.references) + ':' + std::to_string(a.ageMs);
     }

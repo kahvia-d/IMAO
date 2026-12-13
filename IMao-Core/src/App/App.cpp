@@ -192,10 +192,14 @@ bool App::Init() {
 
 	RuntimeStatus::SetMessage("正在验证游戏画面捕获");
 	const auto initialCaptureStart = std::chrono::steady_clock::now();
-	CapturePixels snapshot;
-	GetMatSnapshot(true, snapshot).get();
-
-	const bool isReady = !snapshot.empty();
+	// Verification only reads the first capture. Release both aliases before
+	// the next capture so the pool can reuse the backing immediately.
+	const bool isReady = [&] {
+		WgcFrameDelivery first;
+		CapturePixels snapshot;
+		GetMatSnapshot(true, snapshot, nullptr, nullptr, nullptr, &first).get();
+		return !snapshot.empty();
+	}();
 	Diagnostics::Record("app-ready", "snapshot=" + std::string(isReady ? "available" : "empty") +
 		" durationMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
 			std::chrono::steady_clock::now() - initialCaptureStart).count()));
@@ -222,6 +226,9 @@ void App::Thread_Capture() {
         OverlayPacing::CaptureFrameSource frameSource;
         WgcFrameDelivery delivery;
         auto reportAt = std::chrono::steady_clock::now();
+        const auto startAt = reportAt;
+        int nextSample = 2;
+        bool firstFrameMeasured = false;
         // The window capture runs synchronously against the game, so its cost lands in the game's own
         // frame time. Report the per-call average and worst case next to the achieved rate.
         double captureTotalMs = 0, captureMaxMs = 0;
@@ -307,11 +314,10 @@ void App::Thread_Capture() {
                     // Once per session, after a real frame has travelled the whole capture path: this is the
                     // measurement that separates "the tool costs this much to exist" from "it costs this much
                     // to watch the game".
-                    static const bool firstFrameMeasured = [] {
+                    if (!firstFrameMeasured) {
                         Diagnostics::RecordMemory("runtime-first-frame");
-                        return true;
-                    }();
-                    (void)firstFrameMeasured;
+                        firstFrameMeasured = true;
+                    }
                 }
             }
             const auto now = std::chrono::steady_clock::now();
@@ -320,8 +326,6 @@ void App::Thread_Capture() {
             // seconds of the map opening, and five-second spacing could not say which second carried it.
             // The first half minute is therefore sampled every two seconds, then every five, thirty and
             // sixty - dense enough to catch a step, sparse enough to leave the log readable.
-            static const auto startAt = std::chrono::steady_clock::now();
-            static int nextSample = 2;
             const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - startAt).count();
             if (elapsed >= nextSample) {
                 Diagnostics::RecordMemory("runtime-" + std::to_string(elapsed) + "s");
@@ -836,7 +840,7 @@ winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, CapturePixels& result
 		// Return provenance atomically with pixels even if recording starts during this read.
 		auto* readbackOutput = &readbackInfo;
 		const bool captured = isTaketAsync
-			? graphicsCapture->WaitForFirstFrame(temp, std::chrono::milliseconds(1500), sequenceOutput, readbackOutput)
+			? graphicsCapture->WaitForFirstFrame(temp, std::chrono::milliseconds(1500), sequenceOutput, readbackOutput, delivery)
 			: graphicsCapture->GetLatestFrame(temp, sequenceOutput, capturedAt, readbackOutput, delivery);
 		if (!captured || temp.empty()) {
 			result = {};
@@ -852,7 +856,7 @@ winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, CapturePixels& result
 		const auto directory = ReproCapture::Active() ? Diagnostics::SessionDirectory() : std::string{};
 		const bool recordPixels = !directory.empty() && (directory != diagnosticLastDirectory ||
 			*sequenceOutput != diagnosticLastSourceSequence);
-        const auto* packedLayout = delivery && !isTaketAsync && !delivery->Layout().slots.empty()
+        const auto* packedLayout = delivery && !delivery->Layout().slots.empty()
             ? &delivery->Layout() : nullptr;
         const auto frameSize = packedLayout ? packedLayout->size : temp.size();
 		if (recordPixels) {
@@ -934,6 +938,7 @@ void App::Thread_DetectGameState() {
     FrameStorage::Scope detectionOrigin(FrameStorage::Origin::StateDetection);
 	const int cycleTime = 100;
 	auto lastStateReport = std::chrono::steady_clock::time_point{};
+	bool firstEntryMeasured = false, firstExitMeasured = false;
 	auto lastBigMapStructureVerification = std::chrono::steady_clock::time_point{};
 	auto lastMinimapHudEvidence = std::chrono::steady_clock::time_point{};
 	int consecutiveBigMapCompassFrames = 0;
@@ -1275,8 +1280,10 @@ void App::Thread_DetectGameState() {
 			// entering rather than to being there.
 			if (MapUiStateController::IsStableBigMap(update.current) && !MapUiStateController::IsStableBigMap(update.previous)) {
 				FrameStorage::Mark("map-open");
-				static const bool firstEntryMeasured = [] { Diagnostics::RecordMemory("bigmap-entered"); return true; }();
-				(void)firstEntryMeasured;
+				if (!firstEntryMeasured) {
+					Diagnostics::RecordMemory("bigmap-entered");
+					firstEntryMeasured = true;
+				}
 			}
 			// The pair around the full-screen map, so the readings bracket the viewport search instead of the
 			// entry: on 2026-10-02 the five seconds after the map opened carried the largest single step a
@@ -1284,8 +1291,10 @@ void App::Thread_DetectGameState() {
 			// that keeps it once the map is closed.
 			if (!MapUiStateController::IsStableBigMap(update.current) && MapUiStateController::IsStableBigMap(update.previous)) {
 				FrameStorage::Mark("map-left");
-				static const bool firstExitMeasured = [] { Diagnostics::RecordMemory("bigmap-left"); return true; }();
-				(void)firstExitMeasured;
+				if (!firstExitMeasured) {
+					Diagnostics::RecordMemory("bigmap-left");
+					firstExitMeasured = true;
+				}
 			}
 			if (MapUiStateController::IsStableGameplay(update.current)) FrameStorage::Mark("gameplay");
 			if (ReproCapture::Active()) Diagnostics::SaveImage("state-change-full", stateSnapshot.Full());
@@ -2740,7 +2749,6 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 		// The dense confirmer decodes map tiles from disk, 1 MB each with an LRU of 48, and it starts as soon
 		// as the map opens - the same window in which a session was measured gaining 607 MB. Marking the
 		// first few confirmations says whether that climb is the tile cache filling or something else.
-		static std::atomic_int denseConfirmed = 0;
 		const int denseNumber = ++denseConfirmed;
 		if (denseNumber <= 10 || denseNumber % 50 == 0) {
 			Diagnostics::RecordMemory("dense-confirm-" + std::to_string(denseNumber) +
@@ -3108,7 +3116,6 @@ void App::CommitMapViewportResult(const MapViewportLocalizationResult& result,
 		// thirty: the projection's own durationMs is the clock, and a session was measured gaining 607 MB
 		// between its fifteenth and twentieth second with the map open. Pairing that climb with which
 		// searches had run is what says whether it belongs to the candidate sets or to something else.
-		static std::atomic_int viewportResultsMeasured = 0;
 		const int viewportResultNumber = ++viewportResultsMeasured;
 		if (viewportResultNumber <= 30 || viewportResultNumber % 10 == 0) {
 			Diagnostics::RecordMemory("viewport-result-" + std::to_string(viewportResultNumber) +

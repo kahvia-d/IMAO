@@ -80,8 +80,11 @@ public:
     /// again; it only has to have finished with the previous contents. Unlike GetLatestFrame_Mat this
     /// waits for one the caller could not already have seen, which is what lets the capture loop start
     /// from a frame that arrived after the startup frame was consumed.
+    /// A delivery object opts into the same immutable pooled pixels as the
+    /// regular capture loop. Callers needing writable pixels omit it.
     bool WaitForFirstFrame(cv::Mat& outputFrame, std::chrono::milliseconds timeout,
-        std::uint64_t* frameSequence = nullptr, nlohmann::json* readbackInfo = nullptr);
+        std::uint64_t* frameSequence = nullptr, nlohmann::json* readbackInfo = nullptr,
+        WgcFrameDelivery* delivery = nullptr);
 
     bool GetLatestFrame_Mat(cv::Mat& outputFrame, std::uint64_t* frameSequence = nullptr,
         std::chrono::steady_clock::time_point* capturedAt = nullptr,
@@ -90,8 +93,7 @@ public:
         if (m_latestFrame.empty()) {
             return false;
         }
-        if (delivery) outputFrame = delivery->ReadPublished(m_latestFrame, m_frameSequence, m_latestLayout);
-        else CopyLatestLocked(outputFrame);
+        DeliverLatestLocked(outputFrame, delivery);
         if (frameSequence != nullptr) *frameSequence = m_frameSequence;
         if (capturedAt != nullptr) *capturedAt = m_frameCapturedAt;
         if (readbackInfo != nullptr) *readbackInfo = m_latestReadbackInfo;
@@ -227,6 +229,10 @@ private:
     std::mutex                                  m_imguiTexMutex;
     ImTextureID                                 m_imguiImTextureID;
 
+    void DeliverLatestLocked(cv::Mat& output, WgcFrameDelivery* delivery) const {
+        if (delivery) output = delivery->ReadPublished(m_latestFrame, m_frameSequence, m_latestLayout);
+        else CopyLatestLocked(output);
+    }
     void CopyLatestLocked(cv::Mat& output) const {
         if (!m_latestLayout.slots.empty()) output.release();
         m_latestLayout.Expand(m_latestFrame, output);

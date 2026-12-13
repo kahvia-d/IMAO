@@ -39,8 +39,9 @@ public:
     /// A caller that keeps `output` across calls reuses its buffer instead of allocating a
     /// full-screen image every time.
     bool WaitForFirstFrame(Mat& output, std::chrono::milliseconds timeout,
-        std::uint64_t* frameSequence = nullptr, nlohmann::json* readbackInfo = nullptr) {
-        return m_capture != nullptr && m_capture->WaitForFirstFrame(output, timeout, frameSequence, readbackInfo);
+        std::uint64_t* frameSequence = nullptr, nlohmann::json* readbackInfo = nullptr,
+        WgcFrameDelivery* delivery = nullptr) {
+        return m_capture != nullptr && m_capture->WaitForFirstFrame(output, timeout, frameSequence, readbackInfo, delivery);
     }
 
     bool GetLatestFrame(Mat& output, std::uint64_t* frameSequence = nullptr,

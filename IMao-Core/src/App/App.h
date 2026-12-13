@@ -304,6 +304,7 @@ private:
 	const std::uint64_t coordinateSessionId;
 	std::uint64_t coordinateUiGeneration = 1;
 	std::uint64_t snapshotFrameId = 0;
+	int denseConfirmed = 0, viewportResultsMeasured = 0;
 	std::uint64_t diagnosticLastSourceSequence = 0;
 	std::string diagnosticLastDirectory;
 	std::chrono::steady_clock::time_point snapshotCapturedAt{};

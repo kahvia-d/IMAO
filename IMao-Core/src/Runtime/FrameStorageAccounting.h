@@ -20,6 +20,9 @@ inline void Mark(const char* stage) noexcept { if (stageSink) stageSink(stage); 
 inline std::atomic_size_t viewportCacheBytes{0};
 inline std::atomic_size_t featureRowBytes{0}, mapKeypointBytes{0}, runtimeIndexBytes{0};
 inline thread_local Origin origin = Origin::Other;
+inline bool IsCapture(Origin producer) {
+    return producer == Origin::CaptureBuffer || producer == Origin::CaptureDelivery;
+}
 struct Scope {
     Origin previous = origin;
     explicit Scope(Origin value) { origin = value; }
@@ -57,7 +60,7 @@ struct Snapshot {
     std::array<Group, static_cast<size_t>(Origin::Count)> groups{};
     std::vector<Shape> shapes;
 };
-// Counts backing CPU BGR/BGRA allocations >=1MiB plus compact motion sources, not ROI aliases, borrowed
+// Counts backing CPU BGR/BGRA allocations >=1MiB plus compact capture and motion sources, not ROI aliases, borrowed
 // buffers, grayscale workspaces, GPU data or allocator pages. Must outlive Mats.
 // Optional census additionally counts owned 2D Mats >=64KiB of every type plus all tracked frames, separately.
 class Allocator final : public cv::MatAllocator {
@@ -166,7 +169,8 @@ public:
     cv::UMatData* allocate(int dims, const int* sizes, int type, void* data, size_t* step,
         cv::AccessFlag flags, cv::UMatUsageFlags usage) const override {
         auto* u = base_->allocate(dims, sizes, type, data, step, flags, usage);
-        const bool frame = !data && dims == 2 && (type == CV_8UC3 || type == CV_8UC4) && (u->size >= 1024 * 1024 || origin == Origin::MotionImage);
+        const bool frame = !data && dims == 2 && (type == CV_8UC3 || type == CV_8UC4) &&
+            (u->size >= 1024 * 1024 || origin == Origin::MotionImage || IsCapture(origin));
         const bool mat = !data && dims == 2 && allMatrices_ && (u->size >= 64 * 1024 || frame);
         if (frame || mat) {
             try {

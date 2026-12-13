@@ -294,6 +294,7 @@ void RuntimeMain(std::stop_token stopToken) {
             RuntimeFeatureRepository::Instance().ReleaseSessionPages();
             LayeredMap::ReleaseSessionPages();
         }
+        FrameStorage::ReportCaptureStop();
         FrameStorage::Mark("session-stopped");
         FrameStorage::Report("session-stopped");
 

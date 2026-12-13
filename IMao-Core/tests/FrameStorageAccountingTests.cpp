@@ -17,6 +17,41 @@ int main() {
     constexpr size_t frameBytes = size_t(1920) * 1080 * 4;
     try {
         TestWgcPublishedStorage(check);
+        // Simulate three attempts in one process with the real CPU readback
+        // pool. A held subview outlives the producer and the delivery object.
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            const cv::Size full{2560, 1440};
+            const WgcRoiLayout layout{full, {{0, 0, 400, 240, 0}}};
+            const auto hud = layout.PackedSize();
+            cv::Mat lastReader;
+            const auto fullBytes = size_t(full.area()) * 4;
+            const auto hudBytes = size_t(hud.area()) * 4;
+            {
+                WgcReadbackPool pool;
+                WgcFrameDelivery delivery;
+                FrameStorage::Scope owner(FrameStorage::Origin::CaptureBuffer);
+                auto frame = pool.Acquire(full);
+                auto first = delivery.ReadPublished(frame, 1, {});
+                check(allocator.Identity(first) && allocator.Identity(first) == allocator.Identity(frame) &&
+                    allocator.Read().liveBytes == fullBytes, "read-only startup shares the producer's single full frame");
+                first.release();
+                frame.release();
+                auto packed = pool.Acquire(hud);
+                auto pixels = delivery.ReadPublished(packed, 2, layout);
+                lastReader = pixels(cv::Rect(0, 0, 1, 1));
+                auto lease = allocator.Observe(pixels, FrameStorage::ReaderRole::Localizer, 2);
+                const auto state = allocator.Read();
+                check(state.liveBytes == hudBytes && state.details.size() == 1 && state.readers.size() == 1 &&
+                    state.details.front().id == state.readers.front().allocationId,
+                    "packed HUD stays attributable below 1 MiB after full readback retires");
+            }
+            const auto stopped = allocator.Read();
+            check(stopped.liveBytes == hudBytes && stopped.details.size() == 1 &&
+                stopped.details.front().references == 1 && stopped.readers.empty(),
+                "stopped pool still reports the last outside reference");
+            lastReader.release();
+            check(!allocator.Read().liveBytes && !allocator.Read().allocations, "capture cycle ends with no backing storage");
+        }
         {
             FrameStorage::Allocator counter(allocator.Base(), nullptr, true);
             cv::Mat::setDefaultAllocator(&counter);
