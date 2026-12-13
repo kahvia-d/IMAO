@@ -2,10 +2,12 @@
 #include "FeatureMatch.h"
 #include "../../Runtime/FrameStorageAccounting.h"
 #include "UniqueFeatureSubset.h"
+#include "ScopedFeatureRows.h"
 #include "../../Diagnostics/Diagnostics.h"
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <functional>
 #include "ExactDescriptorMatcher.h"
@@ -21,7 +23,14 @@ public:
         FrameStorage::featureRowBytes.fetch_sub(storedBytes_, std::memory_order_relaxed);
     }
 
+    using ReadBatch = std::optional<ScopedFeatureRows>;
     std::shared_ptr<const ImageFeatureData> Get(std::span<const uint32_t> rows, const std::function<bool()>& interrupted = {}) const {
+        ReadBatch batch;
+        return Get(rows, interrupted, batch);
+    }
+
+    std::shared_ptr<const ImageFeatureData> Get(std::span<const uint32_t> rows,
+        const std::function<bool()>& interrupted, ReadBatch& batch) const {
         const std::vector<uint32_t> key(rows.begin(), rows.end());
         const bool trace = Diagnostics::MemoryTraceEnabled();
         {
@@ -39,7 +48,11 @@ public:
         }
         auto data = [&] {
             FrameStorage::Scope owner(FrameStorage::Origin::MinimapCandidates);
-            return std::make_shared<ImageFeatureData>(preserveEncoding_ ? UniqueEncodedFeatureSubset(source_, rows, interrupted) : UniqueFeatureSubset(source_, rows, interrupted));
+            if (!batch || !batch->For(source_)) batch.emplace(source_, ScopedFeatureRows::Reader::Minimap);
+            const auto view = batch->Rows();
+            const auto unique = UniqueFeatureRows(view, rows, interrupted);
+            return std::make_shared<ImageFeatureData>(preserveEncoding_ ?
+                MaterializeEncodedRows(view, unique, interrupted) : MaterializeUniqueRows(view, unique, interrupted));
         }();
         const size_t bytes = data->imgDescriptors.total() * sizeof(float) +
             data->imgKeypoints.capacity() * sizeof(cv::KeyPoint) + key.size() * sizeof(uint32_t);

@@ -59,6 +59,29 @@ int main() {
             cv::Mat mapped; std::string error;
             check(MappedDescriptorStorage::Create(source, mapped, error, directory), "valid descriptors create storage");
             check(error.empty() && MappedDescriptorStorage::IsMapped(mapped), "descriptor storage is actually file mapped");
+            {
+                cv::Mat untouched = expected.clone();
+                const auto original = untouched.u;
+                check(!MappedDescriptorStorage::OpenReadView(mapped.row(0), untouched, error) &&
+                    !error.empty() && untouched.u == original, "reject partial maps without replacing an existing output");
+                std::atomic_bool valid = true;
+                auto read = [&] {
+                    for (int i = 0; i < 16; ++i) {
+                        cv::Mat view;
+                        std::string reason;
+                        if (!MappedDescriptorStorage::OpenReadView(mapped, view, reason) ||
+                            view.data == mapped.data || cv::norm(view, expected, cv::NORM_INF) != 0)
+                            valid.store(false);
+                    }
+                };
+                std::jthread mapReader(read), miniReader(read);
+                mapReader.join();
+                miniReader.join();
+                check(valid.load() && MappedDescriptorStorage::Read().mappings == 1 &&
+                    MappedDescriptorStorage::Read().readViews == 0 &&
+                    MappedDescriptorStorage::Read().closeErrors == 0,
+                    "concurrent map readers recycle views independently without retaining extra mappings");
+            }
             check(mapped.type() == source.type() && mapped.size() == source.size() && mapped.isContinuous() &&
                 cv::norm(mapped, expected, cv::NORM_INF) == 0, "noncontinuous sources preserve all raw descriptor bytes and geometry");
             {
@@ -74,6 +97,29 @@ int main() {
                 }
                 const std::vector<uint32_t> selected{38, 0, 20, 19, 5, 38};
                 auto a = UniqueFeatureSubset(original, selected), b = UniqueFeatureSubset(stored, selected);
+                ImageFeatureData temporary;
+                temporary.descriptorEncoding = stored.descriptorEncoding;
+                const auto owner = mapped.data;
+                check(MappedDescriptorStorage::OpenReadView(mapped, temporary.imgDescriptors, error) &&
+                    temporary.imgDescriptors.data != owner, "search gets an independent view while original is shared");
+                if (!temporary.imgDescriptors.empty()) {
+                    const auto stats = MappedDescriptorStorage::Read();
+                    check(stats.readViews == 1 && stats.mappings == 1 &&
+                        stats.bytes == mapped.total() * mapped.elemSize(),
+                        "secondary views do not count as duplicate descriptor storage");
+                    const FeatureRows view(stored, temporary);
+                    const auto rows = UniqueFeatureRows(view, selected);
+                    auto subset = MaterializeEncodedRows(view, rows, {});
+                    auto alias = temporary.imgDescriptors.row(19);
+                    temporary.imgDescriptors.release();
+                    check(cv::norm(alias, expected.row(19), cv::NORM_INF) == 0,
+                        "search view remains valid for its last submatrix");
+                    alias.release();
+                    check(!MappedDescriptorStorage::Read().readViews, "last secondary ROI retires its read view");
+                    check(mapped.data == owner && cv::norm(mapped, expected, cv::NORM_INF) == 0 &&
+                        cv::norm(subset.FloatDescriptors(), a.imgDescriptors, cv::NORM_INF) == 0,
+                        "releasing the search view leaves the primary map and independent candidates intact");
+                }
                 check(a.imgKeypoints.size() == b.imgKeypoints.size() && a.imgDescriptors.size() == b.imgDescriptors.size() &&
                     std::memcmp(a.imgDescriptors.data, b.imgDescriptors.data, a.imgDescriptors.total() * a.imgDescriptors.elemSize()) == 0,
                     "actual candidate subset decoder keeps selected and deduplicated rows byte exact");

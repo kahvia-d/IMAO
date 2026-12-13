@@ -353,6 +353,9 @@ class VisualLocalizationEngine {
         std::chrono::steady_clock::time_point verificationStart{};
     };
     struct MatchedRows {
+        // Stack-local to one LocateOnce/Track, including interruption paths.
+        // Only a cache miss opens a read view.
+        FeatureRowCache::ReadBatch batch;
         std::shared_ptr<const ImageFeatureData> subset;
         ExactMatchScratch scratch;
         std::vector<std::array<cv::DMatch, 2>> forward;
@@ -740,7 +743,7 @@ private:
             for (const auto row : rows) if (resources_->FeatureRowEnabled(row)) enabledRows.push_back(row);
             rows = enabledRows;
         }
-        matches.subset = rowCache_.Get(rows, interrupted);
+        matches.subset = rowCache_.Get(rows, interrupted, matches.batch);
         const auto prepared = std::chrono::steady_clock::now();
         // Translation votes have a stricter ratio AND distance cutoff. A row
         // failing the looser test cannot enter either forward path. Its reverse

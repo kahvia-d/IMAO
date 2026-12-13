@@ -7,6 +7,7 @@
 #include "ViewportCacheBudget.h"
 #include "ViewportWorkerWait.h"
 #include "../Feature/Match/OwnedFlannMatcher.h"
+#include "../Feature/Match/ScopedFeatureRows.h"
 #include "../Feature/Match/ViewportVocabulary.h"
 #include "../Feature/Match/StreamingSurf.h"
 #include "../Feature/Match/ViewportQueryImage.h"
@@ -1049,14 +1050,17 @@ private:
         cache.candidates = [&] {
             FrameStorage::Scope owner(FrameStorage::Origin::ViewportCandidates);
             const auto rows = SelectCandidateRows(*resources_, tileIndices, interrupted);
-            const auto unique = UniqueFeatureRows(resources_->map, rows, interrupted);
+            if (rows.empty()) return ImageFeatureData{};
+            const ScopedFeatureRows source(resources_->map, ScopedFeatureRows::Reader::Viewport);
+            const auto view = source.Rows();
+            const auto unique = UniqueFeatureRows(view, rows, interrupted);
             const auto reservation = ViewportCacheBudget::Reservation(unique.size(),
                 resources_->map.imgDescriptors.cols, sizeof(cv::KeyPoint), byteBudget, OwnedFlannMatcher::TreeCount);
             if (reservation || (singleEntry && !unique.empty())) makeRoom(reservation);
             if (UseCompactViewportIndex() && resources_->map.imgDescriptors.cols == ViewportFlann::PackedIndex::Width &&
                 unique.size() <= ViewportFlann::PackedIndex::MaxRows)
-                return MaterializeEncodedRows(resources_->map, unique, interrupted);
-            return MaterializeUniqueRows(resources_->map, unique, interrupted);
+                return MaterializeEncodedRows(view, unique, interrupted);
+            return MaterializeUniqueRows(view, unique, interrupted);
         }();
         const double prepareMs = ElapsedMilliseconds(selectionStart);
         costs.candidatesMs += prepareMs;

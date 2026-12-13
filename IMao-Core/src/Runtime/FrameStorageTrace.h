@@ -132,6 +132,7 @@ inline void Report(const char* point, const cv::Mat& published = {}, const cv::M
         MappedDescriptorStorage::ResidentBytes(descriptors, resident, residentError);
     Diagnostics::Record("descriptor-storage-live", "point=" + std::string(point) +
         " logicalBytes=" + std::to_string(mapped.bytes) + " mappings=" + std::to_string(mapped.mappings) +
+        " readViews=" + std::to_string(mapped.readViews) + " residentScope=primary" +
         " residentKnown=" + std::to_string(residentKnown) + " residentBytes=" + std::to_string(resident) +
         " failures=" + std::to_string(mapped.failures) + " closeErrors=" + std::to_string(mapped.closeErrors));
     if (mapped.closeErrors || !residentError.empty()) Diagnostics::Record("descriptor-storage-error",

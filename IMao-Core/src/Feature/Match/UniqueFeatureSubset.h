@@ -7,7 +7,7 @@
 #include <span>
 
 // Release the row index before materializing the float candidate matrix.
-inline std::vector<uint32_t> UniqueFeatureRows(const ImageFeatureData& source,
+inline std::vector<uint32_t> UniqueFeatureRows(FeatureRows source,
     std::span<const uint32_t> rows, const std::function<bool()>& interrupted = {}) {
     std::vector<uint32_t> uniqueRows;
     uniqueRows.reserve(rows.size());
@@ -22,15 +22,16 @@ inline std::vector<uint32_t> UniqueFeatureRows(const ImageFeatureData& source,
     if (interrupted && interrupted()) throw SearchInterrupted{};
     return uniqueRows;
 }
-inline ImageFeatureData MaterializeUniqueRows(const ImageFeatureData& source,
+inline ImageFeatureData MaterializeUniqueRows(FeatureRows view,
     std::span<const uint32_t> uniqueRows, const std::function<bool()>& interrupted) {
+    const auto& source = view.descriptors;
     ImageFeatureData result;
     if (uniqueRows.empty()) return result;
     result.imgKeypoints.reserve(uniqueRows.size());
     result.imgDescriptors.create(static_cast<int>(uniqueRows.size()), source.imgDescriptors.cols, CV_32FC1);
     for (size_t i = 0; i < uniqueRows.size(); ++i) {
         if ((i % 512) == 0 && interrupted && interrupted()) throw SearchInterrupted{};
-        result.imgKeypoints.push_back(source.imgKeypoints[uniqueRows[i]]);
+        result.imgKeypoints.push_back(view.points[uniqueRows[i]]);
         source.CopyDescriptorRowTo(static_cast<int>(uniqueRows[i]), result.imgDescriptors.ptr<float>(static_cast<int>(i)));
     }
     return result;
@@ -42,9 +43,10 @@ inline ImageFeatureData UniqueFeatureSubset(const ImageFeatureData& source,
     return MaterializeUniqueRows(source, uniqueRows, interrupted);
 }
 
-inline ImageFeatureData MaterializeEncodedRows(const ImageFeatureData& source,
+inline ImageFeatureData MaterializeEncodedRows(FeatureRows view,
     std::span<const uint32_t> uniqueRows, const std::function<bool()>& interrupted) {
-    if (source.imgDescriptors.type() != CV_8UC1) return MaterializeUniqueRows(source, uniqueRows, interrupted);
+    const auto& source = view.descriptors;
+    if (source.imgDescriptors.type() != CV_8UC1) return MaterializeUniqueRows(view, uniqueRows, interrupted);
     ImageFeatureData result;
     if (uniqueRows.empty()) return result;
     result.imgKeypoints.reserve(uniqueRows.size());
@@ -55,7 +57,7 @@ inline ImageFeatureData MaterializeEncodedRows(const ImageFeatureData& source,
         const auto range = std::upper_bound(source.descriptorEncoding.begin(), source.descriptorEncoding.end(), row,
             [](int value, const ImageFeatureData::DescriptorEncoding& item) { return value < item.endRow; });
         if (range == source.descriptorEncoding.end()) throw std::runtime_error("Invalid descriptor encoding range");
-        result.imgKeypoints.push_back(source.imgKeypoints[row]);
+        result.imgKeypoints.push_back(view.points[row]);
         std::memcpy(result.imgDescriptors.ptr(static_cast<int>(i)), source.imgDescriptors.ptr(row), source.imgDescriptors.cols);
         if (!result.descriptorEncoding.empty() && result.descriptorEncoding.back().scale == range->scale &&
             result.descriptorEncoding.back().offset == range->offset)

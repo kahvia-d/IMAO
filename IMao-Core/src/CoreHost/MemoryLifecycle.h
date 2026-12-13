@@ -91,6 +91,7 @@ class Recorder {
             WriteBreakdown(row);
             const auto mapped = MappedDescriptorStorage::Read();
             row["mappedDescriptors"] = mapped.bytes;
+            row["descriptorReadViews"] = mapped.readViews;
             row["mappingErrors"] = mapped.failures + mapped.closeErrors;
             row["matcherCache"] = FrameStorage::viewportCacheBytes.load(std::memory_order_relaxed);
             if (auto* allocator = FrameStorage::ActiveAllocator()) {

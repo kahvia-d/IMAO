@@ -17,7 +17,7 @@
 
 namespace MappedDescriptorStorage {
 namespace {
-std::atomic_uint64_t liveBytes{0}, liveMappings{0}, failures{0}, closeErrors{0};
+std::atomic_uint64_t liveBytes{0}, liveMappings{0}, failures{0}, closeErrors{0}, readViews{0};
 void CloseFailure() noexcept {
     closeErrors.fetch_add(1, std::memory_order_relaxed);
     OutputDebugStringA("IMao mapped descriptor cleanup failed; descriptor-storage closeErrors is incomplete\n");
@@ -27,12 +27,16 @@ struct Mapping {
     void* view = nullptr;
     size_t bytes = 0;
     bool counted = false;
+    bool secondary = false;
     ~Mapping() {
         bool closed = true;
         if (view && !UnmapViewOfFile(view)) { CloseFailure(); closed = false; }
         if (section && !CloseHandle(section)) { CloseFailure(); closed = false; }
         if (file != INVALID_HANDLE_VALUE && !CloseHandle(file)) { CloseFailure(); closed = false; }
-        if (counted && closed) { liveBytes.fetch_sub(bytes); liveMappings.fetch_sub(1); }
+        if (counted && closed) {
+            if (secondary) readViews.fetch_sub(1);
+            else { liveBytes.fetch_sub(bytes); liveMappings.fetch_sub(1); }
+        }
     }
 };
 class Allocator final : public cv::MatAllocator {
@@ -126,9 +130,7 @@ bool WriteVerified(Mapping& mapping, const cv::Mat& source, std::string& error) 
     mapping.bytes += bytes;
     return true;
 }
-bool Publish(std::unique_ptr<Mapping> owner, int rows, int cols, int type, cv::Mat& output, std::string& error) {
-    owner->section = CreateFileMappingW(owner->file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    if (!owner->section) { error = WinError("descriptor file mapping"); return false; }
+bool Attach(std::unique_ptr<Mapping> owner, int rows, int cols, int type, cv::Mat& output, std::string& error) {
     owner->view = MapViewOfFile(owner->section, FILE_MAP_READ, 0, 0, 0);
     if (!owner->view) { error = WinError("descriptor read-only view"); return false; }
     cv::Mat mapped(rows, cols, type, owner->view);
@@ -138,12 +140,18 @@ bool Publish(std::unique_ptr<Mapping> owner, int rows, int cols, int type, cv::M
     data->flags = cv::UMatData::USER_ALLOCATED;
     data->refcount = 1;
     owner->counted = true;
-    liveBytes.fetch_add(owner->bytes); liveMappings.fetch_add(1);
+    if (owner->secondary) readViews.fetch_add(1);
+    else { liveBytes.fetch_add(owner->bytes); liveMappings.fetch_add(1); }
     data->userdata = owner.release();
     mapped.u = data.release();
     mapped.allocator = &StorageAllocator();
     output = std::move(mapped);
     return true;
+}
+bool Publish(std::unique_ptr<Mapping> owner, int rows, int cols, int type, cv::Mat& output, std::string& error) {
+    owner->section = CreateFileMappingW(owner->file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (!owner->section) { error = WinError("descriptor file mapping"); return false; }
+    return Attach(std::move(owner), rows, cols, type, output, error);
 }
 }
 struct Batch::State {
@@ -195,6 +203,31 @@ bool Create(const cv::Mat& source, cv::Mat& output, std::string& error, const st
     return batch.Append(source, error) && batch.Finish(output, error);
 }
 bool IsMapped(const cv::Mat& image) noexcept { return image.u && image.u->currAllocator == &StorageAllocator(); }
+bool OpenReadView(const cv::Mat& source, cv::Mat& output, std::string& error) {
+    error.clear();
+    if (!IsMapped(source) || source.isSubmatrix() || !source.isContinuous() || &source == &output) {
+        error = "read view requires a separate full mapped descriptor matrix";
+        return false;
+    }
+    const auto& original = *static_cast<const Mapping*>(source.u->userdata);
+    if (source.data != original.view || source.total() * source.elemSize() != original.bytes) {
+        error = "incomplete descriptor view";
+        return false;
+    }
+    try {
+        auto reader = std::make_unique<Mapping>();
+        reader->secondary = true;
+        reader->bytes = original.bytes;
+        const auto process = GetCurrentProcess();
+        if (!DuplicateHandle(process, original.section, process, &reader->section, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+            error = WinError("descriptor section handle");
+        } else if (Attach(std::move(reader), source.rows, source.cols, source.type(), output, error)) {
+            return true;
+        }
+    } catch (const std::exception& e) { error = std::string("descriptor read view: ") + e.what(); }
+    failures.fetch_add(1);
+    return false;
+}
 bool ReopenIdleView(cv::Mat& image, std::string& error) {
     if (image.isSubmatrix()) { error = "idle remap requires a complete descriptor matrix"; return false; }
     cv::Mat* header = &image;
@@ -266,5 +299,7 @@ bool ResidentBytes(const cv::Mat& image, size_t& bytes, std::string& error) {
         return true;
     } catch (const std::exception& e) { error = std::string("descriptor resident query: ") + e.what(); return false; }
 }
-Statistics Read() noexcept { return {liveBytes.load(), liveMappings.load(), failures.load(), closeErrors.load()}; }
+Statistics Read() noexcept {
+    return {liveBytes.load(), liveMappings.load(), failures.load(), closeErrors.load(), readViews.load()};
+}
 }

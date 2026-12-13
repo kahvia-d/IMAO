@@ -65,6 +65,38 @@ void TestDescriptorStorage(Check check) {
     check(packedRead->imgDescriptors.type() == CV_32F &&
         cv::norm(plainRead->imgDescriptors, packedRead->imgDescriptors, cv::NORM_INF) == 0,
         "minimap recovery receives the same deduplicated float subset");
+    {
+        ImageFeatureData mapped = stored;
+        const auto initial = MappedDescriptorStorage::Read().readViews;
+        check(MappedDescriptorStorage::Create(stored.imgDescriptors, mapped.imgDescriptors, error, root),
+            "create mapped minimap candidate fixture");
+        FeatureRowCache cache(mapped);
+        char flag[8]{};
+        size_t length = 0;
+        const bool scoped = getenv_s(&length, flag, sizeof(flag), "IMAO_SCOPED_MINIMAP_READS") == 0 && flag[0] == '1';
+        FeatureRowCache::ReadBatch batch;
+        const auto first = cache.Get(rows, {}, batch);
+        const auto address = batch->Rows().descriptors.imgDescriptors.data;
+        const std::vector<std::uint32_t> adjacent{0, 1, 2};
+        const auto next = cache.Get(adjacent, {}, batch);
+        check((address != mapped.imgDescriptors.data) == scoped &&
+            batch->Rows().descriptors.imgDescriptors.data == address &&
+            MappedDescriptorStorage::Read().readViews == initial + scoped &&
+            cv::norm(next->imgDescriptors, baseline.imgDescriptors.rowRange(0,3), cv::NORM_INF) == 0,
+            "one minimap request reuses its selected view across adjacent candidate misses");
+        batch.reset();
+        check(!batch && cache.Get(rows, {}, batch) == first && !batch &&
+            cv::norm(first->imgDescriptors, plainRead->imgDescriptors, cv::NORM_INF) == 0,
+            "cache hits retain independent candidates and leave the next read batch unopened");
+        bool cancelled = false;
+        try {
+            FeatureRowCache::ReadBatch recovery;
+            const std::vector<std::uint32_t> fresh{7, 8, 9};
+            cache.Get(fresh, [] { return true; }, recovery);
+        } catch (const SearchInterrupted&) { cancelled = true; }
+        check(cancelled && MappedDescriptorStorage::Read().readViews == initial,
+            "an interrupted minimap search releases its read view on unwind");
+    }
     LayeredFloors::FloorEntry plainFloor, packedFloor;
     plainFloor.floorId = packedFloor.floorId = "-1/15";
     plainFloor.layerId = packedFloor.layerId = 15;

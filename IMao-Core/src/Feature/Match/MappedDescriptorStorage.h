@@ -7,7 +7,9 @@
 #include <cstdint>
 
 namespace MappedDescriptorStorage {
-struct Statistics { uint64_t bytes = 0, mappings = 0, failures = 0, closeErrors = 0; };
+// Additional read views alias the same backing bytes. Count their address
+// ranges separately, never as extra map data or private allocations.
+struct Statistics { uint64_t bytes = 0, mappings = 0, failures = 0, closeErrors = 0, readViews = 0; };
 // A source may be released as soon as Append succeeds. A failed shard
 // invalidates the whole batch. Only Finish publishes the immutable matrix.
 class Batch {
@@ -31,6 +33,9 @@ bool ReopenIdleView(cv::Mat& image, std::string& error);
 // Supply every header sharing one region, including full/sample aliases.
 bool ReopenIdleViews(std::span<cv::Mat*> views, std::string& error);
 bool IsMapped(const cv::Mat& image) noexcept;
+// Independent read-only address range over the same verified bytes. It can
+// retire its pages while unrelated readers keep using the original header.
+bool OpenReadView(const cv::Mat& source, cv::Mat& output, std::string& error);
 bool ResidentBytes(const cv::Mat& image, size_t& bytes, std::string& error);
 Statistics Read() noexcept;
 }
