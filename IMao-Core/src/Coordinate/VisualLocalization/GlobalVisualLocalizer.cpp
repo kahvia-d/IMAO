@@ -992,6 +992,7 @@ public:
 
 private:
     void Worker(std::stop_token token) {
+        FrameStorage::Scope workerOrigin(FrameStorage::Origin::MinimapMatch);
         for (;;) {
             VisualLocalizationRequest request;
             VisualLocalizationEngine* engine = nullptr;
@@ -1153,6 +1154,7 @@ bool GlobalVisualLocalizer::IsReady() {
 bool GlobalVisualLocalizer::PrepareMinimap(const cv::Mat& minimap, cv::Mat& normalized,
     ImageFeatureData& features, const cv::Mat* trustedReference,
     MinimapFeatureDiagnostics* diagnostics, double surfThreshold) {
+    FrameStorage::Scope minimapOrigin(FrameStorage::Origin::MinimapMatch);
     if (minimap.empty()) return false;
     cv::resize(minimap, normalized, cv::Size(184, 184), 0.0, 0.0, cv::INTER_AREA);
     return ExtractPreparedMinimapFeatures(normalized, features, trustedReference, diagnostics, surfThreshold);
@@ -1176,6 +1178,7 @@ VisualLocalizationResult GlobalVisualLocalizer::LocateForDiagnostics(
 bool GlobalVisualLocalizer::TrackLocal(const cv::Mat& normalizedMinimap,
     const ImageFeatureData& minimapFeatures, int sceneId, const Coordinate& previousMapCenter,
     VisualLocalizationCandidate& result, double fixedTerrainScale) {
+    FrameStorage::Scope trackingOrigin(FrameStorage::Origin::MinimapMatch);
     return Runtime().Track(normalizedMinimap, minimapFeatures, sceneId, previousMapCenter, result,
         0.0, fixedTerrainScale);
 }
@@ -1183,6 +1186,7 @@ bool GlobalVisualLocalizer::TrackLocal(const cv::Mat& normalizedMinimap,
 bool GlobalVisualLocalizer::TrackNearby(const cv::Mat& normalizedMinimap,
     const ImageFeatureData& minimapFeatures, int sceneId, const Coordinate& previousMapCenter,
     double searchRadius, VisualLocalizationCandidate& result) {
+    FrameStorage::Scope trackingOrigin(FrameStorage::Origin::MinimapMatch);
     return Runtime().Track(normalizedMinimap, minimapFeatures, sceneId, previousMapCenter, result,
         searchRadius);
 }

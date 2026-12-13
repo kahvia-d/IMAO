@@ -5,6 +5,10 @@
 
 #include "../../Diagnostics/ReproCapture.h"
 #include "../HudLayout.h"
+#include "../../Runtime/FrameStorageAccounting.h"
+#include "../../Runtime/OcrMemory.h"
+#include <charconv>
+#include <cstring>
 #include "../../../packages/onnxruntime/include/onnxruntime_c_api.h"
 #include <opencv2/imgproc.hpp>
 #include <Windows.h>
@@ -43,6 +47,14 @@ struct CtcWorkspace {
     cv::Mat bgr, padded, resized, lab, blurred, enhanced;
     std::array<cv::Mat,3> channels;
     cv::Ptr<cv::CLAHE> clahe;
+
+    size_t ImageBytes() const {
+        size_t bytes = 0;
+        for (const auto* mat : {&bgr, &padded, &resized, &lab, &blurred, &enhanced,
+                                &channels[0], &channels[1], &channels[2]})
+            if (mat->u) bytes += mat->u->size;
+        return bytes;
+    }
 
     cv::Mat Prepare(const cv::Mat& crop) {
         const int target = std::max(16, cvRound(crop.rows * 10.0));
@@ -140,14 +152,57 @@ struct CtcCoordinateRecognizer::State {
         throw std::runtime_error("coordinate CTC: " + RuntimeErrorUtf8(message));
     }
 
+    OrtAllocator* diagnosticAllocator = nullptr;
+    OcrMemory::Clock::time_point lastInferenceSample{};
+    bool tracing = false;
+
+    void Measure(bool afterInference) noexcept {
+        const auto now = OcrMemory::Clock::now();
+        const bool first = lastInferenceSample == OcrMemory::Clock::time_point{};
+        if (afterInference && !first && now - lastInferenceSample < std::chrono::seconds(5)) return;
+        if (afterInference) lastInferenceSample = now;
+        OcrMemory::Snapshot sample;
+        sample.sampled = now;
+        sample.status = "error";
+        sample.input = sizeof(workspace.tensor);
+        sample.workspace = workspace.ImageBytes();
+        // Use the session CPU arena, not the process-wide default ORT allocator.
+        OrtKeyValuePairs* stats = nullptr;
+        if (diagnosticAllocator) {
+            if (auto* error = api->AllocatorGetStats(diagnosticAllocator, &stats)) {
+                api->ReleaseStatus(error);
+            } else if (stats) {
+                auto read = [&](const char* key, uint64_t& value) {
+                    const char* begin = api->GetKeyValue(stats, key);
+                    if (!begin) return false;
+                    const auto* end = begin + std::strlen(begin);
+                    auto result = std::from_chars(begin, end, value);
+                    return result.ec == std::errc{} && result.ptr == end;
+                };
+                if (!api->GetKeyValue(stats, "InUse")) sample.status = "unsupported";
+                else if (read("InUse", sample.inUse) && read("MaxInUse", sample.maxInUse) &&
+                         read("TotalAllocated", sample.totalAllocated)) sample.status = "ready";
+            }
+            if (stats) api->ReleaseKeyValuePairs(stats);
+        }
+        OcrMemory::Publish(sample);
+        if (!afterInference) FrameStorage::Mark("ocr-ready");
+        else if (first) FrameStorage::Mark("ocr-first");
+    }
+
     ~State() {
         if (api) {
+            if (diagnosticAllocator) api->ReleaseAllocator(diagnosticAllocator);
             if (input) api->ReleaseValue(input);
             if (session) api->ReleaseSession(session);
             if (memory) api->ReleaseMemoryInfo(memory);
             if (env) api->ReleaseEnv(env);
         }
         if (library) FreeLibrary(library);
+        if (tracing) {
+            OcrMemory::Publish({});
+            FrameStorage::Mark("ocr-released");
+        }
     }
 };
 
@@ -213,6 +268,12 @@ void CtcCoordinateRecognizer::Initialize() {
     s.Check(s.api->CreateTensorWithDataAsOrtValue(
         s.memory, tensor.data(), tensor.size() * sizeof(float), shape, 4,
         ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &s.input));
+    if (FrameStorage::stageSink) {
+        s.tracing = true;
+        if (auto* error = s.api->CreateAllocator(s.session, s.memory, &s.diagnosticAllocator))
+            s.api->ReleaseStatus(error);
+        s.Measure(false);
+    }
 }
 
 nlohmann::json CtcCoordinateRecognizer::RuntimeInfo() const {
@@ -361,6 +422,7 @@ nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool cali
         }
     }
 
+    if (state_->tracing) state_->Measure(true);
     nlohmann::json selected = nullptr;
     bool mirrorBlocked = false;
     if (out.valid) {

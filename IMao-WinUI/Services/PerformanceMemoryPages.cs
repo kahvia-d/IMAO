@@ -2,6 +2,7 @@
 using Microsoft.Win32.SafeHandles;
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 namespace IMao_WinUI.Services;
@@ -37,18 +38,56 @@ internal sealed class PerformanceMemoryPages
     private static extern uint GetMappedFileName(SafeProcessHandle process, nuint address, [Out] char[] name, uint capacity);
     private readonly char[] name = new char[1024];
 
-    // MappedDescriptorStorage creates delete-on-close imd-<32 hex>.tmp files.
-    // Classify locally, retain no names or addresses. Some mapped sections have no file.
-    private bool? IsDescriptor(SafeProcessHandle process, nuint address)
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HeapInfo
+    {
+        public nuint Size, Allocated, Committed, Reserved, MaxReserve;
+    }
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetProcessHeap();
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool HeapSummary(IntPtr heap, uint flags, ref HeapInfo summary);
+
+    // Heap handles are local to the caller. The child measures its own heap.
+    public static object DefaultHeap()
+    {
+        var heap = new HeapInfo { Size = (nuint)Marshal.SizeOf<HeapInfo>() };
+        try
+        {
+            if (!HeapSummary(GetProcessHeap(), 0, ref heap)) return new { error = Marshal.GetLastWin32Error() };
+            return new { allocated = (long)heap.Allocated, committed = (long)heap.Committed, reserved = (long)heap.Reserved };
+        }
+        catch (EntryPointNotFoundException) { return new { error = 127 }; }
+    }
+
+    // Only return fixed labels. The path and the virtual address never leave this probe.
+    internal static string Classify(ReadOnlySpan<char> path)
+    {
+        const StringComparison ci = StringComparison.OrdinalIgnoreCase;
+        var file = path[(path.LastIndexOf('\\') + 1)..];
+        if (file.Length == 40 && file.StartsWith("imd-", ci) && file.EndsWith(".tmp", ci))
+        {
+            foreach (var ch in file[4..36]) if (!Uri.IsHexDigit(ch)) return "other";
+            return "descriptor";
+        }
+        if (file.StartsWith("IMao", ci)) return "imao";
+        if (file.StartsWith("opencv", ci)) return "opencv";
+        if (file.StartsWith("onnxruntime", ci)) return "onnx";
+        if (file.StartsWith("Microsoft.UI.", ci) || file.StartsWith("Microsoft.WindowsAppRuntime", ci) ||
+            file.StartsWith("Microsoft.WindowsAppSDK", ci) || file.StartsWith("Windows.UI.Xaml", ci) ||
+            file.StartsWith("Microsoft.WinUI", ci) || file.StartsWith("WinRT.Runtime", ci)) return "winui";
+        if (file.StartsWith("System.", ci) || file.StartsWith("coreclr", ci) || file.StartsWith("clrjit", ci) ||
+            file.StartsWith("hostfxr", ci) || file.StartsWith("hostpolicy", ci) || file.StartsWith("mscor", ci)) return "dotnet";
+        if (file.StartsWith("d3d", ci) || file.StartsWith("dxgi", ci) || file.StartsWith("dcomp", ci) ||
+            file.StartsWith("dwrite", ci) || file.StartsWith("d2d", ci) || file.StartsWith("dxcore", ci) ||
+            file.StartsWith("Windows.Graphics.", ci) || file.StartsWith("WindowsCodecs", ci)) return "graphics";
+        return path.Contains(@"\Windows\System32\", ci) || path.Contains(@"\Windows\WinSxS\", ci) ? "system" : "other";
+    }
+
+    private string Group(SafeProcessHandle process, nuint address)
     {
         var length = GetMappedFileName(process, address, name, (uint)name.Length);
-        if (length == 0 || length >= name.Length) return null;
-        ReadOnlySpan<char> path = name.AsSpan(0, (int)length);
-        var file = path[(path.LastIndexOf('\\') + 1)..];
-        if (file.Length != 40 || !file.StartsWith("imd-", StringComparison.OrdinalIgnoreCase) ||
-            !file.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) return false;
-        foreach (var ch in file[4..36]) if (!Uri.IsHexDigit(ch)) return false;
-        return true;
+        return length == 0 || length >= name.Length ? "unresolved" : Classify(name.AsSpan(0, (int)length));
     }
 
     // Reuse one buffer across both processes. Cap at 4 MiB even for a runaway process.
@@ -74,7 +113,10 @@ internal sealed class PerformanceMemoryPages
         Array.Sort(blocks, 1, count);
         long unshared = 0, shareable = 0, image = 0, mapped = 0, heapAndStacks = 0, unknown = 0;
         long descriptorResident = 0, unnamedMapped = 0;
-        bool? descriptor = false;
+        var imageGroups = new Dictionary<string, long>();
+        var mappedGroups = new Dictionary<string, long>();
+        nuint lastBase = 0;
+        string group = "unresolved";
         nuint end = 0;
         uint type = 0;
         int queryError = 0;
@@ -98,21 +140,33 @@ internal sealed class PerformanceMemoryPages
                 {
                     type = region.State == 0x1000 ? region.Type : 0;
                     end = region.Base + region.Size;
-                    if (type == 0x40000) descriptor = IsDescriptor(process, address);
+                    // Adjacent sections of the same loaded image share a backing file.
+                    if ((type == 0x40000 || type == 0x1000000) && region.AllocationBase != lastBase)
+                    {
+                        lastBase = region.AllocationBase;
+                        group = Group(process, address);
+                    }
                 }
             }
             switch (type)
             {
-                case 0x1000000: image += 4096; break;
+                case 0x1000000:
+                    image += 4096;
+                    imageGroups[group] = imageGroups.GetValueOrDefault(group) + 4096;
+                    break;
                 case 0x40000:
                     mapped += 4096;
-                    if (descriptor == true) descriptorResident += 4096;
-                    if (descriptor == null) unnamedMapped += 4096;
+                    mappedGroups[group] = mappedGroups.GetValueOrDefault(group) + 4096;
+                    if (group == "descriptor") descriptorResident += 4096;
+                    if (group == "unresolved") unnamedMapped += 4096;
                     break;
                 case 0x20000: heapAndStacks += 4096; break;
                 default: unknown += 4096; break;
             }
         }
-        return new { @private = unshared, shareable, image, mapped, descriptorResident, unnamedMapped, heapAndStacks, unknown, queryError };
+        Array.Clear(name);
+        Array.Clear(blocks, 0, count + 1);
+        return new { @private = unshared, shareable, image, mapped, imageGroups, mappedGroups,
+            descriptorResident, unnamedMapped, heapAndStacks, unknown, queryError };
     }
 }

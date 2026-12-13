@@ -1,6 +1,8 @@
 #pragma once
 #include "Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.h"
 #include "Coordinate/HudLayout.h"
+#include "Runtime/FrameStorageAccounting.h"
+#include "Runtime/OcrMemory.h"
 #include <filesystem>
 #include <iostream>
 #include <opencv2/imgcodecs.hpp>
@@ -14,6 +16,10 @@ inline int CheckCtcWorker(const std::filesystem::path& root, const std::filesyst
     const auto require = [](bool ok, const char* message) {
         if (!ok) throw std::runtime_error(message);
     };
+    struct RestoreSink {
+        FrameStorage::StageSink previous = FrameStorage::stageSink;
+        ~RestoreSink() { FrameStorage::stageSink = previous; }
+    } restore;
     try {
         const auto source = cv::imread((root / image).string(), cv::IMREAD_COLOR);
         require(!source.empty(), "missing CTC worker source");
@@ -22,9 +28,14 @@ inline int CheckCtcWorker(const std::filesystem::path& root, const std::filesyst
         for (std::uint64_t session = 1; session <= 5; ++session) {
             require(!Runtime::HasLatestResult() && !Runtime::isLoaded && !Runtime::Submit({}),
                 "an idle recognizer retained a result, model or pending queue");
+            FrameStorage::stageSink = nullptr;
+            if (session > 1) FrameStorage::stageSink = [](const char*) noexcept {};
             Runtime::BeginPreload(directory);
             std::string error;
             if (!Runtime::AwaitReady(error)) throw std::runtime_error("CTC worker preload: " + error);
+            const auto ready = OcrMemory::Read();
+            require(ready.input == (session > 1 ? 3 * 32 * 320 * sizeof(float) : 0),
+                "diagnostics must track only enabled CTC sessions");
             cv::Mat pixels;
             cv::cvtColor(source, pixels, cv::COLOR_BGR2BGRA);
             CapturePixels frame(pixels);
@@ -38,6 +49,15 @@ inline int CheckCtcWorker(const std::filesystem::path& root, const std::filesyst
             const auto expected = Runtime::RecognizeSnapshotForDiagnostics(pixels);
             require(expected.status == CoordinateRecognitionStatus::Ready && !expected.candidates.empty(),
                 "CTC worker fixture must have a positive synchronous read");
+            const auto measured = OcrMemory::Read();
+            if (session > 1) {
+                std::cout << "OCR stats " << measured.status << " inUse=" << measured.inUse
+                    << " max=" << measured.maxInUse << " total=" << measured.totalAllocated
+                    << " workspace=" << measured.workspace << std::endl;
+                require(measured.workspace >= 320 * 32 * 3 && measured.input == ready.input &&
+                    std::string_view(measured.status) == "ready" && measured.maxInUse >= measured.inUse &&
+                    measured.maxInUse > 0 && measured.totalAllocated > 0, "missing ORT allocation statistics");
+            } else require(!measured.input && !measured.workspace, "disabled CTC trace published memory");
             CoordinateRecognitionRequest request;
             request.sessionId = session;
             request.uiGeneration = session + 3;
@@ -67,6 +87,8 @@ inline int CheckCtcWorker(const std::filesystem::path& root, const std::filesyst
                 }
             }
             Runtime::Shutdown();
+            require(!OcrMemory::Read().input && std::string_view(OcrMemory::Read().status) == "idle",
+                "CTC stats retained beyond shutdown");
         }
         require(!Runtime::HasLatestResult() && !Runtime::isLoaded, "CTC worker shutdown incomplete");
         std::cout << "CTC worker matched full and packed inputs across five sessions, including cancellation\n";

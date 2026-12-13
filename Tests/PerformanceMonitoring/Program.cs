@@ -1,6 +1,7 @@
 using IMao_WinUI.Services;
 using System.Text.Json;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 static void Check(bool ok, string name)
 {
@@ -29,6 +30,22 @@ if (OperatingSystem.IsWindows() && Environment.Is64BitProcess)
         Check(counted.GetProperty("descriptorResident").GetInt64() >= 65536 && !counted.ToString().Contains("imd-"),
             "mapped descriptor pages are classified without disclosing their backing path");
     }
+    Check(PerformanceMemoryPages.Classify(@"X:\private\microsoft.ui.xaml.dll") == "winui" &&
+          PerformanceMemoryPages.Classify(@"X:\IMao\onnxruntime.dll") == "onnx" &&
+          PerformanceMemoryPages.Classify(@"X:\IMao\OpenCV_world4100.dll") == "opencv" &&
+          PerformanceMemoryPages.Classify(@"X:\IMao\imd-0123456789abcdef0123456789abcdeZ.tmp") == "other" &&
+          PerformanceMemoryPages.Classify(@"X:\IMao\imd-0123456789abcdef0123456789abcdef.tmp") == "descriptor" &&
+          PerformanceMemoryPages.Classify(@"X:\private\NEVER_EXPORT.dll") == "other",
+        "only fixed module groups and exact descriptor names are accepted");
+    static long Allocated() => JsonSerializer.SerializeToElement(PerformanceMemoryPages.DefaultHeap()).GetProperty("allocated").GetInt64();
+    long initial = Allocated();
+    const int bytes = 8 * 1024 * 1024;
+    var block = Marshal.AllocHGlobal(bytes);
+    long holding;
+    try { holding = Allocated(); }
+    finally { Marshal.FreeHGlobal(block); }
+    Check(holding - initial >= bytes * 0.9 && holding - Allocated() >= bytes * 0.9,
+        "the default heap follows a known allocate/free cycle independently of residency");
     var failures = new List<string>();
     using var memoryTrace = PerformanceMemoryDiagnostics.Start("1", diagnosticsRoot, failures.Add, limit: 4)!;
     var childInfo = new ProcessStartInfo { UseShellExecute = false };
@@ -47,11 +64,54 @@ if (OperatingSystem.IsWindows() && Environment.Is64BitProcess)
         pages.GetProperty("image").GetInt64() + pages.GetProperty("mapped").GetInt64() +
         pages.GetProperty("heapAndStacks").GetInt64() + pages.GetProperty("unknown").GetInt64(),
         "two views of the same resident pages reconcile without double counting");
+    foreach (var type in new[] { "image", "mapped" })
+        Check(pages.GetProperty(type + "Groups").EnumerateObject().Sum(g => g.Value.GetInt64()) == pages.GetProperty(type).GetInt64(),
+            type + " resident groups reconcile exactly");
+    var heap = first.GetProperty("defaultHeap");
+    Check(heap.GetProperty("allocated").GetInt64() > 0 && heap.GetProperty("committed").GetInt64() >= heap.GetProperty("allocated").GetInt64() &&
+          first.GetProperty("gcLastFragmented").GetInt64() >= 0 && !lines.Any(l => l.Contains(@"\\")),
+        "UI heap and GC metrics are captured without module paths");
     Check(first.GetProperty("stage").GetString() == "ui-start" && first.GetProperty("gcEstimate").GetInt64() > 0 &&
         first.GetProperty("commit").GetInt64() > 0 && lines.Length == 4 && lines.Last().Contains("ui-exit") &&
         lines.Last().Contains("\"dropped\":1") && failures.Count == 0,
         "bounded startup capture reserves exit, reports overflow, and stops idempotently");
     Check(File.Exists(Path.Combine(memoryTrace.DirectoryPath, "report.txt")), "exit writes a readable summary");
+    // Replaying old-format UI records must neither invent heap values nor
+    // carry native details over a restart or a long sampling gap.
+    string replay = Path.Combine(diagnosticsRoot, "replay");
+    Directory.CreateDirectory(replay);
+    var oldPages = new { @private = 100, queryError = 0 };
+    File.WriteAllText(Path.Combine(replay, "ui.jsonl"), JsonSerializer.Serialize(new {
+        utcMs = 10000, stage = "ui-exit", working = 200, pages = oldPages,
+        core = new { pid = 17, working = 300, pages = oldPages }
+    }));
+    string Core(int pid, int time, int index) => JsonSerializer.Serialize(new {
+        utcMs = time, pid, stage = "sample", working = 99, ownedIndex = index * 1048576L, trackingFailures = 0, mappingErrors = 0
+    });
+    var replayFile = Path.Combine(replay, "core-17.jsonl");
+    File.WriteAllLines(replayFile, [Core(18, 10000, 11), Core(17, 9550, 12), Core(17, 10123, 13)]);
+    PerformanceMemoryReport.Write(replay, 1);
+    var peakDetail = File.ReadAllText(Path.Combine(replay, "report.txt"));
+    Check(peakDetail.Contains("偏差 +123 ms") && peakDetail.Contains("搜索树估算 13.0") &&
+        peakDetail.Contains("默认堆未提供"), "only the nearest sample from the correct process explains the paired peak");
+    File.WriteAllLines(replayFile, [Core(18, 10000, 11), Core(17, 7000, 12)]);
+    PerformanceMemoryReport.Write(replay, 1);
+    Check(File.ReadAllText(Path.Combine(replay, "report.txt")).Contains("无可对齐的核心样本"),
+        "missing synchronized details are explicit when the only matching sample is stale");
+    string Pair(int time, int mib) => JsonSerializer.Serialize(new {
+        utcMs = time, stage = "sample", working = 1048576, pages = oldPages,
+        core = new { pid = 17, working = (mib - 1) * 1048576, pages = oldPages }
+    });
+    string Boundary(int time, string stage) => JsonSerializer.Serialize(new { pid = 17, utcMs = time, stage, working = 99 });
+    File.WriteAllLines(Path.Combine(replay, "ui.jsonl"),
+        [Pair(500, 900), Pair(1010, 300), Pair(1800, 600), Pair(2010, 800), Pair(2800, 500)]);
+    File.WriteAllLines(replayFile, [Boundary(1000, "recognition-start"), Core(17, 1700, 41), Boundary(1900, "session-stopped"),
+        Boundary(2100, "recognition-start"), Core(17, 2680, 45), Boundary(2810, "session-stopped")]);
+    PerformanceMemoryReport.Write(replay, 1);
+    var sessions = File.ReadAllText(Path.Combine(replay, "report.txt"));
+    Check(sessions.Contains("第 1 段探索  工作集合计峰值 600.0") && sessions.Contains("第 2 段探索  工作集合计峰值 500.0") &&
+        sessions.Contains("偏差 -100 ms") && sessions.Contains("偏差 -120 ms"),
+        "exploration peaks exclude higher startup and idle totals and never use a post-stop core snapshot");
     Directory.Delete(diagnosticsRoot, true);
 }
 if (args.Length >= 2)
@@ -92,6 +152,9 @@ if (args.Length >= 2)
         owner.Value.GetProperty("atMatPeak").GetInt64()) == row.GetProperty("matPeak").GetInt64()),
         "peak owners describe simultaneous allocations and add up to the retained peak");
 
+    Check(coreRows.All(r => r.GetProperty("matResident").GetInt64() + r.GetProperty("matChanged").GetInt64() <= r.GetProperty("matLive").GetInt64() &&
+        r.GetProperty("owners").EnumerateObject().Sum(x => x.Value.GetProperty("resident").GetInt64()) == r.GetProperty("matResident").GetInt64()),
+        "mat resident byte counts reconcile and exclude changed buffers");
     var samples = File.ReadAllLines(Path.Combine(trace.DirectoryPath, "ui.jsonl"))
         .Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
     Check(samples.Count(row => row.GetProperty("stage").GetString() == "sample") >= 3 &&
@@ -103,6 +166,13 @@ if (args.Length >= 2)
     Check(traceErrors.Count == 0 && summary.Contains("双进程") && summary.Contains("工作集合计最高时") &&
         summary.Contains("core-exit") && !summary.Contains("警告") && !summary.Contains(host),
         "same-session summary includes both processes without exporting paths or missing samples");
+    Check(coreRows.All(r => r.GetProperty("defaultHeap").GetProperty("allocated").GetInt64() > 0 &&
+        r.GetProperty("ownedIndex").GetInt64() >= 0 && r.GetProperty("ownedDescriptors").GetInt64() >= 0 &&
+        r.GetProperty("featureRows").GetInt64() >= 0 && r.GetProperty("mapKeypoints").GetInt64() >= 0 &&
+        r.GetProperty("ocr").GetProperty("status").GetString() == "idle"),
+        "native record includes live cache sizes, default heap and an idle OCR state");
+    Check(summary.Contains("默认堆") && summary.Contains("映像分组") && summary.Contains("偏差") && summary.Contains("搜索树"),
+        "peak breakdown aligns the corresponding core snapshot and distinguishes metric scopes");
     var destination = Path.Combine(Path.GetFullPath(args[0]), "memory-" + Path.GetFileName(trace.DirectoryPath));
     Directory.CreateDirectory(destination);
     foreach (string source in Directory.GetFiles(trace.DirectoryPath))

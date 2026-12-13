@@ -1,6 +1,9 @@
 #pragma once
 #include "../Runtime/FrameStorageTrace.h"
 #include "../Runtime/StructuredLogger.h"
+#include "../Runtime/OcrMemory.h"
+#include "../Feature/Match/OwnedFlannMatcher.h"
+#include "MatResidency.h"
 #include <wil/resource.h>
 #include <ShlObj.h>
 #include <Psapi.h>
@@ -36,7 +39,38 @@ class Recorder {
             self.signal_.notify_one();
         } catch (...) { ++self.dropped_; }
     }
-    void Write(const char* stage, bool final = false) noexcept {
+    size_t sampledHigh_ = 0;
+
+    static void WriteBreakdown(Json& row) {
+        HEAP_SUMMARY heap{};
+        heap.cb = sizeof(heap);
+        if (HeapSummary(GetProcessHeap(), 0, &heap))
+            row["defaultHeap"] = {{"allocated", heap.cbAllocated}, {"committed", heap.cbCommitted}, {"reserved", heap.cbReserved}};
+        else {
+            const auto error = GetLastError();
+            row["defaultHeap"] = {{"error", error}};
+        }
+        row["ownedDescriptors"] = OwnedFlannMatcher::LiveDescriptorBytes();
+        row["ownedIndex"] = OwnedFlannMatcher::LiveIndexBytes();
+        row["featureRows"] = FrameStorage::featureRowBytes.load(std::memory_order_relaxed);
+        row["mapKeypoints"] = FrameStorage::mapKeypointBytes.load(std::memory_order_relaxed);
+        row["runtimeIndex"] = FrameStorage::runtimeIndexBytes.load(std::memory_order_relaxed);
+        const auto ocr = OcrMemory::Read();
+        auto& detail = row["ocr"] = {{"status", ocr.status}};
+        if (ocr.input) {
+            detail["ageMs"] = std::chrono::duration_cast<std::chrono::milliseconds>(
+                OcrMemory::Clock::now() - ocr.sampled).count();
+            detail["input"] = ocr.input;
+            detail["workspace"] = ocr.workspace;
+            if (std::string_view(ocr.status) == "ready") {
+                detail["inUse"] = ocr.inUse;
+                detail["maxInUse"] = ocr.maxInUse;
+                detail["totalAllocated"] = ocr.totalAllocated;
+            }
+        }
+    }
+
+    void Write(const char* stage, bool final = false, bool highOnly = false) noexcept {
         if (rows_ >= 1799 && !final) { ++dropped_; return; }
         try {
             const auto utc = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -45,16 +79,26 @@ class Recorder {
             PROCESS_MEMORY_COUNTERS_EX counters{};
             counters.cb = sizeof(counters);
             if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters))) {
+                if (highOnly && counters.WorkingSetSize <= sampledHigh_) return;
+                sampledHigh_ = (std::max)(sampledHigh_, counters.WorkingSetSize);
                 row["working"] = counters.WorkingSetSize;
                 row["commit"] = counters.PrivateUsage;
                 row["peakWorking"] = counters.PeakWorkingSetSize;
             } else row["processError"] = GetLastError();
+            WriteBreakdown(row);
             const auto mapped = MappedDescriptorStorage::Read();
             row["mappedDescriptors"] = mapped.bytes;
             row["mappingErrors"] = mapped.failures + mapped.closeErrors;
             row["matcherCache"] = FrameStorage::viewportCacheBytes.load(std::memory_order_relaxed);
             if (auto* allocator = FrameStorage::ActiveAllocator()) {
-                const auto state = allocator->Read();
+                std::vector<FrameStorage::MatRange> ranges;
+                const auto state = allocator->Read({}, &ranges);
+                const auto residency = MeasureResidency(*allocator, ranges);
+                if (residency.error) row["residencyError"] = residency.error;
+                else {
+                    row["matResident"] = residency.resident;
+                    row["matChanged"] = residency.changed;
+                }
                 row["trackingFailures"] = state.trackingFailures;
                 row["matLive"] = state.matLiveBytes;
                 row["matPeak"] = state.matPeakBytes;
@@ -62,10 +106,11 @@ class Recorder {
                 for (size_t i = 0; i < state.activity.size(); ++i) {
                     const auto& a = state.activity[i];
                     if (!a.created) continue;
-                    owners[FrameStorage::Name(static_cast<FrameStorage::Origin>(i))] = {
+                    auto& detail = owners[FrameStorage::Name(static_cast<FrameStorage::Origin>(i))] = {
                         {"created", a.created}, {"released", a.released}, {"allocated", a.allocatedBytes},
                         {"atMatPeak", state.peakOwners[i]},
                         {"freed", a.releasedBytes}, {"live", a.allocatedBytes - a.releasedBytes}, {"peak", a.peakBytes}};
+                    if (!residency.error) detail["resident"] = residency.owners[i];
                 }
                 auto& frames = row["frames"] = Json::array();
                 for (const auto& f : state.details) {
@@ -99,18 +144,24 @@ class Recorder {
                 signal_.wait_until(lock, next, [&] { return stopping_ || pending_; });
                 if (stopping_ && !pending_) return;
                 const char* stage = "sample";
+                bool highOnly = false;
                 // Stage notifications must never postpone the periodic baseline.
                 const auto now = steady_clock::now();
                 if (now >= next && !stopping_) {
-                    const auto step = now - start < seconds(10) ? seconds(1) : seconds(5);
-                    do { next += step; } while (next <= now);
+                    // Cheap totals each second. Keep a full snapshot at five-second
+                    // intervals and whenever the sampled working set sets a new high.
+                    do {
+                        const auto tick = duration_cast<seconds>(next - start).count();
+                        highOnly = tick > 10 && tick % 5 != 0;
+                        next += seconds(1);
+                    } while (next <= now);
                 } else if (pending_) {
                     stage = queue_[first_];
                     first_ = (first_ + 1) % queue_.size();
                     --pending_;
                 }
                 lock.unlock();
-                Write(stage);
+                Write(stage, false, highOnly);
                 lock.lock();
             }
         } catch (...) { ++dropped_; Error("worker"); }

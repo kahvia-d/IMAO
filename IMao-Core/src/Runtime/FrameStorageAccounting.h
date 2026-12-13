@@ -12,12 +12,13 @@
 #include <utility>
 
 namespace FrameStorage {
-enum class Origin : size_t { Other, CaptureBuffer, CaptureDelivery, MotionImage, ViewportRequest, ViewportAnchor, ReadoutFrame, ViewportScale, MinimapCandidates, ViewportCandidates, MinimapVocabulary, ViewportVocabulary, ResourceLoad, FloorDescriptors, ViewportSurf, ViewportMatcher, Count };
+enum class Origin : size_t { Other, CaptureBuffer, CaptureDelivery, MotionImage, ViewportRequest, ViewportAnchor, ReadoutFrame, ViewportScale, MinimapCandidates, ViewportCandidates, MinimapVocabulary, ViewportVocabulary, ResourceLoad, FloorDescriptors, ViewportSurf, ViewportMatcher, StateDetection, MinimapMatch, ViewportWork, Count };
 // Only set by CoreHost before workers start and cleared after they have joined.
 using StageSink = void (*)(const char*) noexcept;
 inline StageSink stageSink = nullptr;
 inline void Mark(const char* stage) noexcept { if (stageSink) stageSink(stage); }
 inline std::atomic_size_t viewportCacheBytes{0};
+inline std::atomic_size_t featureRowBytes{0}, mapKeypointBytes{0}, runtimeIndexBytes{0};
 inline thread_local Origin origin = Origin::Other;
 struct Scope {
     Origin previous = origin;
@@ -25,6 +26,15 @@ struct Scope {
     ~Scope() { origin = previous; }
 };
 struct Group { size_t bytes = 0, allocations = 0; };
+// Transient, process-local metadata. Never serialize addresses or dereference a
+// saved pointer after the census lock has been released.
+struct MatRange {
+    cv::UMatData* key;
+    uint64_t id;
+    Origin origin;
+    uintptr_t start;
+    size_t bytes;
+};
 struct Shape { Origin origin; int rows, cols, type; size_t bytes, allocations; };
 using Clock = std::chrono::steady_clock;
 enum class ReaderRole { Localizer, StateDetector, Renderer, ReadoutWorker };
@@ -115,7 +125,12 @@ public:
         } catch (...) { trackingFailures_.fetch_add(1, std::memory_order_relaxed); return 0; }
     }
     cv::MatAllocator* Base() const { return base_; }
-    Snapshot Read(Clock::time_point now = {}) const {
+    bool StillLive(const MatRange& range) const {
+        std::scoped_lock lock(mutex_);
+        const auto found = allocations_.find(range.key);
+        return found != allocations_.end() && found->second.id == range.id;
+    }
+    Snapshot Read(Clock::time_point now = {}, std::vector<MatRange>* ranges = nullptr) const {
         std::scoped_lock lock(mutex_);
         if (now == Clock::time_point{}) now = Clock::now();
         Snapshot result; result.liveBytes = live_; result.peakBytes = peak_; result.matLiveBytes = matLive_; result.matPeakBytes = matPeak_;
@@ -125,6 +140,8 @@ public:
         std::map<std::tuple<Origin, int, int, int>, Group> shapes, matShapes;
         for (const auto& [address, a] : allocations_) {
             if (a.mat) {
+                if (ranges) ranges->push_back({address, a.id, a.origin,
+                    reinterpret_cast<uintptr_t>(address->origdata), a.bytes});
                 ++result.matAllocations;
                 auto& shape = matShapes[{a.origin, a.rows, a.cols, a.type}];
                 shape.bytes += a.bytes; ++shape.allocations;

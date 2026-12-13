@@ -192,6 +192,8 @@ void RuntimeFeatureRepository::Shutdown() {
     {
         std::scoped_lock lock(mutex_);
         resources_.reset();
+        FrameStorage::mapKeypointBytes.store(0, std::memory_order_relaxed);
+        FrameStorage::runtimeIndexBytes.store(0, std::memory_order_relaxed);
         error_.clear();
         started_ = false;
         completed_ = false;
@@ -513,6 +515,8 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
             std::to_string(loaded->map.imgDescriptors.total() * loaded->map.imgDescriptors.elemSize()) +
             " expandedDescriptorBytes=" + std::to_string(loaded->map.imgDescriptors.total() * sizeof(float)));
         Diagnostics::RecordMemory("resource-load-retained");
+        FrameStorage::mapKeypointBytes.store(loaded->map.imgKeypoints.capacity() * sizeof(cv::KeyPoint), std::memory_order_relaxed);
+        FrameStorage::runtimeIndexBytes.store(loaded->runtimeIndex.Bytes(), std::memory_order_relaxed);
         FrameStorage::Mark("resources-ready");
         FrameStorage::Report("resource-load-retained", {}, {}, {}, loaded->map.imgDescriptors);
     }

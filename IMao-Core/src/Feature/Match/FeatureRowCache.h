@@ -17,6 +17,10 @@ public:
     explicit FeatureRowCache(const ImageFeatureData& source, size_t budget = 64 * 1024 * 1024, bool preserveEncoding = false)
         : source_(source), budget_(budget), preserveEncoding_(preserveEncoding) {}
 
+    ~FeatureRowCache() {
+        FrameStorage::featureRowBytes.fetch_sub(storedBytes_, std::memory_order_relaxed);
+    }
+
     std::shared_ptr<const ImageFeatureData> Get(std::span<const uint32_t> rows, const std::function<bool()>& interrupted = {}) const {
         const std::vector<uint32_t> key(rows.begin(), rows.end());
         const bool trace = Diagnostics::MemoryTraceEnabled();
@@ -63,11 +67,13 @@ public:
             });
             bytes_ -= oldest->second.bytes;
             storedBytes_ -= oldest->second.storedBytes;
+            FrameStorage::featureRowBytes.fetch_sub(oldest->second.storedBytes, std::memory_order_relaxed);
             entries_.erase(oldest);
         }
         entries_.emplace(key, Entry{data, bytes, storedBytes, ++clock_});
         bytes_ += bytes;
         storedBytes_ += storedBytes;
+        FrameStorage::featureRowBytes.fetch_add(storedBytes, std::memory_order_relaxed);
         return data;
     }
 private:

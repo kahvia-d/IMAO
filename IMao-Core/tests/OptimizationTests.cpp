@@ -33,6 +33,7 @@
 #include "Runtime/FrameState.h"
 #include "Feature/Match/ExactDescriptorMatcher.h"
 #include "Feature/Match/FeatureRowCache.h"
+#include "Feature/Match/OwnedFlannMatcher.h"
 #include "Coordinate/KuroMapCoordinates.h"
 #include "Runtime/SceneItemStore.h"
 #include "Runtime/UserFileName.h"
@@ -124,6 +125,36 @@ void TestExactDescriptorMatching() {
     source.imgDescriptors = map;
     for (int row = 0; row < map.rows; ++row) source.imgKeypoints.emplace_back(float(row), float(row), 1.0f);
     source.imgKeypoints[4096] = source.imgKeypoints[0];
+    const auto before = FrameStorage::featureRowBytes.load();
+    {
+        FeatureRowCache measured(source, 2048);
+        const std::vector<uint32_t> key{1, 2, 3};
+        const auto firstSet = measured.Get(key);
+        const auto bytes = FrameStorage::featureRowBytes.load() - before;
+        Expect(bytes >= firstSet->imgDescriptors.total() * sizeof(float) && bytes <= 2048,
+            "candidate cache counts held data");
+        measured.Get(key);
+        measured.Get(std::vector<uint32_t>{4, 5, 6});
+        Expect(FrameStorage::featureRowBytes.load() == before + bytes,
+            "reuse and eviction do not count a retained reader twice");
+        FeatureRowCache second(source, 2048);
+        second.Get(key);
+        Expect(FrameStorage::featureRowBytes.load() == before + 2 * bytes, "parallel caches aggregate");
+    }
+    Expect(FrameStorage::featureRowBytes.load() == before, "destroyed caches release all attributed bytes");
+    // FLANN construction consumes the caller's OpenCV RNG; keep this
+    // instrumentation check isolated from later randomized retrieval fixtures.
+    const auto rngState = cv::theRNG().state;
+    const auto indices = OwnedFlannMatcher::LiveIndexBytes(), descriptors = OwnedFlannMatcher::LiveDescriptorBytes();
+    {
+        OwnedFlannMatcher matcher(query);
+        Expect(matcher.IndexBytes() > 0 && OwnedFlannMatcher::LiveIndexBytes() == indices + matcher.IndexBytes() &&
+            OwnedFlannMatcher::LiveDescriptorBytes() == descriptors + query.total() * sizeof(float),
+            "owned search index and referenced descriptors are counted separately");
+    }
+    Expect(OwnedFlannMatcher::LiveIndexBytes() == indices && OwnedFlannMatcher::LiveDescriptorBytes() == descriptors,
+        "destroyed matcher restores live counters");
+    cv::theRNG().state = rngState;
     FeatureRowCache cache(source, 2048);
     std::vector<uint32_t> rows{0, 4096, 1};
     auto first = cache.Get(rows);

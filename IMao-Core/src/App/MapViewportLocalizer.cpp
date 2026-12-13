@@ -959,6 +959,7 @@ private:
     }
 
     void Worker(std::stop_token token) {
+        FrameStorage::Scope workerOrigin(FrameStorage::Origin::ViewportWork);
         while (!token.stop_requested()) {
             MapViewportLocalizationRequest request;
             uint64_t epoch = 0;

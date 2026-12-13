@@ -957,6 +957,7 @@ winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, CapturePixels& result
 
 
 void App::Thread_DetectGameState() {
+    FrameStorage::Scope detectionOrigin(FrameStorage::Origin::StateDetection);
 	const int cycleTime = 100;
 	auto lastStateReport = std::chrono::steady_clock::time_point{};
 	auto lastBigMapStructureVerification = std::chrono::steady_clock::time_point{};

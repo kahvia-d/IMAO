@@ -28,7 +28,7 @@ inline void InstallFromEnvironment() noexcept {
     }
 }
 inline const char* Name(Origin value) {
-    constexpr const char* names[]{"other", "wgc-buffer", "capture-delivery", "overlay-motion", "viewport-request", "viewport-anchor", "readout-frame", "viewport-scale", "minimap-candidates", "viewport-candidates", "minimap-vocabulary", "viewport-vocabulary", "resource-load", "floor-descriptors", "viewport-surf", "viewport-matcher"};
+    constexpr const char* names[]{"other", "wgc-buffer", "capture-delivery", "overlay-motion", "viewport-request", "viewport-anchor", "readout-frame", "viewport-scale", "minimap-candidates", "viewport-candidates", "minimap-vocabulary", "viewport-vocabulary", "resource-load", "floor-descriptors", "viewport-surf", "viewport-matcher", "state-detection", "minimap-match", "viewport-work"};
     static_assert(std::size(names) == static_cast<size_t>(Origin::Count));
     return names[static_cast<size_t>(value)];
 }

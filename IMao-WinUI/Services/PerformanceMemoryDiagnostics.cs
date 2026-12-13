@@ -17,7 +17,8 @@ internal sealed class PerformanceMemoryDiagnostics : IDisposable
     private readonly int limit;
     private readonly PerformanceMemoryPages probe = new();
     private readonly Timer timer;
-    private int startupTicks;
+    private int ticks;
+    private long pairedHigh;
     private Process? core;
     private int rows, dropped, errors, launches;
     private bool disposed;
@@ -49,7 +50,7 @@ internal sealed class PerformanceMemoryDiagnostics : IDisposable
         try
         {
             if (disposed) return;
-            if (++startupTicks == 10) timer.Change(5000, 5000);
+            ++ticks;
             Mark("sample");
         }
         finally { Monitor.Exit(gate); }
@@ -67,6 +68,7 @@ internal sealed class PerformanceMemoryDiagnostics : IDisposable
         lock (gate)
         {
             core = child;
+            pairedHigh = 0;
             launches++;
             Mark("core-launched");
         }
@@ -92,16 +94,13 @@ internal sealed class PerformanceMemoryDiagnostics : IDisposable
         }
     }
 
-    private object? Child()
+    // Read both totals together, before either expensive working-set enumeration.
+    // After startup only walk every fifth second, or on a new combined high.
+    private bool ShouldSample(string stage, long total)
     {
-        if (core == null) return null;
-        try
-        {
-            if (core.HasExited) return new { pid = core.Id, exited = true };
-            var (working, commit, peakWorking) = PerformanceMemoryPages.Totals(core.SafeHandle);
-            return new { pid = core.Id, working, commit, peakWorking, pages = Pages(core) };
-        }
-        catch (Exception ex) { Failure("child", ex); return new { error = ex.GetType().Name }; }
+        bool high = total > pairedHigh;
+        pairedHigh = Math.Max(pairedHigh, total);
+        return high || stage != "sample" || ticks <= 10 || ticks % 5 == 0;
     }
 
     public void Mark(string stage)
@@ -115,13 +114,30 @@ internal sealed class PerformanceMemoryDiagnostics : IDisposable
                 using var ui = Process.GetCurrentProcess();
                 var utcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 var (working, commit, peakWorking) = PerformanceMemoryPages.Totals(ui.SafeHandle);
+                object? child = null;
+                if (core != null)
+                {
+                    try
+                    {
+                        if (core.HasExited) child = new { pid = core.Id, exited = true };
+                        else
+                        {
+                            var totals = PerformanceMemoryPages.Totals(core.SafeHandle);
+                            if (!ShouldSample(stage, working + totals.working)) return;
+                            child = new { pid = core.Id, totals.working, totals.commit, peakWorking = totals.peak, pages = Pages(core) };
+                        }
+                    }
+                    catch (Exception ex) { Failure("child", ex); child = new { error = ex.GetType().Name }; }
+                }
+                else if (!ShouldSample(stage, working)) return;
                 var gc = GC.GetGCMemoryInfo();
                 writer.WriteLine(JsonSerializer.Serialize(new
                 {
                     utcMs, stage, pid = ui.Id, working, commit, peakWorking,
                     gcEstimate = GC.GetTotalMemory(false), gcAllocated = GC.GetTotalAllocatedBytes(false),
                     gcLastCommitted = gc.TotalCommittedBytes, gcCollections = GC.CollectionCount(2),
-                    pages = Pages(ui), core = Child(), probeBytes = probe.BufferBytes,
+                    gcLastFragmented = gc.FragmentedBytes, defaultHeap = PerformanceMemoryPages.DefaultHeap(),
+                    pages = Pages(ui), core = child, probeBytes = probe.BufferBytes,
                     dropped, errors
                 }));
                 rows++;

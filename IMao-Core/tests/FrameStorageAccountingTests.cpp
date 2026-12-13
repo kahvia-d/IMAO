@@ -1,5 +1,7 @@
 ﻿#include "Runtime/FrameStorageAccounting.h"
 #include "Runtime/SnapshotChannel.h"
+#include "CoreHost/MatResidency.h"
+#undef small  // Windows RPC macro conflicts with local Mat names.
 #include "WgcPublishedStorageTests.h"
 #include <iostream>
 #include <thread>
@@ -41,6 +43,24 @@ int main() {
                 auto drained = census.Read().activity[index];
                 check(drained.created == drained.released && drained.allocatedBytes == drained.releasedBytes &&
                     drained.peakBytes == held.peakBytes, "final release is charged to the producer even on a different thread");
+            }
+            {
+                FrameStorage::Scope tag(FrameStorage::Origin::MinimapMatch);
+                cv::Mat touched(513, 4097, CV_8U, cv::Scalar(1));
+                auto alias = touched.row(1);
+                const size_t bytes = touched.total();
+                std::vector<FrameStorage::MatRange> ranges;
+                const auto state = census.Read({}, &ranges);
+                const auto measured = MemoryLifecycle::MeasureResidency(census, ranges);
+                check(state.matLiveBytes == bytes && ranges.size() == 1 && !measured.error &&
+                    measured.resident == bytes && !measured.changed &&
+                    measured.owners[static_cast<size_t>(FrameStorage::Origin::MinimapMatch)] == bytes,
+                    "resident coverage counts touched partial pages once and omits padding and aliases");
+                touched.release();
+                alias.release();
+                const auto stale = MemoryLifecycle::MeasureResidency(census, ranges);
+                check(!stale.resident && stale.changed == bytes,
+                    "released buffers cannot be mistaken for new occupants of the same pages");
             }
             cv::Mat tiny(128,128,CV_8U);
             cv::Mat gray(1024,1024,CV_8U), floating(4096,128,CV_32F), color(512,512,CV_8UC4);
