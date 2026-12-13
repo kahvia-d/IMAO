@@ -8,6 +8,7 @@
 #include "App/MapViewportLocalizer.h"
 #include "App/MapViewportFreshness.h"
 #include "App/ViewportSchedule.h"
+#include "App/ViewportSearchWindow.h"
 #include "ViewportPartitions.h"
 #include "ViewportFeatures.h"
 #include "App/MinimapHudEvidence.h"
@@ -84,6 +85,7 @@ class ViewportSession {
     using Scope = MapViewportSearchScope;
     using Result = MapViewportLocalizationResult;
     MapViewportPredictor predictor_;
+    ViewportSearchWindow window_;
     MapViewportFreshness freshness_;
     MapViewportTrail trail_;
     WorldSearchPriorIndex priors_;
@@ -103,7 +105,7 @@ class ViewportSession {
         if (!pending_) return;
         event["cancel"] = reason;
         event["cancelId"] = pending_;
-        MapViewportLocalizer::CancelPending();
+        if (window_.Open()) MapViewportLocalizer::CancelPending(); // Close already cancelled on exit.
         pending_ = 0;
         trail_ = {};
         source_.release();
@@ -169,14 +171,16 @@ class ViewportSession {
 
 public:
     Json Frame(const RuntimeFeatureResources& resources, const cv::Mat& crop, uint64_t id,
-               Time now, bool simulated, bool enter, bool display, int sliderY, const VisualLocalizationCandidate* hint) {
+               Time now, bool simulated, const MapUiStateUpdate& ui, bool display, int sliderY, const VisualLocalizationCandidate* hint) {
         Json event = {{"visible", false}, {"active", !crop.empty()}};
+        window_.Observe(ui.current, id);
         if (crop.empty()) {
             Cancel(event, "closed");
             conflictFrame_.release();
             predictor_.Reset();
             return event;
         }
+        const bool enter = ui.changed && window_.Open();
         if (enter) {
             Cancel(event, "transition");
             ++generation_;
@@ -255,7 +259,7 @@ public:
                     Match<MapViewportLocalizer>(std::move(request), simulated_.emplace());
                     due_ = now + std::chrono::duration_cast<Clock::duration>(
                         std::chrono::duration<double, std::milli>(simulated_->durationMilliseconds));
-                } else if (!MapViewportLocalizer::Submit(std::move(request))) {
+                } else if (!window_.Submit(window_.FirstFrame(), std::move(request))) {
                     throw std::runtime_error("viewport request refused");
                 }
             }
@@ -670,7 +674,7 @@ public:
             evidence.panelVisible = panel;
             row["viewport"] = viewport_.Frame(*resources_,
                 active ? ImageProcessing::CropToMapCenterArea(image, rect) : cv::Mat{}, index + 1, now, simulated_,
-                active && update.changed, BigMapMarkersVisible(evidence), controls.sliderY,
+                update, BigMapMarkersVisible(evidence), controls.sliderY,
                 lastMini_ && (index - lastMiniIndex_) * 2 <= fps_ * 3 ? &*lastMini_ : nullptr);
             if (active && update.changed) lastMini_.reset();
         }

@@ -292,7 +292,7 @@ void App::Thread_Capture() {
                         std::chrono::duration_cast<std::chrono::milliseconds>(capturedAt.time_since_epoch()).count()}});
                     // 按当前档位与场景的采集周期动态计算帧有效期，避免低频档位误判帧过期。
                     const auto currentPacing = CurrentEffectivePacing();
-                    const auto publishScenario = isOpenMap.load()
+                    const auto publishScenario = viewportWindow.Open()
                         ? OverlayPacing::CaptureScenario::BigMap
                         : (isExistMinMap.load()
                             ? (readoutActiveForCapture.load()
@@ -334,7 +334,7 @@ void App::Thread_Capture() {
             const auto presented = presentedOverlay.Read();
             const bool presentedRecent = (presented->mapVisible || presented->minimapVisible) &&
                 now - presented->presentedAt < std::chrono::milliseconds(500);
-            const auto scenario = (isOpenMap.load() || (presentedRecent && presented->mapVisible))
+            const auto scenario = (viewportWindow.Open() || (presentedRecent && presented->mapVisible))
                 ? OverlayPacing::CaptureScenario::BigMap
                 : ((isExistMinMap.load() || (presentedRecent && presented->minimapVisible))
                     ? (readoutActiveForCapture.load()
@@ -420,11 +420,21 @@ winrt::IAsyncAction App::Start() {
         // frame owners keep their own immutable image/geometry pairs.
         localizationLatency.SetStage("capture-read", lastLocalizedFrame);
         const auto latest = capturedFrames.Read();
+        // Release the localizer's source crops even if capture has stopped.
+        // Keep the last verified fix and predictor through an Unknown gap.
+        if (activeViewportWindow && !viewportWindow.Current(activeViewportWindow)) {
+            if (activeMapViewportRequestId) {
+                Diagnostics::Record("map-viewport-retired", "session=" + std::to_string(coordinateSessionId) +
+                    " request=" + std::to_string(activeMapViewportRequestId) + " reason=map-state");
+            }
+            ReleaseViewportRequests();
+            activeViewportWindow = 0;
+        }
         localizationLatency.SetStage("service-check", latest->frameId);
         auto captureReadTrace = FrameStorage::Observe(latest->image.Storage(), FrameStorage::ReaderRole::Localizer, latest->frameId);
         const auto serviceNow = CoordinateHandoff::Clock::now();
         const bool newCapture = latest->frameId != lastLocalizedFrame;
-        const bool serviceContext = lastCoordinateVisible && !isOpenMap.load() && isExistMinMap.load() &&
+        const bool serviceContext = lastCoordinateVisible && !viewportWindow.Open() && isExistMinMap.load() &&
             CaptureContinuity::CanService(isWindowFocused.load(), coordinateSuspendRequested.load(),
                 !latest->image.empty() && latest->frameId != 0, latest->capturedAt, serviceNow);
         const bool serviceCaptureFresh = CaptureContinuity::Fresh(!latest->image.empty() && latest->frameId != 0,
@@ -476,14 +486,16 @@ winrt::IAsyncAction App::Start() {
 		if (mapViewportResetRequested.exchange(false) || geometryChanged) {
 			ResetMapViewport();
 		}
-		if (mapViewportStartRequested.exchange(false)) {
+		const auto opening = viewportWindow.FirstFrame();
+		if (opening && opening != activeViewportWindow && snapshotFrameId >= opening) {
 			BeginMapViewportSession();
+			activeViewportWindow = opening;
 		}
 
 		// The full-screen map has its own asynchronous localizer.  Main capture
 		// and drawing only consume its latest accepted viewport or a lightweight
 		// frame-to-frame prediction; they never wait for SURF matching.
-		if (isOpenMap.load() and enabledMapShowItem and captureFresh and isWindowFocused.load()) {
+		if (viewportWindow.Current(activeViewportWindow) and enabledMapShowItem and captureFresh and isWindowFocused.load()) {
             LocalizationLatencyTrace::Scope phase(localizationLatency, "bigmap-work", captured.frameId);
             measuredMapCycle = true;
             const auto predictStarted = std::chrono::steady_clock::now();
@@ -613,7 +625,7 @@ winrt::IAsyncAction App::Start() {
 
 		// Minimap coordinate recognition is valid only while the gameplay HUD is
 		// visible and focused. A UI generation change invalidates queued OCR.
-		const bool coordinateVisible = isExistMinMap.load() && !isOpenMap.load() &&
+		const bool coordinateVisible = isExistMinMap.load() && !viewportWindow.Open() &&
 			isWindowFocused.load() && CaptureContinuity::Retain(!currentSnapshot.empty() && captured.frameId != 0,
                 captured.capturedAt, std::chrono::steady_clock::now()) && !Isolation::Enabled(Isolation::kLocalization);
         if (!captureFresh) localizationServiceOnly = true;
@@ -999,7 +1011,7 @@ void App::Thread_DetectGameState() {
             if (!CaptureContinuity::Retain(!captured->image.empty() && captured->frameId != 0,
                 captured->capturedAt, std::chrono::steady_clock::now())) {
                 GamepadContextSnapshot::Shared().Invalidate(coordinateSessionId);
-                mapUiState.Reset(); isOpenMap = false; isExistMinMap = false;
+                mapUiState.Reset(); viewportWindow.Close(); isExistMinMap = false;
                 bigMapStructureConfirmed = false; consecutiveBigMapCompassFrames = 0;
                 mapStructureRequiresControls = false;
                 visibilityPolicy.Reset(); minimapHudEvidence.Reset(); overlayVisibility.Publish({});
@@ -1103,7 +1115,7 @@ void App::Thread_DetectGameState() {
 			// way - and after a region pick they are about to be wrong as well. BigMapMarkersVisible
 			// below is what acts on it.
 			// 侧边面板仅在大地图打开或存在大地图证据时才影响标点显隐；日常小地图跑图时跳过全区域像素扫描以省 CPU。
-			const bool needPanelProbe = isOpenMap.load() || mapControlsVisible || compassVisible ||
+			const bool needPanelProbe = viewportWindow.Open() || mapControlsVisible || compassVisible ||
 				bigMapStructureConfirmed || MapViewportAnchorFresh();
 			const auto panel = needPanelProbe
 				? MapUiVisualDetector::DetectMapPanel(stateSnapshot, stateRect)
@@ -1206,7 +1218,7 @@ void App::Thread_DetectGameState() {
         GoodMatchSize_IconWavePlateCrystal = mapMatchCount;
 		const bool strongBigMap = compassTemplateVerified && mapControlsVisible && !minimapVisible;
 		const auto update = mapUiState.Update({ BigMapEvidence(frameEvidence()), minimapVisible, strongBigMap });
-		isOpenMap = MapUiStateController::IsStableBigMap(update.current);
+		viewportWindow.Observe(update.current, captured->frameId);
 		isExistMinMap = MapUiStateController::IsStableGameplay(update.current);
 		// The capture reads back only the regions ordinary exploration samples. Anything the big map needs
 		// - its canvas, the wave-plate glyph, the viewport - lives outside those regions, so a frame stays
@@ -1215,7 +1227,7 @@ void App::Thread_DetectGameState() {
 		// waits for it. The isolation bit forces the old whole-client readback for comparison or rollback.
 		if (graphicsCapture) {
 			if (auto capture = graphicsCapture->Getcapture()) {
-				capture->SetRoiReadback(!GameCaptureTarget::Read() && !Isolation::Enabled(Isolation::kForceFullReadback) && !isOpenMap &&
+				capture->SetRoiReadback(!GameCaptureTarget::Read() && !Isolation::Enabled(Isolation::kForceFullReadback) && !viewportWindow.Open() &&
 					!mapControlsVisible && !compassVisible && isExistMinMap);
 			}
 		}
@@ -1289,8 +1301,7 @@ void App::Thread_DetectGameState() {
 				coordinateSuspendRequested = true;
 				Diagnostics::Record("map-ui-transition", "player location suspended; transition is not a teleport");
 			}
-			// A transient Unknown is not the map closing. It is the same recognition loss the state
-			// machine absorbs for ten observations, and resetting here threw away a live viewport anchor
+			// Unknown ends eligibility for pending work, but resetting the predictor here threw away a live viewport anchor
 			// and demanded a fresh absolute fix on every one of them (2026-09-28 player log: 13:08:46,
 			// 13:08:56, 13:09:01 and 13:09:15 each reset the session while the canvas kept matching at
 			// 74-100 inliers). Only a confirmed return to gameplay retires the session, and the next
@@ -1304,7 +1315,6 @@ void App::Thread_DetectGameState() {
 			}
 			if (!MapUiStateController::IsStableBigMap(update.previous) &&
 				MapUiStateController::IsStableBigMap(update.current)) {
-				mapViewportStartRequested = true;
 				Diagnostics::Record("map-ui-transition", "big-map viewport session requested");
 			}
 			if (!MapUiStateController::IsStableGameplay(update.previous) &&
@@ -1322,7 +1332,7 @@ void App::Thread_DetectGameState() {
 			GoodMatchSize_IconTask = 0;
 			GoodMatchSize_IconWavePlateCrystal = 0;
 			mapUiState.Reset();
-			isOpenMap = false;
+			viewportWindow.Close();
 			isExistMinMap = false;
 			coordinateSuspendRequested = true;
 			mapViewportResetRequested = true;
@@ -1336,7 +1346,7 @@ void App::Thread_DetectGameState() {
 			GoodMatchSize_IconTask = 0;
 			GoodMatchSize_IconWavePlateCrystal = 0;
 			mapUiState.Reset();
-			isOpenMap = false;
+			viewportWindow.Close();
 			isExistMinMap = false;
 			coordinateSuspendRequested = true;
 			mapViewportResetRequested = true;
@@ -1350,7 +1360,7 @@ void App::Thread_DetectGameState() {
 			GoodMatchSize_IconTask = 0;
 			GoodMatchSize_IconWavePlateCrystal = 0;
 			mapUiState.Reset();
-			isOpenMap = false;
+			viewportWindow.Close();
 			isExistMinMap = false;
 			coordinateSuspendRequested = true;
 			mapViewportResetRequested = true;
@@ -2112,7 +2122,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
     // revalidation/resume work below. Continue that work afterwards so SURF
     // recovery cannot starve while OCR remains active.
     if (acceptedReadoutThisCycle && coordinateHandoff.ReadoutActive() && lastCoordinateVisible &&
-        enabledMinMapShowItem.load() && isExistMinMap.load() && !isOpenMap.load()) {
+        enabledMinMapShowItem.load() && isExistMinMap.load() && !viewportWindow.Open()) {
         LocalizationLatencyTrace::Scope phase(localizationLatency, "readout-publish", snapshotFrameId);
         auto center = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
         DrawItemOnMinMap::UpdatePlayerNearItemsData(rect, center, minimapCrop.Radius(),
@@ -2921,10 +2931,6 @@ void App::BeginMapViewportSession() {
 	viewportResumeHint.reset();
     viewportMinimapReference.release();
     viewportTerrainTrackingGeneration = 0;
-	mapViewportRequestInFlight.reset();
-	activeMapViewportRequestId = 0;
-	pendingMapViewportAnchor.reset();
-	lastMapViewportSubmitAt = {};
 	activeWorldSearchPrior.reset();
 	firstViewportRequest = true;
 	if (featureResources && playerLocationLock.valid &&
@@ -2952,7 +2958,7 @@ void App::BeginMapViewportSession() {
 
 bool App::SubmitMapViewportSearch(const CapturePixels& currentSnapshot, MapViewportSearchScope scope,
 	const std::optional<WorldSearchPrior>& prior) {
-	if (!isOpenMap.load() || !MapViewportLocalizer::IsReady()) return false;
+	if (!viewportWindow.Current(activeViewportWindow) || !MapViewportLocalizer::IsReady()) return false;
     if (mapViewportRequestInFlight.has_value()) return false;
     MapViewportLocalizationRequest request;
     request.sessionId = coordinateSessionId;
@@ -3001,7 +3007,7 @@ bool App::SubmitMapViewportSearch(const CapturePixels& currentSnapshot, MapViewp
 	// advance its revision.
 	const MapViewportRequestFrame requestFrame{ requestId, request.frameId,
 		viewportRevision, rect, request.mapCrop };
-	if (request.mapCrop.empty() || !MapViewportLocalizer::Submit(std::move(request))) return false;
+	if (request.mapCrop.empty() || !viewportWindow.Submit(activeViewportWindow, std::move(request))) return false;
 	firstViewportRequest = false;
 	refreshOpeningPending = false;
 	mapViewportRequestInFlight = std::make_pair(mapViewportGeneration, snapshotFrameId);
@@ -3017,6 +3023,7 @@ bool App::SubmitMapViewportSearch(const CapturePixels& currentSnapshot, MapViewp
 		std::to_string(mapViewportGeneration) + " frame=" + std::to_string(snapshotFrameId) +
 		" request=" + std::to_string(requestId) + " revision=" + std::to_string(viewportRevision) +
 		" priorTiles=" + std::to_string(submittedPrior.has_value() ? submittedPrior->candidateTileCount : 0) +
+		" session=" + std::to_string(coordinateSessionId) +
 		" area=" + (submittedPrior.has_value() ? submittedPrior->areaName : std::string()));
 	return true;
 }
@@ -3136,7 +3143,7 @@ void App::ProcessMapViewportResult(const CapturePixels& currentSnapshot) {
 		std::scoped_lock lock(mapViewportMutex);
 		mapViewportPredictor.GetPrediction(currentPrediction);
 	}
-	if (!isOpenMap.load() || result.viewportGeneration != mapViewportGeneration ||
+	if (!viewportWindow.Current(activeViewportWindow) || result.viewportGeneration != mapViewportGeneration ||
 		result.uiGeneration != coordinateUiGeneration || result.frameId > snapshotFrameId ||
 		!sourceFrame.has_value() || sourceFrame->requestId != result.requestId ||
 		sourceFrame->frameId != result.frameId || sourceFrame->viewportRevision != result.viewportRevision) {
@@ -3269,11 +3276,18 @@ void App::ProcessMapViewportResult(const CapturePixels& currentSnapshot) {
 	}
 }
 
+void App::ReleaseViewportRequests() {
+	mapViewportRequestFrame.reset();
+	activeMapViewportRequestId = 0;
+	mapViewportRequestInFlight.reset();
+	pendingMapViewportAnchor.reset();
+}
+
 void App::ResetMapViewport() {
 	firstViewportRequest = false;
 	refreshOpeningPending = false;
     MapViewportLocalizer::CancelPending();
-	mapViewportRequestFrame.reset();
+	ReleaseViewportRequests();
 	std::scoped_lock lock(mapViewportMutex);
 	hasMapViewport = false;
 	mapViewportSceneId = 0;
@@ -3282,9 +3296,6 @@ void App::ResetMapViewport() {
 	gameMapCenterCoordinateByMouseMonitoring = {};
 	captrueCorners = { cv::Point2f(0, 0), cv::Point2f(0, 0), cv::Point2f(0, 0), cv::Point2f(0, 0) };
 	mapViewportPredictor.Reset();
-	activeMapViewportRequestId = 0;
-	mapViewportRequestInFlight.reset();
-	pendingMapViewportAnchor.reset();
 	// A new map session starts settled by definition, and a deferral it inherited belonged to the
 	// session before it. Deliberately NOT cleared where a result is handled: a discarded answer is
 	// exactly the case where the map was moving, and forgetting that there would send the retry
@@ -3465,7 +3476,7 @@ bool App::FrameObserved() const {
 	// Short once the map surface is up: the hold exists to absorb a foreground that flickers, not to
 	// keep an overlay on top of whatever the player switched to. Under the capture freshness window
 	// either way, so a surface nobody is watching expires rather than freezing on screen.
-	return now - lastForeground <= (isOpenMap.load()
+	return now - lastForeground <= (viewportWindow.Open()
 		? kFocusHandoffHold : kFocusHold).count();
 }
 
@@ -3475,7 +3486,7 @@ void App::PublishOverlayFrame(const CapturedFrame& requestedCapture, const MapVi
     // capture. Expiry is checked by the renderer, not renewed by publication.
     const bool anchored = readoutVisualAnchor && readoutVisualAnchorGeneration == coordinateUiGeneration &&
         routeVisualFix && lastPositionCapturedAt == readoutVisualAnchor->capturedAt &&
-        !isOpenMap.load() && isExistMinMap.load();
+        !viewportWindow.Open() && isExistMinMap.load();
     const CapturedFrame& captured = anchored ? *readoutVisualAnchor : requestedCapture;
     ReproCapture::Scope reproLayout({{"captureRun", coordinateSessionId}, {"frameId", captured.frameId},
         {"stage", "overlay-layout"}});
@@ -3498,9 +3509,9 @@ void App::PublishOverlayFrame(const CapturedFrame& requestedCapture, const MapVi
     // ImGuiOverWindows' minimapWindowRequested - collapsed the full-screen map overlay into the small
     // minimap panel. The 2026-09-28 player log holds a 16-second window (16:51:59-16:52:15) where the
     // state was BigMap, the probes saw the map, and no marker was drawn for any of it.
-    frame.mapVisible = isOpenMap.load() && enabledMapShowItem.load() && !captured.image.empty() &&
+    frame.mapVisible = viewportWindow.Current(activeViewportWindow) && enabledMapShowItem.load() && !captured.image.empty() &&
         FrameObserved();
-    frame.minimapVisible = isExistMinMap.load() && !isOpenMap.load() && enabledMinMapShowItem.load() && !captured.image.empty();
+    frame.minimapVisible = isExistMinMap.load() && !viewportWindow.Open() && enabledMinMapShowItem.load() && !captured.image.empty();
     frame.playerScene = playerCurrentSceneId; frame.playerCoordinate = lastPlayerImgMapCoordinate;
     frame.viewportScene = viewport.sceneId; frame.viewportCenter = viewport.centerMapCoordinate;
     frame.viewportCorners = viewport.captureCorners;
@@ -3561,8 +3572,8 @@ void App::PublishOverlayFrame(const CapturedFrame& requestedCapture, const MapVi
         playerLocationLock.sceneId==playerCurrentSceneId&&DrawItemBase::IsMarkerGameFocused(hwnd),
         frame.maximumAge};
     RoutePlanningService::ObservePlayer(frame.routePlayer);
-    const bool mapRequested = isOpenMap.load() && enabledMapShowItem.load();
-    const bool minimapRequested = isExistMinMap.load() && !isOpenMap.load() && enabledMinMapShowItem.load();
+    const bool mapRequested = viewportWindow.Current(activeViewportWindow) && enabledMapShowItem.load();
+    const bool minimapRequested = isExistMinMap.load() && !viewportWindow.Open() && enabledMinMapShowItem.load();
     if ((mapRequested && !frame.mapMotion.reliable) || (minimapRequested && !frame.minimapMotion.reliable)) {
         const auto previous = overlayFrames.Read();
         if (CanRetainOverlayAnchor(*previous, frame, mapRequested, minimapRequested)) return;

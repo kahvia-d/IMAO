@@ -672,7 +672,7 @@ private:
                         else {
                             tiles = &chosen->second;
                         }
-                        auto* cache = GetLocalMatcher(*tiles, interrupted, costs);
+                        auto* cache = GetLocalMatcher(*tiles, interrupted, costs, request);
                         if (!cache || !cache->matcher) continue;
                         std::vector<std::vector<cv::DMatch>> pairs;
                         if (interrupted()) throw SearchInterrupted{};
@@ -939,7 +939,10 @@ private:
         }
         catch (const SearchInterrupted&) {
             result.accepted = false;
-            Diagnostics::Record("map-viewport-cancelled", "request=" + std::to_string(request.requestId));
+            Diagnostics::Record("map-viewport-cancelled", "request=" + std::to_string(request.requestId) +
+                " session=" + std::to_string(request.sessionId) + " builds=" + std::to_string(costs.builds) +
+                " hits=" + std::to_string(costs.hits) + " extractions=" + std::to_string(costs.extractions) +
+                " durationMs=" + std::to_string(ElapsedMilliseconds(start)));
         }
         catch (const std::exception& exception) {
             result.accepted = false;
@@ -960,7 +963,7 @@ private:
     };
 
     LocalMatcherCache* GetLocalMatcher(const std::vector<std::uint32_t>& tileIndices,
-        const std::function<bool()>& interrupted, MapViewportCosts& costs) {
+        const std::function<bool()>& interrupted, MapViewportCosts& costs, const MapViewportLocalizationRequest& request) {
         if (interrupted()) throw SearchInterrupted{};
         // The previous scene has completed geometry verification before this call.
         transientMatcher_.reset();
@@ -1058,13 +1061,16 @@ private:
             std::to_string(prepareMs) + " indexMs=" + std::to_string(ElapsedMilliseconds(buildStart)) +
             " heldBeforeBytes=" + std::to_string(before) + " heldAtBuildBytes=" +
             std::to_string(localMatcherBytes_) + " buildingBytes=" + std::to_string(cache.bytes));
+        // Correlate repeats within a run without inferring tile identity from byte counts.
+        const auto source = " session=" + std::to_string(request.sessionId) +
+            " request=" + std::to_string(request.requestId) + " tileSetHash=" + std::to_string(std::hash<std::string>{}(key));
         if (!singleEntry && cache.bytes > byteBudget) {
             // Use oversized candidates for this request without discarding warm
             // entries or retaining a wide search beyond the request's lifetime.
             Diagnostics::Record("local-matcher-storage", "cacheable=0 descriptorBytes=" +
                 std::to_string(descriptorBytes) + " indexBytes=" + std::to_string(indexBytes) +
                 " entryBytes=" + std::to_string(cache.bytes) + " heldBytes=" +
-                std::to_string(localMatcherBytes_) + " budgetBytes=" + std::to_string(byteBudget));
+                std::to_string(localMatcherBytes_) + " budgetBytes=" + std::to_string(byteBudget) + source);
             transientMatcher_.emplace(std::move(cache));
             return &*transientMatcher_;
         }
@@ -1072,7 +1078,7 @@ private:
         makeRoom(cache.bytes);
         Diagnostics::Record("local-matcher-storage", "descriptorBytes=" + std::to_string(descriptorBytes) +
             " indexBytes=" + std::to_string(indexBytes) + " entryBytes=" + std::to_string(cache.bytes) +
-            " heldBytes=" + std::to_string(localMatcherBytes_) + " budgetBytes=" + std::to_string(byteBudget));
+            " heldBytes=" + std::to_string(localMatcherBytes_) + " budgetBytes=" + std::to_string(byteBudget) + source);
         if (trace) Diagnostics::Record("local-matcher-cache", "result=miss tiles=" + std::to_string(tileIndices.size()) +
             " keypoints=" + std::to_string(cache.candidates.imgKeypoints.size()) + " bytes=" +
             std::to_string(cache.bytes) + " entries=" + std::to_string(localMatchers_.size()) +

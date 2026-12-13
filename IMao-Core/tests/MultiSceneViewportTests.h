@@ -1,6 +1,7 @@
 #pragma once
 
 #include "App/MapViewportLocalizer.h"
+#include "App/ViewportSearchWindow.h"
 #include "App/MapViewportCandidates.h"
 #include "Feature/Match/SceneMapFeatures.h"
 #include "Feature/Match/OwnedFlannMatcher.h"
@@ -308,6 +309,53 @@ inline int RunMultiSceneViewportTests() {
             "cancelled request destroys its actual transient descriptor/index owners");
         MapViewportLocalizationResult cancelledResult;
         expect(!MapViewportLocalizer::TryTakeLatestResult(cancelledResult),"cancelled oversized work cannot publish a result");
+
+        // Drive the production handoff while a real over-budget search is
+        // running. Losing a probe and losing the debounced state differ.
+        MapUiStateController ui;
+        ViewportSearchWindow window;
+        auto observe = [&](std::uint64_t frame, MapUiEvidence evidence) {
+            window.Observe(ui.Update(evidence).current, frame);
+        };
+        auto request = [&](std::uint64_t frame) {
+            MapViewportLocalizationRequest work;
+            work.requestId = ++serial;
+            work.frameId = frame;
+            work.mapCrop = images[0];
+            return work;
+        };
+        observe(10, {true, false, true});
+        const auto opening = window.FirstFrame();
+        auto work = request(10);
+        work.experiment = std::make_shared<ViewportExperimentSample>();
+        std::weak_ptr<ViewportExperimentSample> lifetime = work.experiment;
+        expect(opening == 10 && window.Submit(opening, std::move(work)), "stable map admits first viewport request");
+        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!OwnedFlannMatcher::LiveDescriptorBytes() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        expect(OwnedFlannMatcher::LiveDescriptorBytes() > 0, "map exit fixture reaches the transient index build");
+        for (int frame = 11; frame <= 13; ++frame) observe(frame, {});
+        expect(window.Current(opening), "short HUD loss keeps the current viewport search");
+        const auto exitAt = std::chrono::steady_clock::now();
+        observe(14, {});
+        expect(!window.Open() && !window.Submit(opening, request(14)), "unknown closes admission during crop preparation");
+        // The request lifetime ends after the publication check, so a slow
+        // worker cannot pass by simply not having published its result yet.
+        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!lifetime.expired() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::cout << "viewport exit to worker release (ms) " << std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - exitAt).count() << '\n';
+        expect(lifetime.expired() && !OwnedFlannMatcher::LiveDescriptorBytes() && !OwnedFlannMatcher::LiveIndexBytes(),
+            "unknown drains the transient search and releases its owners");
+        expect(!MapViewportLocalizer::TryTakeLatestResult(cancelledResult), "unknown suppresses the old viewport result");
+        observe(15, {true, false, true});
+        expect(window.FirstFrame() == 15 && !window.Submit(opening, request(15)) && !window.Submit(15, request(14)),
+            "rapid reopen rejects the old session and pre-entry crops");
+        expect(window.Submit(15, request(15)), "rapid reopen admits a fresh viewport search");
+        observe(16, {false, true});
+        observe(17, {false, true});
+        expect(!window.Open() && !window.Submit(15, request(17)), "confirmed gameplay closes the viewport search");
         MapViewportLocalizer::Shutdown();
     }
     {

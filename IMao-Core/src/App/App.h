@@ -26,6 +26,7 @@
 #include "MapViewportLocalizer.h"
 #include "MapViewportPredictor.h"
 #include "MapViewportFreshness.h"
+#include "ViewportSearchWindow.h"
 #include "MinimapResumePolicy.h"
 #include "WorldSearchPrior.h"
 
@@ -119,6 +120,10 @@ public:
 		if (detectGameStateThread.joinable()) detectGameStateThread.join();
 		if (keyMonitoringThread.joinable()) keyMonitoringThread.join();
 
+        // A detector/producer already inside its last iteration could still
+        // have queued work after the initial stop signal.
+        viewportWindow.Close();
+        ReleaseViewportRequests();
         readoutVisualWorker.Shutdown();
         // The floor worker owns its immutable index, but its result belongs to this session.
         // Cancel only after the localization thread has stopped submitting/consuming.
@@ -287,11 +292,11 @@ private:
     std::uint64_t snapshotGeometryRevision=0;
 
 	std::atomic_bool isWindowFocused = false;
-	std::atomic_bool isOpenMap = false;
+	ViewportSearchWindow viewportWindow;
 	std::atomic_bool isExistMinMap = false;
 	std::atomic_bool coordinateSuspendRequested = false;
 	std::atomic_bool coordinateResumeRequested = false;
-	std::atomic_bool mapViewportStartRequested = false;
+	std::uint64_t activeViewportWindow = 0; // localization thread only
 	std::atomic_bool mapViewportResetRequested = false;
 	MapUiStateController mapUiState;
 
@@ -514,6 +519,7 @@ private:
 	void CommitMapViewportResult(const MapViewportLocalizationResult& result,
 		std::chrono::steady_clock::time_point anchoredAt, const cv::Mat& mapCrop);
 	void ResetMapViewport();
+	void ReleaseViewportRequests();
 	void Thread_KeyMonitoring_SavePlayerNearItemPoint();
 };
 
