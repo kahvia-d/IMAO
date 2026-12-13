@@ -1272,7 +1272,11 @@ int MeasureMemoryLedger(const std::filesystem::path& root, const std::filesystem
 
 #include "../../tests/ResourceSessionTests.h"
 
+int RunVideoReplay(const std::filesystem::path&, const std::filesystem::path&, const std::filesystem::path&);
+
 int wmain(int argumentCount, wchar_t** arguments) {
+    if (argumentCount == 5 && std::wstring(arguments[1]) == L"--video-replay")
+        return RunVideoReplay(arguments[2], arguments[3], arguments[4]);
     if (argumentCount == 3 && (std::wstring(arguments[1]) == L"--check-resource-sessions" ||
         std::wstring(arguments[1]) == L"--check-snapshot-sessions"))
         return ResourceSessionTests::Run(arguments[2], std::wstring(arguments[1]) == L"--check-snapshot-sessions");

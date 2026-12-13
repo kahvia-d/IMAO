@@ -556,6 +556,10 @@ target_link_libraries(IMaoOverlayPresentProbe PRIVATE dcomp.lib dwmapi.lib d3d11
 
 add_executable(IMaoVisualRegression
     IMao-Core/tools/VisualRegression/main.cpp
+    IMao-Core/tools/VisualRegression/VideoReplay.cpp
+    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/CtcCoordinateRecognizer.cpp
+    IMao-Core/src/App/MapViewportPredictor.cpp
+    IMao-Core/src/App/WorldSearchPrior.cpp
     IMao-Core/src/Runtime/LayeredMapState.cpp
     IMao-Core/src/Feature/LayeredFloorIndex.cpp
     IMao-Core/src/Coordinate/VisualLocalization/DenseMapConfirmer.cpp
@@ -591,6 +595,7 @@ target_include_directories(IMaoVisualRegression PRIVATE
     ${CMAKE_SOURCE_DIR}/IMao-Core/src
     ${CMAKE_SOURCE_DIR}/IMao-Core/packages/nlohmann
 )
+target_compile_definitions(IMaoVisualRegression PRIVATE IMAO_VISUAL_REGRESSION)
 target_link_libraries(IMaoVisualRegression PRIVATE ${OpenCV_LIBS} ${IMAO_ZLIB_LIBRARIES} bcrypt.lib windowsapp.lib dwmapi.lib psapi.lib)
 add_test(NAME IMaoMultiSceneViewportTests COMMAND IMaoVisualRegression --scene-self-test)
 

@@ -1,0 +1,6 @@
+[
+  {"start": 171.25, "end": 171.25, "cycles": 96, "floor": "-4/15"},
+  {"start": 173.25, "end": 173.25, "cycles": 96, "floor": "-4/15"},
+  {"start": 171.25, "end": 173.75, "cycles": 5, "floor": "-4/15"},
+  {"start": 175.75, "end": 175.75, "cycles": 96, "floor": "-4/15"}
+]
