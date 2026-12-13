@@ -3,6 +3,7 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 
@@ -17,6 +18,18 @@ internal sealed class PerformanceMemoryDiagnostics : IDisposable
     private readonly int limit;
     private readonly PerformanceMemoryPages probe = new();
     private readonly Timer timer;
+    private readonly bool profile = Environment.GetEnvironmentVariable("IMAO_MEMORY_PROFILE") == "1";
+    [DllImport("kernel32.dll")]
+    private static extern uint GetProcessHeaps(uint count, IntPtr heaps);
+
+    private static long[] Generations(GCMemoryInfo info)
+    {
+        var data = info.GenerationInfo;
+        var result = new long[data.Length];
+        for (int i = 0; i < data.Length; ++i) result[i] = data[i].SizeAfterBytes;
+        return result;
+    }
+
     private int ticks;
     private long pairedHigh;
     private Process? core;
@@ -138,6 +151,9 @@ internal sealed class PerformanceMemoryDiagnostics : IDisposable
                     gcLastCommitted = gc.TotalCommittedBytes, gcCollections = GC.CollectionCount(2),
                     gcLastFragmented = gc.FragmentedBytes, defaultHeap = PerformanceMemoryPages.DefaultHeap(),
                     pages = Pages(ui), core = child, probeBytes = probe.BufferBytes,
+                    gpu = profile ? PerformanceGpuMemory.Read() : null,
+                    heapCount = profile ? GetProcessHeaps(0, IntPtr.Zero) : (uint?)null,
+                    gcGenerations = profile ? Generations(gc) : null,
                     dropped, errors
                 }));
                 rows++;

@@ -852,7 +852,24 @@ void TerminateHandler() noexcept {
 }
 }
 
+#ifdef IMAO_MEMORY_PROFILE
+__declspec(noinline) static void ProfileFixture(MemoryLifecycle::Recorder& recorder) {
+    std::vector<unsigned char> buffer(8 * 1024 * 1024, 42);
+    cv::Mat image(2048, 2048, CV_8U, cv::Scalar(5));
+    recorder.Probe("probe-held");
+    if (buffer.back() != 42 || image.at<unsigned char>(0, 0) != 5) throw std::runtime_error("profile probe");
+}
+#endif
+
 int wmain(int argc, wchar_t** wideArgv) {
+#ifdef IMAO_MEMORY_PROFILE
+    if (argc == 2 && std::wstring_view(wideArgv[1]) == L"--memory-profile-probe") {
+        MemoryLifecycle::Recorder probe(true);
+        ProfileFixture(probe);
+        probe.Probe("probe-freed");
+        return 0;
+    }
+#endif
     std::vector<std::string> arguments;
     std::vector<char*> pointers;
     for (int index = 0; index < argc; ++index) {
@@ -868,6 +885,9 @@ int wmain(int argc, wchar_t** wideArgv) {
     // window or a WinUI/IPC client. Useful after staging and in regression CI.
     if (argc == 3 && (std::string(argv[1]) == "--check-resources" || std::string(argv[1]) == "--check-resource-snapshot")) {
         StructuredLogger::SetReadOnlyMode(true);
+#ifdef IMAO_MEMORY_PROFILE
+        MemoryLifecycle::Recorder resourceTrace;
+#endif
         std::string error;
         const bool snapshotCheck = std::string(argv[1]) == "--check-resource-snapshot";
         std::filesystem::path assetRoot = std::filesystem::absolute(Utf8ToWide(argv[2]));

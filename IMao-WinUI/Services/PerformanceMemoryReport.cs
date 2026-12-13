@@ -99,9 +99,80 @@ internal static class PerformanceMemoryReport
         _ => "其他图像"
     };
 
-    private static void WriteNativeBreakdown(StreamWriter text, JsonElement row, bool showOwners)
+    private static void WriteGpu(StreamWriter text, string name, JsonElement row)
+    {
+        if (!row.TryGetProperty("gpu", out var gpu) || gpu.ValueKind != JsonValueKind.Object) return;
+        string error = Number(gpu, "error") is long code && code != 0 ? $"  查询不完整（代码 {code}）" : "";
+        text.WriteLine($"    {name} GPU  本地 {MiB(Number(gpu, "local"))}  非本地 {MiB(Number(gpu, "nonLocal"))}{error}");
+    }
+
+    private static void WriteProfile(StreamWriter text, JsonElement row, string directory)
+    {
+        if (row.TryGetProperty("profileError", out var error))
+        {
+            text.WriteLine($"    警告  核心驻留分解不可用（代码 {error}）");
+            return;
+        }
+        if (!row.TryGetProperty("profile", out var p)) return;
+        WriteGpu(text, "核心", row);
+        var groups = p.GetProperty("private");
+        var total = Number(p, "privateResident");
+        long sum = groups.EnumerateObject().Sum(item => item.Value.GetInt64());
+        if (total != sum || Number(p, "missed") != 0 || Number(p, "overlaps") != 0 || Number(p, "queryErrors") != 0)
+            text.WriteLine("    警告  分组不完整或有重叠，不能认定全部归因。");
+        text.WriteLine($"    核心私有驻留分解  同批私有区域驻留页 {MiB(total)}  采样耗时 {Number(p, "elapsedUs")} 微秒");
+        string Size(string key) => MiB(Number(groups, key));
+        text.WriteLine($"        图像 {Size("mat")}  C++ 对象 {Size("cpp")}  默认堆其他在用 {Size("heapBusy")}  默认堆空闲 {Size("heapFree")}");
+        text.WriteLine($"        其他堆首区 {Size("otherHeapRoots")}  已定位 {Number(p, "otherHeapHandlesLocated")} 个非默认堆的首区");
+        text.WriteLine($"        追踪器固定表 {Size("profiler")}  可执行页 {Size("executable")}  未识别大区 {Size("unclassifiedLarge")}  未识别小区 {Size("unclassifiedSmall")}");
+        text.WriteLine($"    核心已提交私有区域  共 {Number(p, "privateRegions")} 段  合计 {MiB(Number(p, "privateCommit"))}  最大单段 {MiB(Number(p, "largestRegion"))}");
+        text.WriteLine($"    未提交的私有预留区域 {MiB(Number(p, "privateReserved"))}  堆扫描耗时 {Number(p, "heapWalkUs")} 微秒");
+        text.WriteLine($"    进程堆数量 {Number(p, "heapCount")}  扫描期间释放或复用的容量 {MiB(Number(p, "changedBytes"))}");
+        if (p.TryGetProperty("defaultWalk", out var h))
+            text.WriteLine($"    默认堆块统计  在用 {MiB(Number(h, "busy"))}  其中小于 1 KiB {MiB(Number(h, "below1K"))}  空闲 {MiB(Number(h, "free"))}  最大空闲块 {MiB(Number(h, "largestFree"))}");
+        else text.WriteLine($"    默认堆扫描不完整（代码 {Number(p, "heapWalkError")}），对应字节已归入未识别区域。");
+        if (!p.GetProperty("sites").EnumerateArray().Any() && Number(p, "sampledCount") == 0) return;
+        try
+        {
+            string file = Path.Combine(directory, $"sources-{Number(row, "pid")}.json");
+            using var symbols = JsonDocument.Parse(File.ReadAllText(file));
+            var root = symbols.RootElement;
+            if (Number(root, "error") != 0) { text.WriteLine($"    警告  符号不可用（代码 {Number(root, "error")}）"); return; }
+            var names = root.GetProperty("sites");
+            long listed = 0;
+            text.WriteLine("    C++ 分配来源，按本次确认驻留排序");
+            foreach (var site in p.GetProperty("sites").EnumerateArray().Take(12))
+            {
+                long bytes = site.GetProperty("resident").GetInt64();
+                if (bytes == 0) continue;
+                listed += bytes;
+                var key = site.GetProperty("id").GetRawText();
+                string? chain = names.TryGetProperty(key, out var n) ? n.GetString() : null;
+                if (chain is null or "unresolved") chain = "来源未解析";
+                text.WriteLine($"        {MiB(bytes)}  {Number(site, "count")} 块  最久 {Number(site, "oldestMs") / 1000.0:F1} 秒  {chain}");
+            }
+            text.WriteLine($"        其他来源 {MiB(Number(groups, "cpp") - listed)}");
+            if (p.TryGetProperty("smallSample", out var samples) && Number(p, "sampledBytes") is long bytesTotal && bytesTotal > 0)
+            {
+                text.WriteLine($"    小于 1 KiB 的 C++ 对象，按 1/{Number(p, "sampleEvery")} 概率抽样  存活样本 {Number(p, "sampledCount")} 块");
+                text.WriteLine("    下列百分比只表示存活样本的字节占比，不参与驻留合计。");
+                foreach (var sample in samples.EnumerateArray().Take(6))
+                {
+                    string key = sample.GetProperty("id").GetRawText();
+                    string? label = names.TryGetProperty(key, out var item) ? item.GetString() : null;
+                    if (label is null or "unresolved") label = "来源未解析";
+                    double percent = 100.0 * sample.GetProperty("bytes").GetInt64() / bytesTotal;
+                    text.WriteLine($"        {percent:F1}%  {Number(sample, "count")} 块  {label}");
+                }
+            }
+        }
+        catch (Exception e) { text.WriteLine($"    警告  符号不可用（{e.GetType().Name}）"); }
+    }
+
+    private static void WriteNativeBreakdown(StreamWriter text, JsonElement row, bool showOwners, string directory)
     {
         text.WriteLine($"    核心{Heap(row)}");
+        WriteProfile(text, row, directory);
         text.WriteLine($"    地图关键点容量 {MiB(Number(row, "mapKeypoints"))}  运行时索引 {MiB(Number(row, "runtimeIndex"))}  " +
             $"小地图候选缓存 {MiB(Number(row, "featureRows"))}  大地图匹配缓存 {MiB(Number(row, "matcherCache"))}");
         text.WriteLine($"    大地图候选搜索树估算 {MiB(Number(row, "ownedIndex"))}  引用的描述符 {MiB(Number(row, "ownedDescriptors"))}");
@@ -112,7 +183,8 @@ internal static class PerformanceMemoryReport
         if (!showOwners || !row.TryGetProperty("owners", out var owners)) return;
         foreach (var owner in owners.EnumerateObject().OrderByDescending(x => Number(x.Value, "live")))
             if (Number(owner.Value, "live") > 0)
-                text.WriteLine($"        {OwnerName(owner.Name)}  存活 {MiB(Number(owner.Value, "live"))}  确认驻留 {MiB(Number(owner.Value, "resident"))}");
+                text.WriteLine($"        {OwnerName(owner.Name)}  存活 {MiB(Number(owner.Value, "live"))}  确认驻留 {MiB(Number(owner.Value, "resident"))}" +
+                    (Number(owner.Value, "privateResident") is long bytes ? $"  同批私有区域驻留 {MiB(bytes)}" : ""));
     }
 
     // Only keep the winning UI/core pair per interval. The UI measures totals,
@@ -147,7 +219,7 @@ internal static class PerformanceMemoryReport
             offset = delta;
         }
 
-        public void Describe(StreamWriter text, string title)
+        public void Describe(StreamWriter text, string title, string directory)
         {
             text.WriteLine();
             if (Total < 0) { text.WriteLine($"{title}  没有双进程同时运行的样本"); return; }
@@ -160,6 +232,10 @@ internal static class PerformanceMemoryReport
             text.WriteLine($"    界面{Heap(ui)}");
             text.WriteLine($"    界面托管对象估算 {MiB(Number(ui, "gcEstimate"))}  上次 GC 已提交 {MiB(Number(ui, "gcLastCommitted"))}  " +
                 $"上次 GC 碎片 {MiB(Number(ui, "gcLastFragmented"))}");
+            WriteGpu(text, "界面", ui);
+            if (ui.TryGetProperty("gcGenerations", out var generations) && generations.ValueKind == JsonValueKind.Array)
+                text.WriteLine($"    界面进程堆数量 {Number(ui, "heapCount")}  上次 GC 后各代容量（0、1、2、大对象、固定对象）  " +
+                    string.Join("  ", generations.EnumerateArray().Select(x => MiB(x.GetInt64()))));
             if (nearest == null)
             {
                 text.WriteLine("    无可对齐的核心样本（要求同一进程和时段，时间差不超过 2.5 秒）。");
@@ -169,7 +245,7 @@ internal static class PerformanceMemoryReport
             var near = matched.RootElement;
             text.WriteLine($"    附近的核心快照  {Time(near)}  偏差 {offset:+0;-0;0} ms  " +
                 $"核心工作集 {MiB(Number(near, "working"))}  不跨时刻相减");
-            WriteNativeBreakdown(text, near, true);
+            WriteNativeBreakdown(text, near, true, directory);
         }
     }
 
@@ -210,6 +286,11 @@ internal static class PerformanceMemoryReport
         text.WriteLine("映像和映射按文件名及系统目录归组。每组只拆分对应的小计。矩阵驻留仅统计查询时仍有效的缓冲区覆盖的字节。");
         text.WriteLine("默认堆仅覆盖当前进程的 Windows 默认堆。提交与分配的差额含空闲块、对齐和管理开销，不能视作泄漏或可回收量。");
         text.WriteLine("缓存和索引按容量统计，搜索树由 FLANN 估算。它们与矩阵、默认堆可能重叠。OCR 内存池只覆盖模型的 CPU 分配器。");
+        if (Environment.GetEnvironmentVariable("IMAO_MEMORY_PROFILE") == "1")
+        {
+            text.WriteLine("深度诊断按同一次核心工作集查询分组，优先归入图像、核心普通 new 分配（至少 1 KiB），再统计其他堆块。");
+            text.WriteLine("未识别区域按单段是否达到 1 MiB 区分。其他库的堆只标记可定位的首区，堆空闲块不等于可回收量。GPU 用量独立统计，不能加到工作集。");
+        }
         var files = Directory.GetFiles(directory, "core-*.jsonl").OrderBy(File.GetCreationTimeUtc).ToArray();
         if (files.Length != launches) text.WriteLine($"警告  核心启动 {launches} 次，收到 {files.Length} 份记录。");
         var sessions = new List<PairedPeak>();
@@ -260,14 +341,14 @@ internal static class PerformanceMemoryReport
             try { WriteCore(text, file, peaks); }
             catch (Exception error) { text.WriteLine("警告  核心记录读取失败 " + error.GetType().Name); }
         }
-        if (highest.Total >= 0) highest.Describe(text, "工作集合计最高时");
+        if (highest.Total >= 0) highest.Describe(text, "工作集合计最高时", directory);
         if (sessions.Count > 0) text.WriteLine("\n探索按每次启动识别到停止识别划分，包含大地图。");
         for (int i = 0; i < sessions.Count; ++i)
         {
             var session = sessions[i];
             if (session == highest)
                 text.WriteLine($"第 {i + 1} 段探索  工作集合计峰值 {MiB(session.Total)}  与全程最高时相同，明细见上。");
-            else session.Describe(text, $"第 {i + 1} 段探索");
+            else session.Describe(text, $"第 {i + 1} 段探索", directory);
         }
     }
 
@@ -287,7 +368,10 @@ internal static class PerformanceMemoryReport
             last = stage;
             if (Number(row, "pid") is long pid && Number(row, "working").HasValue && Number(row, "utcMs") is long when)
                 foreach (var paired in peaks) paired.ObserveCore(pid, when, line);
-            if (HeapFailed(row) || row.TryGetProperty("residencyError", out _) ||
+            if (row.TryGetProperty("profileError", out _) ||
+                (row.TryGetProperty("profile", out var detail) &&
+                    (Number(detail, "missed") != 0 || Number(detail, "overlaps") != 0 || Number(detail, "queryErrors") != 0)) ||
+                HeapFailed(row) || row.TryGetProperty("residencyError", out _) ||
                 (row.TryGetProperty("ocr", out var ocr) && ocr.GetProperty("status").GetString() == "error") ||
                 Number(row, "dropped") > 0 || Number(row, "trackingFailures") != 0 || Number(row, "mappingErrors") != 0 ||
                 Number(row, "working") == null || Number(row, "omittedDetails") > 0) incomplete++;
@@ -301,8 +385,8 @@ internal static class PerformanceMemoryReport
             text.WriteLine($"{Time(row)}  {stage}  工作集 {MiB(Number(row, "working"))}  私有提交 {MiB(Number(row, "commit"))}  " +
                 $"矩阵 {MiB(Number(row, "matLive"))}  矩阵历史峰值 {MiB(Number(row, "matPeak"))}  " +
                 $"匹配缓存 {MiB(Number(row, "matcherCache"))}  映射描述符 {MiB(Number(row, "mappedDescriptors"))}");
-            if (stage is "ocr-ready" or "ocr-first" or "ocr-released" or "resources-ready" or "session-stopped" or "core-exit")
-                WriteNativeBreakdown(text, row, false);
+            if (stage is "recognition-start" or "matcher-trim" or "ocr-ready" or "ocr-first" or "ocr-released" or "resources-ready" or "session-stopped" or "core-exit")
+                WriteNativeBreakdown(text, row, false, Path.GetDirectoryName(file)!);
             if (!row.TryGetProperty("owners", out var owners)) continue;
             foreach (var item in owners.EnumerateObject())
             {
@@ -318,7 +402,7 @@ internal static class PerformanceMemoryReport
             using var doc = JsonDocument.Parse(peak);
             var row = doc.RootElement;
             text.WriteLine($"系统记录的核心工作集历史峰值 {MiB(processPeak)}  采样最高 {MiB(maxWorking)}  {Time(row)}  阶段 {row.GetProperty("stage").GetString()}");
-            WriteNativeBreakdown(text, row, true);
+            WriteNativeBreakdown(text, row, true, Path.GetDirectoryName(file)!);
         }
         if (last != "core-exit" || incomplete > 0) text.WriteLine($"警告  核心记录不完整，含异常或丢样的记录数 {incomplete}，末阶段 {last}");
     }

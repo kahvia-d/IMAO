@@ -1,6 +1,6 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
-param()
+param([string]$ProfileSymbols)
 
 $ErrorActionPreference = 'Stop'
 $testRoot = Join-Path (Split-Path -Parent $PSScriptRoot) 'out\map-test'
@@ -23,6 +23,23 @@ $start.FileName = $client
 $start.WorkingDirectory = $testRoot
 $start.UseShellExecute = $false
 $start.EnvironmentVariables['IMAO_MEMORY_DIAGNOSTICS'] = '1'
+$start.EnvironmentVariables.Remove('IMAO_MEMORY_PROFILE')
+$start.EnvironmentVariables.Remove('IMAO_PROFILE_SYMBOLS')
+if ($ProfileSymbols) {
+    # Profile paths are supplied by the developer, never by an IPC peer or the game.
+    $folder = (Resolve-Path -LiteralPath $ProfileSymbols).Path
+    $buildRoot = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $PSScriptRoot) 'out')).TrimEnd('\') + '\'
+    if (-not $folder.StartsWith($buildRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        -not (Test-Path -LiteralPath (Join-Path $folder 'IMao-CoreHost.pdb') -PathType Leaf)) {
+        throw 'Expected a local profiling build with its PDB under out.'
+    }
+    $buildHash = (Get-FileHash -LiteralPath (Join-Path $folder 'IMao-CoreHost.exe') -Algorithm SHA256).Hash
+    if ($buildHash -ne (Get-FileHash -LiteralPath (Join-Path $testRoot 'IMao-CoreHost.exe') -Algorithm SHA256).Hash) {
+        throw 'The test host and symbol build do not match.'
+    }
+    $start.EnvironmentVariables['IMAO_MEMORY_PROFILE'] = '1'
+    $start.EnvironmentVariables['IMAO_PROFILE_SYMBOLS'] = $folder
+}
 $process = [System.Diagnostics.Process]::Start($start)
 Write-Output "Started the test client with memory diagnostics requested (PID $($process.Id))."
 Write-Output "Reports are written on exit under $env:LOCALAPPDATA\IMao-WinUI\Diagnostics\Memory"

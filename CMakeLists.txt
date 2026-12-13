@@ -190,6 +190,20 @@ target_include_directories(${DEMO_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_link_libraries(${DEMO_NAME} PRIVATE ${DEPS})
 
+# Keep the profiling host and its matching symbols out of normal builds and release payloads.
+option(IMAO_MEMORY_PROFILE "Build a separate optimized CoreHost with local allocation diagnostics" OFF)
+if(IMAO_MEMORY_PROFILE)
+    set_target_properties(${DEMO_NAME} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/profile/$<CONFIG>"
+        PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/profile/$<CONFIG>"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/profile/$<CONFIG>")
+    target_sources(${DEMO_NAME} PRIVATE IMao-Core/src/CoreHost/MemoryProfile.cpp)
+    target_link_libraries(${DEMO_NAME} PRIVATE dbghelp.lib)
+    target_compile_options(${DEMO_NAME} PRIVATE /Z7)
+    target_compile_definitions(${DEMO_NAME} PRIVATE IMAO_MEMORY_PROFILE=1)
+    target_link_options(${DEMO_NAME} PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /INCREMENTAL:NO /PDBALTPATH:IMao-CoreHost.pdb)
+endif()
+
 if(IMAO_GENERATE_LINK_MAP)
     target_link_options(${DEMO_NAME} PRIVATE "/MAP:${CMAKE_SOURCE_DIR}/x64/$<CONFIG>/IMao-CoreHost.map")
 endif()

@@ -9,6 +9,15 @@
 3. 主界面就绪后等 15 秒，再开始探索。正常跑图 30 秒，打开大地图拖动、缩放、切换区域，再关图继续跑 45 秒。重复两轮，最后停止探索，等 15 秒后从托盘完全退出。需要排查长时间增长时可延长跑图时间。
 4. 打开 `%LOCALAPPDATA%\IMao-WinUI\Diagnostics\Memory`，查看本次会话目录。启动日志中的 `memory-started session=` 可定位对应目录。先看 `report.txt`，再按时间核对 `ui.jsonl` 与各个 `core-<进程号>.jsonl`。异常退出可能只留下已写入的时间线，缺少退出记录时不能据此判断资源没有释放。
 
+## 追踪核心分配来源（可选）
+
+在仓库的 `out` 下使用独立 CMake 构建目录，配置 `-DIMAO_MEMORY_PROFILE=ON` 后构建 Release 的 `IMao-CoreHost`。把 `<构建目录>\profile\Release` 下的核心程序与自包含 WinUI 发布产物一起按项目流程刷新到测试树。匹配的 PDB 仅留在本机构建目录。完全退出旧客户端后，在管理员 PowerShell 运行 `.\scripts\Start-MemoryDiagnostics.ps1 -ProfileSymbols '<构建目录>\profile\Release'`。脚本核对核心程序散列，并仅为此次启动增加 `IMAO_MEMORY_PROFILE=1` 和 `IMAO_PROFILE_SYMBOLS`。从托盘正常退出后，核心会写入 `sources-<进程号>.json`，再由界面汇总报告。
+
+- `profile.private` 按同一批工作集中的私有区域页划分，所有分项合计为 `profile.privateResident`。它和根据页面共享标志得出的私有驻留估算口径不同。矩阵、C++ 大块、默认堆剩余部分、其他堆可识别区域和未分类等只计一次。关注 `missed`、`overlaps`、`queryErrors`、`heapWalkError` 及未解析的分配来源。
+- `sites` 记录核心普通 C++ 分配中至少 1 KiB 的存活大块主要来源，未列出的驻留量计入 `otherSites`。更小的分配按 1/128 抽样，`smallSample` 只辅助定位来源，不能推算后加回合计。第三方库内部和独立堆仍可能无法定位到具体函数。
+- GPU 本地和非本地用量、托管堆及各代 GC 读数单列，不能叠加到工作集。追踪表本身占用内存，采集调用栈和遍历堆也会耗时，评估常规帧率时应使用普通构建。
+- 对独立的核心探针会话，运行 `python Tests/MemoryProfile/verify.py <会话目录> --probe` 可核验已知大小的分配、释放、源码定位和驻留分项。检查完整实机会话时去掉 `--probe`。
+
 ## 读报告
 
 先看报告末尾的全程峰值和每段探索的峰值。每段从启动识别开始，到停止识别为止，含大地图。缺少成对标记时会提示该段不可用。界面记录的双进程峰值只匹配同一核心进程、距离不超过 2.5 秒的最近快照。探索段的匹配还必须落在该段内。报告会标明时间偏差，避免把相邻时刻的数字当作完全同步的明细。旧日志没有记录的字段显示为 `?` 或“未提供”。

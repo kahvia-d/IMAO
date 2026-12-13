@@ -46,6 +46,10 @@ if (OperatingSystem.IsWindows() && Environment.Is64BitProcess)
     finally { Marshal.FreeHGlobal(block); }
     Check(holding - initial >= bytes * 0.9 && holding - Allocated() >= bytes * 0.9,
         "the default heap follows a known allocate/free cycle independently of residency");
+    var graphics = JsonSerializer.SerializeToElement(PerformanceGpuMemory.Read());
+    Check((graphics.TryGetProperty("local", out var video) && video.GetInt64() >= 0 &&
+            graphics.GetProperty("nonLocal").GetInt64() >= 0 && graphics.GetProperty("adapters").GetInt32() > 0) ||
+        graphics.GetProperty("error").GetInt32() != 0, "GPU probe reports per-process bytes or a specific error");
     var failures = new List<string>();
     using var memoryTrace = PerformanceMemoryDiagnostics.Start("1", diagnosticsRoot, failures.Add, limit: 4)!;
     var childInfo = new ProcessStartInfo { UseShellExecute = false };
@@ -124,6 +128,8 @@ if (args.Length >= 2)
     string pipeName = "IMao.MemoryTest." + Guid.NewGuid().ToString("N");
     var startInfo = new ProcessStartInfo(Path.Combine(host, "IMao-CoreHost.exe"), "--pipe " + pipeName)
         { WorkingDirectory = host, UseShellExecute = false, CreateNoWindow = true };
+    if (args.Length >= 3)
+        startInfo.Arguments += " --resource-snapshot \"" + Path.GetFullPath(args[2]) + "\"";
     trace.ConfigureChild(startInfo);
     using var child = Process.Start(startInfo)!;
     trace.Attach(child);
@@ -173,6 +179,23 @@ if (args.Length >= 2)
         "native record includes live cache sizes, default heap and an idle OCR state");
     Check(summary.Contains("默认堆") && summary.Contains("映像分组") && summary.Contains("偏差") && summary.Contains("搜索树"),
         "peak breakdown aligns the corresponding core snapshot and distinguishes metric scopes");
+    if (Environment.GetEnvironmentVariable("IMAO_MEMORY_PROFILE") == "1")
+    {
+        Check(coreRows.All(r => r.TryGetProperty("profile", out var detail) &&
+            detail.GetProperty("private").EnumerateObject().Sum(g => g.Value.GetInt64()) ==
+                detail.GetProperty("privateResident").GetInt64() &&
+            detail.GetProperty("queryErrors").GetInt32() == 0 && detail.GetProperty("missed").GetInt32() == 0 &&
+            detail.GetProperty("overlaps").GetInt32() == 0), "native profile partitions the same private resident pages exactly once");
+        Check(coreRows.All(r => r.GetProperty("profile").GetProperty("heapWalkError").GetInt32() == 0 &&
+            r.GetProperty("owners").EnumerateObject().Sum(o => o.Value.GetProperty("privateResident").GetInt64()) ==
+                r.GetProperty("profile").GetProperty("private").GetProperty("mat").GetInt64()),
+            "default heap scans finish and the private image subtotal reconciles by producer");
+        Check(samples.Any(r => r.GetProperty("gpu").ValueKind == JsonValueKind.Object &&
+             r.GetProperty("heapCount").GetInt32() > 0 && r.GetProperty("gcGenerations").GetArrayLength() > 0),
+             "opt-in UI snapshots include GPU, heap and managed generation metrics");
+        Check(summary.Contains("私有驻留分解") && summary.Contains(".cpp:") && !summary.Contains("符号不可用"),
+            "profile summary includes symbolized allocation sites");
+    }
     var destination = Path.Combine(Path.GetFullPath(args[0]), "memory-" + Path.GetFileName(trace.DirectoryPath));
     Directory.CreateDirectory(destination);
     foreach (string source in Directory.GetFiles(trace.DirectoryPath))

@@ -4,6 +4,9 @@
 #include "../Runtime/OcrMemory.h"
 #include "../Feature/Match/OwnedFlannMatcher.h"
 #include "MatResidency.h"
+#ifdef IMAO_MEMORY_PROFILE
+#include "MemoryProfile.h"
+#endif
 #include <wil/resource.h>
 #include <ShlObj.h>
 #include <Psapi.h>
@@ -93,6 +96,9 @@ class Recorder {
             if (auto* allocator = FrameStorage::ActiveAllocator()) {
                 std::vector<FrameStorage::MatRange> ranges;
                 const auto state = allocator->Read({}, &ranges);
+#ifdef IMAO_MEMORY_PROFILE
+                MemoryProfile::Capture(row, *allocator, ranges);
+#endif
                 const auto residency = MeasureResidency(*allocator, ranges);
                 if (residency.error) row["residencyError"] = residency.error;
                 else {
@@ -111,7 +117,13 @@ class Recorder {
                         {"atMatPeak", state.peakOwners[i]},
                         {"freed", a.releasedBytes}, {"live", a.allocatedBytes - a.releasedBytes}, {"peak", a.peakBytes}};
                     if (!residency.error) detail["resident"] = residency.owners[i];
+#ifdef IMAO_MEMORY_PROFILE
+                    if (row.contains("profileMatOwners")) detail["privateResident"] = row["profileMatOwners"][i];
+#endif
                 }
+#ifdef IMAO_MEMORY_PROFILE
+                row.erase("profileMatOwners");
+#endif
                 auto& frames = row["frames"] = Json::array();
                 for (const auto& f : state.details) {
                     if (frames.size() == 16) break;
@@ -167,7 +179,10 @@ class Recorder {
         } catch (...) { ++dropped_; Error("worker"); }
     }
 public:
-    Recorder() noexcept {
+#ifdef IMAO_MEMORY_PROFILE
+    void Probe(const char* stage) { if (!worker_.joinable()) Write(stage); }
+#endif
+    explicit Recorder(bool offline = false) noexcept {
         wchar_t id[33]{};
         const auto length = GetEnvironmentVariableW(L"IMAO_MEMORY_SESSION", id, 33);
         if (!length) return;
@@ -182,11 +197,15 @@ public:
                 (L"core-" + std::to_wstring(GetCurrentProcessId()) + L".jsonl");
             file_ = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (file_ == INVALID_HANDLE_VALUE) { Error("create"); return; }
+#ifdef IMAO_MEMORY_PROFILE
+            if (!MemoryProfile::Start(path) && GetEnvironmentVariableW(L"IMAO_MEMORY_PROFILE", nullptr, 0))
+                Error("profile-start");
+#endif
             active_ = this;
             FrameStorage::stageSink = Enqueue;
             FrameStorage::InstallFromEnvironment();
             Write("core-start");
-            worker_ = std::jthread([this] { Run(); });
+            if (!offline) worker_ = std::jthread([this] { Run(); });
         } catch (...) { ++dropped_; Error("start"); }
     }
     ~Recorder() {
@@ -199,6 +218,9 @@ public:
         }
         if (worker_.joinable()) worker_.join();
         Write("core-exit", true);
+#ifdef IMAO_MEMORY_PROFILE
+        try { MemoryProfile::Finish(); } catch (...) { Error("profile-symbols"); }
+#endif
         if (!CloseHandle(file_)) Error("close");
         active_ = nullptr;
     }
