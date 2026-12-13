@@ -1,5 +1,6 @@
 #pragma once
 #include "Feature/Match/OwnedFlannMatcher.h"
+#include "App/ViewportCacheBudget.h"
 #include <cstring>
 
 // Exercise each production configuration against its own OpenCV reference.
@@ -12,6 +13,59 @@ void CheckViewportFlann(Expect expect) {
     bool sameBatches = true;
     bool cancelledCleanly = true;
     ViewportWorkerPool workers;
+    bool packedExact = true, packedSize = true, packedRng = true, packedWeight = true;
+    for (const int rows : {2, 17, 100, 101, 102, 4096, 65537}) {
+        cv::RNG random(rows + 5);
+        for (const int kind : {0, 1, 2}) {
+            cv::Mat codes(rows, 128, CV_8U), query(521, 128, CV_32F);
+            random.fill(codes, cv::RNG::UNIFORM, 0, 256);
+            random.fill(query, cv::RNG::UNIFORM, -0.25f, 0.25f);
+            if (kind == 1) for (int i = 0; i < rows; i += 3) codes.row(i).setTo(0);
+            if (kind == 2) codes.setTo(80);
+            ImageFeatureData source;
+            source.imgDescriptors = codes;
+            if (kind == 1) source.descriptorEncoding.push_back({rows/2, 0.001113f, -64});
+            source.descriptorEncoding.push_back({rows, 0.003412f, -125});
+            const auto decoded = source.FloatDescriptors();
+            decoded.row(0).copyTo(query.row(0));
+            auto format = ViewportFlann::PackedIndex::Encodings(rows, source.descriptorEncoding);
+            cv::setRNGSeed(712 + rows + kind);
+            OwnedFlannMatcher reference(decoded);
+            packedWeight &= reference.IndexBytes() == ViewportCacheBudget::FloatTreeWeight(rows);
+            const auto state = cv::theRNG().state;
+            cv::setRNGSeed(712 + rows + kind);
+            if (rows == 65537 && kind == 1) {
+                const auto seed = cv::theRNG().state;
+                const auto live = OwnedFlannMatcher::LiveIndexBytes();
+                const auto bytes = OwnedFlannMatcher::LiveDescriptorBytes();
+                struct Stop {};
+                int calls = 0;
+                try {
+                    OwnedFlannMatcher partial(codes, [&] { if (++calls == 20) throw Stop{}; }, format);
+                } catch (const Stop&) {}
+                expect(calls == 20 && cv::theRNG().state == seed && OwnedFlannMatcher::LiveIndexBytes() == live &&
+                    OwnedFlannMatcher::LiveDescriptorBytes() == bytes, "interrupted packed tree rolls back RNG and owners");
+            }
+            OwnedFlannMatcher packed(codes, {}, std::move(format));
+            packedRng &= cv::theRNG().state == state;
+            packedSize &= packed.DescriptorBytes() == size_t(rows) * 128 && packed.IndexBytes() <= size_t(rows) * 40;
+            codes.release();
+            source = {};
+            std::vector<std::vector<cv::DMatch>> a, b;
+            reference.knnMatch(query, a, 2);
+            packed.knnMatch(query, b, 2, &workers);
+            packedExact &= a.size() == b.size();
+            for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+                packedExact &= a[i].size() == 2 && b[i].size() == 2;
+                for (size_t j = 0; j < a[i].size() && j < b[i].size(); ++j)
+                    packedExact &= a[i][j].trainIdx == b[i][j].trainIdx && a[i][j].distance == b[i][j].distance;
+            }
+        }
+    }
+    expect(packedExact, "packed trees preserve float IDs and distances including ties and multiple shard scales");
+    expect(packedRng, "packed trees consume the same random sequence as float trees");
+    expect(packedWeight, "packed admission weight matches actual two-tree OpenCV allocator accounting");
+    expect(packedSize, "packed candidates use 128 descriptor bytes and at most 40 index bytes per row");
     for (const int cols : {17, 128}) {
         for (const int rows : {2, 100, 101, 102, 4096}) {
             cv::RNG data(9301 + rows);

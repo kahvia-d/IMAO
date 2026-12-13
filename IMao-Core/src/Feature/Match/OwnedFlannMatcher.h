@@ -1,5 +1,6 @@
 #pragma once
 #include "ViewportFlann.h"
+#include "PackedViewportIndex.h"
 #include <opencv2/features2d.hpp>
 #include <opencv2/flann.hpp>
 #include <cmath>
@@ -14,23 +15,29 @@
 class OwnedFlannMatcher {
 public:
     static constexpr int TreeCount = 2;
-    explicit OwnedFlannMatcher(const cv::Mat& descriptors, std::function<void()> checkpoint = {})
+    explicit OwnedFlannMatcher(const cv::Mat& descriptors, std::function<void()> checkpoint = {},
+                               std::vector<ViewportFlann::PackedIndex::Encoding> encoding = {})
         : data_(descriptors), buildCheckpoint_(std::move(checkpoint)) {
-        CV_Assert(!data_.empty() && data_.type()==CV_32FC1 && data_.isContinuous());
+        CV_Assert(!data_.empty() && data_.type()==(encoding.empty() ? CV_32FC1 : CV_8UC1) && data_.isContinuous());
         const auto rng = cv::theRNG().state;
         heldDescriptorBytes_=data_.total()*data_.elemSize();
         liveDescriptorBytes_.fetch_add(heldDescriptorBytes_,std::memory_order_relaxed);
         try {
-            const cvflann::Matrix<float> view(data_.ptr<float>(),data_.rows,data_.cols);
-            // 使用 2 棵随机 KD-Tree 配合 SearchParams(32)：将冷启动建树耗时直接砍半，同时在固定 32 叶子预算下保持相近召回率。
-            ViewportFlann::Distance distance;
+            if (!encoding.empty()) {
+                static_assert(TreeCount == ViewportFlann::PackedIndex::Trees);
+                packed_ = std::make_unique<ViewportFlann::PackedIndex>(data_, std::move(encoding), buildCheckpoint_);
+                heldIndexBytes_ = packed_->Bytes();
+            } else {
+                const cvflann::Matrix<float> view(data_.ptr<float>(),data_.rows,data_.cols);
+                ViewportFlann::Distance distance;
 #if defined(_M_X64) || defined(__SSE2__)
-            if (buildCheckpoint_) distance.buildCheckpoint = &buildCheckpoint_;
+                if (buildCheckpoint_) distance.buildCheckpoint = &buildCheckpoint_;
 #endif
-            index_=std::make_unique<ViewportFlann::Index>(view,cvflann::KDTreeIndexParams(TreeCount),distance);
-            index_->buildIndex();
+                index_=std::make_unique<ViewportFlann::Index>(view,cvflann::KDTreeIndexParams(TreeCount),distance);
+                index_->buildIndex();
+                heldIndexBytes_=static_cast<size_t>(index_->usedMemory());
+            }
             buildCheckpoint_ = {};
-            heldIndexBytes_=static_cast<size_t>(index_->usedMemory());
             liveIndexBytes_.fetch_add(heldIndexBytes_,std::memory_order_relaxed);
         } catch (...) {
             // An incomplete tree must not make the next request's random
@@ -43,7 +50,7 @@ public:
     }
     ~OwnedFlannMatcher() {
         // Counters are decremented only after releasing the actual index and Mat.
-        index_.reset(); data_.release();
+        packed_.reset(); index_.reset(); data_.release();
         liveIndexBytes_.fetch_sub(heldIndexBytes_,std::memory_order_relaxed);
         liveDescriptorBytes_.fetch_sub(heldDescriptorBytes_,std::memory_order_relaxed);
     }
@@ -56,7 +63,8 @@ public:
         CV_Assert(query.type()==CV_32FC1 && query.cols==data_.cols && k>0 && k<=data_.rows);
         cv::Mat continuous=query.isContinuous()?query:query.clone();
         cv::Mat indices(query.rows,k,CV_32S), distances(query.rows,k,CV_32F);
-        const cvflann::SearchParams params(32);
+        constexpr int checks = 32;
+        const cvflann::SearchParams params(checks);
         // Tree traversal is read-only. Each call owns its result set and
         // writes disjoint rows. Preserve FLANN's ordering of tied distances.
         const auto search = [&](int first, int count) {
@@ -64,7 +72,8 @@ public:
             const cvflann::Matrix<float> queries(continuous.ptr<float>(first),count,query.cols);
             cvflann::Matrix<int> nearest(indices.ptr<int>(first),count,k);
             cvflann::Matrix<float> squared(distances.ptr<float>(first),count,k);
-            index_->knnSearch(queries,nearest,squared,k,params);
+            if (packed_) packed_->Search(queries,nearest,squared,k,checks);
+            else index_->knnSearch(queries,nearest,squared,k,params);
         };
         // FLANN reserves one branch heap per thread, sized by training rows.
         // Keep very large indices on the caller to bound helper scratch space.
@@ -97,4 +106,5 @@ private:
     cv::Mat data_;
     std::function<void()> buildCheckpoint_;
     std::unique_ptr<ViewportFlann::Index> index_;
+    std::unique_ptr<ViewportFlann::PackedIndex> packed_;
 };

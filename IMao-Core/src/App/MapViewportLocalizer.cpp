@@ -154,7 +154,7 @@ public:
         result_.reset();
         localMatchers_.clear();
         transientMatcher_.reset();
-        localMatcherBytes_ = 0;
+        localMatcherBytes_ = localMatcherWeight_ = 0;
         FrameStorage::viewportCacheBytes.store(0, std::memory_order_relaxed);
         localMatcherEvictions_ = 0;
         localMatcherUseCounter_ = 0;
@@ -960,6 +960,7 @@ private:
         std::unique_ptr<OwnedFlannMatcher> matcher;
         std::uint64_t lastUsed = 0;
         std::size_t bytes = 0;
+        std::size_t weight = 0;
     };
 
     LocalMatcherCache* GetLocalMatcher(const std::vector<std::uint32_t>& tileIndices,
@@ -1024,10 +1025,14 @@ private:
         // making the sweep churn.
         const std::size_t entryBudget = singleEntry ? 1 : (configuredEntries > 0 ? configuredEntries : 16);
         const auto makeRoom = [&](size_t bytes) {
-            const auto evicted = ViewportCacheBudget::MakeRoom(localMatchers_, localMatcherBytes_,
-                bytes, byteBudget, entryBudget);
+            const auto evicted = ViewportCacheBudget::MakeRoom(localMatchers_, localMatcherWeight_,
+                bytes, byteBudget, entryBudget, [](const auto& entry) { return entry.weight; });
             localMatcherEvictions_ += evicted;
-            if (evicted) FrameStorage::viewportCacheBytes.store(localMatcherBytes_, std::memory_order_relaxed);
+            if (evicted) {
+                localMatcherBytes_ = 0;
+                for (const auto& entry : localMatchers_) localMatcherBytes_ += entry.second.bytes;
+                FrameStorage::viewportCacheBytes.store(localMatcherBytes_, std::memory_order_relaxed);
+            }
         };
         const auto selectionStart = std::chrono::steady_clock::now();
         const size_t before = localMatcherBytes_;
@@ -1039,6 +1044,13 @@ private:
             const auto reservation = ViewportCacheBudget::Reservation(unique.size(),
                 resources_->map.imgDescriptors.cols, sizeof(cv::KeyPoint), byteBudget, OwnedFlannMatcher::TreeCount);
             if (reservation || (singleEntry && !unique.empty())) makeRoom(reservation);
+            static const bool usePacked = [] {
+                char value[8]{}; size_t length = 0;
+                return getenv_s(&length, value, sizeof(value), "IMAO_FLOAT_VIEWPORT_INDEX") != 0 || value[0] != '1';
+            }();
+            if (usePacked && resources_->map.imgDescriptors.cols == ViewportFlann::PackedIndex::Width &&
+                unique.size() <= ViewportFlann::PackedIndex::MaxRows)
+                return MaterializeEncodedRows(resources_->map, unique, interrupted);
             return MaterializeUniqueRows(resources_->map, unique, interrupted);
         }();
         const double prepareMs = ElapsedMilliseconds(selectionStart);
@@ -1046,11 +1058,16 @@ private:
         const auto buildStart = std::chrono::steady_clock::now();
         if (cache.candidates.imgDescriptors.empty()) return nullptr;
         if (interrupted()) throw SearchInterrupted{};
+        const bool packed = cache.candidates.imgDescriptors.type() == CV_8UC1;
+        const auto count = cache.candidates.imgDescriptors.rows;
         {
             FrameStorage::Scope owner(FrameStorage::Origin::ViewportMatcher);
+            std::vector<ViewportFlann::PackedIndex::Encoding> encodings;
+            if (packed)
+                encodings = ViewportFlann::PackedIndex::Encodings(count, cache.candidates.descriptorEncoding);
             cache.matcher = std::make_unique<OwnedFlannMatcher>(cache.candidates.imgDescriptors, [&] {
                 if (interrupted()) throw SearchInterrupted{};
-            });
+            }, std::move(encodings));
         }
         ++costs.builds;
         costs.buildMs += ElapsedMilliseconds(buildStart);
@@ -1058,15 +1075,20 @@ private:
         cache.lastUsed = ++localMatcherUseCounter_;
         const size_t descriptorBytes = cache.matcher->DescriptorBytes();
         const size_t indexBytes = cache.matcher->IndexBytes();
-        cache.bytes = descriptorBytes + indexBytes + cache.candidates.imgKeypoints.capacity() * sizeof(cv::KeyPoint);
+        const size_t pointBytes = cache.candidates.imgKeypoints.capacity() * sizeof(cv::KeyPoint);
+        cache.bytes = descriptorBytes + indexBytes + pointBytes +
+            cache.candidates.descriptorEncoding.capacity() * sizeof(ImageFeatureData::DescriptorEncoding);
+        cache.weight = packed ? pointBytes + size_t(count) * 128 * sizeof(float) +
+            ViewportCacheBudget::FloatTreeWeight(count) : cache.bytes;
         if (trace) Diagnostics::Record("local-matcher-build", "candidateMs=" +
             std::to_string(prepareMs) + " indexMs=" + std::to_string(ElapsedMilliseconds(buildStart)) +
             " heldBeforeBytes=" + std::to_string(before) + " heldAtBuildBytes=" +
             std::to_string(localMatcherBytes_) + " buildingBytes=" + std::to_string(cache.bytes));
         // Correlate repeats within a run without inferring tile identity from byte counts.
         const auto source = " session=" + std::to_string(request.sessionId) +
-            " request=" + std::to_string(request.requestId) + " tileSetHash=" + std::to_string(std::hash<std::string>{}(key));
-        if (!singleEntry && cache.bytes > byteBudget) {
+            " request=" + std::to_string(request.requestId) + " tileSetHash=" + std::to_string(std::hash<std::string>{}(key)) +
+            " packed=" + std::to_string(packed) + " admissionBytes=" + std::to_string(cache.weight);
+        if (!singleEntry && cache.weight > byteBudget) {
             // Use oversized candidates for this request without discarding warm
             // entries or retaining a wide search beyond the request's lifetime.
             Diagnostics::Record("local-matcher-storage", "cacheable=0 descriptorBytes=" +
@@ -1076,8 +1098,7 @@ private:
             transientMatcher_.emplace(std::move(cache));
             return &*transientMatcher_;
         }
-        // Reconcile the exact allocation (including FLANN's allocator) with the reservation.
-        makeRoom(cache.bytes);
+        makeRoom(cache.weight);
         Diagnostics::Record("local-matcher-storage", "descriptorBytes=" + std::to_string(descriptorBytes) +
             " indexBytes=" + std::to_string(indexBytes) + " entryBytes=" + std::to_string(cache.bytes) +
             " heldBytes=" + std::to_string(localMatcherBytes_) + " budgetBytes=" + std::to_string(byteBudget) + source);
@@ -1089,6 +1110,7 @@ private:
             (singleEntry ? " mode=single-entry" : ""));
         const auto inserted = localMatchers_.emplace(key, std::move(cache));
         localMatcherBytes_ += inserted.first->second.bytes;
+        localMatcherWeight_ += inserted.first->second.weight;
         if (FrameStorage::stageSink) {
             FrameStorage::viewportCacheBytes.store(localMatcherBytes_, std::memory_order_relaxed);
             if (localMatchers_.size() == 1) FrameStorage::Mark("matcher-built");
@@ -1117,7 +1139,7 @@ private:
                         const auto bytes = localMatcherBytes_;
                         const auto entries = localMatchers_.size();
                         localMatchers_.clear();
-                        localMatcherBytes_ = 0;
+                        localMatcherBytes_ = localMatcherWeight_ = 0;
                         FrameStorage::viewportCacheBytes.store(0, std::memory_order_relaxed);
                         FrameStorage::Mark("matcher-trim");
                         Diagnostics::Record("map-viewport-cache-trim", "reason=idle entries=" +
@@ -1149,6 +1171,7 @@ private:
     std::optional<LocalMatcherCache> transientMatcher_;
     std::unordered_map<std::string, LocalMatcherCache> localMatchers_;
     std::size_t localMatcherBytes_ = 0;
+    std::size_t localMatcherWeight_ = 0;
     std::uint64_t localMatcherEvictions_ = 0;
     std::uint64_t localMatcherUseCounter_ = 0;
     std::optional<MapViewportLocalizationRequest> request_;
