@@ -3,6 +3,7 @@
 #include <bit>
 #include <cstdint>
 #include <numeric>
+#include <limits>
 #include <vector>
 
 namespace ViewportFlann {
@@ -10,11 +11,14 @@ namespace ViewportFlann {
 // requantization: each component is decoded using its original shard scale.
 // Keep the same randomized splits, leaf budget, branch order and distance
 // arithmetic as the floating point OpenCV 4.11 viewport index.
-class PackedIndex {
+// The ranking vocabulary uses the same traversal with four trees, original
+// float rows and a single nearest word. Its input never goes through the codec.
+template<bool Encoded>
+class CompactIndex {
 public:
     struct Encoding { float scale; int offset; };
     static constexpr int Width = 128;
-    static constexpr int Trees = 2;
+    static constexpr int Trees = Encoded ? 2 : 4;
     static constexpr int MaxRows = 1 << 22;
 
     template<class Ranges>
@@ -30,10 +34,11 @@ public:
         return result;
     }
 
-    PackedIndex(const cv::Mat& data, std::vector<Encoding> encodings, const std::function<void()>& checkpoint)
+    CompactIndex(const cv::Mat& data, std::vector<Encoding> encodings, const std::function<void()>& checkpoint)
         : data_(data), encodings_(std::move(encodings)) {
-        CV_Assert(data.type() == CV_8UC1 && data.isContinuous() && data.cols == Width &&
-            data.rows > 0 && data.rows <= MaxRows && (encodings_.size() == 1 || encodings_.size() == size_t(data.rows)));
+        CV_Assert(data.type() == (Encoded ? CV_8UC1 : CV_32FC1) && data.isContinuous() && data.cols == Width &&
+            data.rows > 0 && data.rows <= MaxRows);
+        if constexpr (Encoded) CV_Assert(encodings_.size() == 1 || encodings_.size() == size_t(data.rows));
         // One node per leaf plus one per split. Siblings are consecutive.
         nodes_.reserve(Trees * (2 * data.rows - 1));
         nodes_.resize(Trees);
@@ -50,49 +55,72 @@ public:
         return nodes_.capacity() * sizeof(Node) + encodings_.capacity() * sizeof(Encoding);
     }
 
-    void Search(const cvflann::Matrix<float>& queries, cvflann::Matrix<int>& ids,
-                cvflann::Matrix<float>& distances, int k, int checks) const {
+    void Search(const cv::Mat& queries, cv::Mat& ids, cv::Mat& distances,
+                int first, int count, int k, int checks) const {
         using Branch = cvflann::BranchStruct<int, float>;
         // A leaf can be encountered once per tree. A descent queues at most
         // one sibling per level. Avoid a training-sized allocation per batch.
         const auto bound = size_t(Trees) * (std::max)(checks, k) * maxDepth_;
         cvflann::Heap<Branch> pending(int((std::min)(size_t(data_.rows), bound)));
-        cvflann::KNNUniqueResultSet<float> best(k);
         std::vector<unsigned char> seen(data_.rows);
         alignas(16) float decoded[Width];
-        for (size_t i = 0; i < queries.rows; ++i) {
+        for (int i = 0; i < count; ++i) {
             if (i && i % 255 == 0) std::fill(seen.begin(), seen.end(), 0);
             const auto tag = static_cast<unsigned char>(1 + i % 255);
             int checked = 0;
-            best.clear();
+            int found = 0;
+            float limit = (std::numeric_limits<float>::max)();
+            auto* neighbors = ids.ptr<int>(first + i);
+            auto* squared = distances.ptr<float>(first + i);
+            // The visit tag already prevents duplicate IDs. Insert straight
+            // into the output instead of allocating an ordered set per row.
+            // FLANN rejects a tie at the current cutoff, but sorts ties
+            // already inside the list by ID.
+            auto offer = [&](int row, float distance) {
+                if (distance >= limit) return;
+                int slot = (std::min)(found, k - 1);
+                while (slot && (squared[slot-1] > distance ||
+                    (squared[slot-1] == distance && neighbors[slot-1] > row))) {
+                    squared[slot] = squared[slot-1];
+                    neighbors[slot] = neighbors[slot-1];
+                    --slot;
+                }
+                squared[slot] = distance;
+                neighbors[slot] = row;
+                if (found < k) ++found;
+                if (found == k) limit = squared[k-1];
+            };
             pending.clear();
-            const float* query = queries[i];
+            const float* query = queries.ptr<float>(first + i);
             auto descend = [&](int index, float lowerBound) {
-                if (lowerBound > best.worstDist()) return;
+                if (lowerBound > limit) return;
                 for (;;) {
                     const auto& node = nodes_[index];
                     if (!node.children) {
                         if (seen[node.row] == tag) return;
                         seen[node.row] = tag;
                         ++checked;
-                        Decode(node.row, decoded);
-                        best.addPoint(Distance{}(decoded, query, Width), node.row);
+                        if constexpr (Encoded) {
+                            Decode(node.row, decoded);
+                            offer(node.row, Distance{}(decoded, query, Width));
+                        } else {
+                            offer(node.row, Distance{}(data_.ptr<float>(node.row), query, Width));
+                        }
                         return;
                     }
                     const int left = node.children >> 7;
                     const float delta = query[node.children & 127] - node.pivot;
                     const float other = lowerBound + delta * delta;
-                    if (!best.full() || other < best.worstDist())
+                    if (found < k || other < limit)
                         pending.insert(Branch(left + (delta < 0), other));
                     index = left + !(delta < 0);
                 }
             };
-            for (int root = 0; root < Trees; ++root) descend(root, 0);
+            for (int root = 0; root < Trees && (checked < checks || found < k); ++root) descend(root, 0);
             Branch branch;
-            while ((checked < checks || !best.full()) && pending.popMin(branch))
+            while ((checked < checks || found < k) && pending.popMin(branch))
                 descend(branch.node, branch.mindist);
-            CV_Assert(best.full());
-            best.sortAndCopy(ids[i], distances[i], k);
+            CV_Assert(found == k);
         }
     }
 
@@ -116,6 +144,7 @@ private:
 
     const Encoding& Format(int row) const { return encodings_[encodings_.size() == 1 ? 0 : row]; }
     float Value(int row, int dim) const {
+        if constexpr (!Encoded) return data_.ptr<float>(row)[dim];
         const auto& e = Format(row);
         return static_cast<float>(data_.data[size_t(row) * Width + dim] + e.offset) * e.scale;
     }
@@ -184,16 +213,23 @@ private:
         }
         if (checkpoint && ((scratch.splits++ & 511u) == 0 || count >= 4096)) checkpoint();
         const int n = (std::min)(count, Sample);
-        for (int i = 0; i < n; ++i) Decode(rows[i], scratch.sample + i * Width);
+        auto sample = scratch.sample;
+        auto ids = scratch.ids;
+        if constexpr (Encoded) {
+            for (int i = 0; i < n; ++i) Decode(rows[i], scratch.sample + i * Width);
+        } else {
+            sample = data_.ptr<float>();
+            ids = rows;
+        }
 #if defined(_M_X64) || defined(__SSE2__)
-        Moments({scratch.sample, size_t(n), Width}, scratch.ids, n, scratch.mean, scratch.variance);
+        Moments({sample, size_t(Encoded ? n : data_.rows), Width}, ids, n, scratch.mean, scratch.variance);
 #else
         for (int j = 0; j < Width; ++j) {
             float sum = 0, variance = 0;
-            for (int i = 0; i < n; ++i) sum += scratch.sample[i * Width + j];
+            for (int i = 0; i < n; ++i) sum += sample[ids[i] * Width + j];
             scratch.mean[j] = sum / n;
             for (int i = 0; i < n; ++i) {
-                const float delta = scratch.sample[i * Width + j] - scratch.mean[j];
+                const float delta = sample[ids[i] * Width + j] - scratch.mean[j];
                 variance += delta * delta;
             }
             scratch.variance[j] = variance;
@@ -222,4 +258,6 @@ private:
         Build(left + 1, rows + split, count - split, scratch, checkpoint, depth + 1);
     }
 };
+using PackedIndex = CompactIndex<true>;
+using WordIndex = CompactIndex<false>;
 } // namespace ViewportFlann

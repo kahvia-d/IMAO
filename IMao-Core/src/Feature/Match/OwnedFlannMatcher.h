@@ -69,11 +69,14 @@ public:
         // writes disjoint rows. Preserve FLANN's ordering of tied distances.
         const auto search = [&](int first, int count) {
             if (checkpoint) checkpoint();
+            if (packed_) {
+                packed_->Search(continuous,indices,distances,first,count,k,checks);
+                return;
+            }
             const cvflann::Matrix<float> queries(continuous.ptr<float>(first),count,query.cols);
             cvflann::Matrix<int> nearest(indices.ptr<int>(first),count,k);
             cvflann::Matrix<float> squared(distances.ptr<float>(first),count,k);
-            if (packed_) packed_->Search(queries,nearest,squared,k,checks);
-            else index_->knnSearch(queries,nearest,squared,k,params);
+            index_->knnSearch(queries,nearest,squared,k,params);
         };
         // FLANN reserves one branch heap per thread, sized by training rows.
         // Keep very large indices on the caller to bound helper scratch space.

@@ -1,5 +1,6 @@
 #pragma once
 #include "Feature/Match/OwnedFlannMatcher.h"
+#include "Feature/Match/ViewportVocabulary.h"
 #include "App/ViewportCacheBudget.h"
 #include <cstring>
 

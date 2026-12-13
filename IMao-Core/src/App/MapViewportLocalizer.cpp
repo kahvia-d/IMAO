@@ -7,6 +7,7 @@
 #include "ViewportCacheBudget.h"
 #include "ViewportWorkerWait.h"
 #include "../Feature/Match/OwnedFlannMatcher.h"
+#include "../Feature/Match/ViewportVocabulary.h"
 #include "../Feature/Match/StreamingSurf.h"
 #include "../Feature/Match/ViewportQueryImage.h"
 #include "MapViewportGeometry.h"
@@ -43,6 +44,14 @@ namespace {
 // Row and candidate selection lives in one shared header so the offline comparison of the two matchers
 // drives the same code this file ships. Bringing the names in here keeps every call site unchanged.
 using namespace MapViewportCandidates;
+
+bool UseCompactViewportIndex() {
+    static const bool enabled = [] {
+        char value[8]{}; size_t length = 0;
+        return getenv_s(&length, value, sizeof(value), "IMAO_FLOAT_VIEWPORT_INDEX") != 0 || value[0] != '1';
+    }();
+    return enabled;
+}
 
 double ElapsedMilliseconds(const std::chrono::steady_clock::time_point& start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -252,7 +261,7 @@ private:
             FrameStorage::Scope owner(FrameStorage::Origin::ViewportVocabulary);
             const auto& words = resources_->visualIndex.vocabulary;
             if (VisualIndexRetrieval::ValidVocabulary(words))
-                vocabularyIndex_ = std::make_unique<ViewportFlann::Vocabulary>(words);
+                vocabularyIndex_ = std::make_unique<ViewportFlann::Vocabulary>(words, UseCompactViewportIndex());
         }
         return vocabularyIndex_.get();
     }
@@ -1044,11 +1053,7 @@ private:
             const auto reservation = ViewportCacheBudget::Reservation(unique.size(),
                 resources_->map.imgDescriptors.cols, sizeof(cv::KeyPoint), byteBudget, OwnedFlannMatcher::TreeCount);
             if (reservation || (singleEntry && !unique.empty())) makeRoom(reservation);
-            static const bool usePacked = [] {
-                char value[8]{}; size_t length = 0;
-                return getenv_s(&length, value, sizeof(value), "IMAO_FLOAT_VIEWPORT_INDEX") != 0 || value[0] != '1';
-            }();
-            if (usePacked && resources_->map.imgDescriptors.cols == ViewportFlann::PackedIndex::Width &&
+            if (UseCompactViewportIndex() && resources_->map.imgDescriptors.cols == ViewportFlann::PackedIndex::Width &&
                 unique.size() <= ViewportFlann::PackedIndex::MaxRows)
                 return MaterializeEncodedRows(resources_->map, unique, interrupted);
             return MaterializeUniqueRows(resources_->map, unique, interrupted);
