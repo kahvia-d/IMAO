@@ -428,7 +428,20 @@ MapControlDetection MapUiVisualDetector::DetectBigMapControlLayout(const Capture
         for (int lowerX = 23; lowerX <= 35; ++lowerX)
             if (minusCandidates[lowerX] && std::abs(upperX - lowerX) <= 3) { result.mouse = true; break; }
     }
-    if (result.mouse) { result.visible = true; return result; }
+    if (result.mouse) {
+        result.visible = true;
+        // The mouse thumb is a small bright star, sometimes obscured by
+        // labels. Require one isolated horizontal flare on the track.
+        int first = -1, last = -1;
+        for (int y = 58; y <= 351; ++y) {
+            if (cv::countNonZero(white(cv::Rect(22, y, 16, 1))) < 12 ||
+                cv::countNonZero(white(cv::Rect(27, y-3, 6, 7))) < 19) continue;
+            if (first < 0) first = y;
+            last = y;
+        }
+        if (first >= 0 && last - first < 7) result.sliderY = std::clamp((first + last)/2, 60, 350);
+        return result;
+    }
 
     // Controller mode replaces +/- with opaque, dark-lettered RT/LT capsules.
     // Their fill, internal lettering and paired positions distinguish them
@@ -470,7 +483,9 @@ MapControlDetection MapUiVisualDetector::DetectBigMapControlLayout(const Capture
             const cv::Rect above(x - 8, box.y - 12, 17, 16);
             const cv::Rect below(x - 8, box.y + box.height - 4, 17, 16);
             if (cv::countNonZero(gold(above)) >= 12 && cv::countNonZero(gold(below)) >= 12) {
-                result.controllerSlider = true; break;
+                result.controllerSlider = true;
+                result.sliderY = y;
+                break;
             }
         }
     }

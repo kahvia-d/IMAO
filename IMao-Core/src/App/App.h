@@ -420,6 +420,8 @@ private:
 	std::string localizationDiagnosticsMode = "visual";
 	WorldSearchPriorIndex worldSearchPriorIndex;
 	std::optional<WorldSearchPrior> activeWorldSearchPrior;
+	bool firstViewportRequest = false;
+	bool refreshOpeningPending = false;
 	std::uint64_t mapViewportGeneration = 1;
 	std::optional<std::pair<std::uint64_t, std::uint64_t>> mapViewportRequestInFlight;
 	// When the in-flight request was handed to the worker. The submit gate is the only thing that
@@ -440,6 +442,7 @@ private:
 		std::uint64_t viewportRevision = 0;
 		RECT clientRect{};
 		cv::Mat mapCrop;
+		MapViewportTrail trail;
 	};
 	std::optional<MapViewportRequestFrame> mapViewportRequestFrame;
     MapViewportFreshness mapViewportFreshness;

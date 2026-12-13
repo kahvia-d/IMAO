@@ -33,6 +33,8 @@ public:
     // ObserveFrame's return value reports motion, not validity: a verified
     // stationary frame is anchored even when ObserveFrame returns false.
     bool IsCurrentFrameAnchored() const { return currentFrameAnchored_; }
+    const cv::Mat& TrackingFrame() const { return latestFrame_; }
+    bool SmallVerifiedMotion() const;
     static bool TryBridgePrediction(const cv::Mat& requestCrop, const cv::Mat& currentCrop,
         const MapViewportPrediction& requestPrediction, MapViewportPrediction& currentPrediction,
         int* inlierCount = nullptr, double* scale = nullptr);
@@ -50,6 +52,7 @@ private:
     int trackingFailures_ = 0;
     MapViewportPrediction prediction_;
     MapViewportPrediction referencePrediction_;
+    MapViewportPrediction absolute_;
     cv::Mat previousFrame_;
     cv::Mat latestFrame_;
     // 缓存基准帧的角点，小幅连续拖动未 rebase 前无需每帧重复跑 goodFeaturesToTrack。
@@ -59,4 +62,17 @@ private:
     cv::Mat lastTrackedFrame_;
     int lastTrackedInliers_ = 0;
     bool hasTrackedAnchor_ = false;
+};
+
+// A short request-local history. Only the middle observation is needed
+// for a two-hop bridge. Release everything if the history grows stale.
+class MapViewportTrail {
+public:
+    void Record(const cv::Mat& trackingFrame);
+    bool TryBridge(const cv::Mat& source, const cv::Mat& current,
+                   const MapViewportPrediction& pose, MapViewportPrediction& result,
+                   int* inliers = nullptr, double* scale = nullptr) const;
+private:
+    std::vector<cv::Mat> frames_;
+    bool expired_ = false;
 };

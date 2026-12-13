@@ -4,6 +4,8 @@
 #include <functional>
 #include <cstdint>
 
+class ViewportWorkerPool;
+
 struct ViewportSurfStatistics {
     // Rolling integral (including its carry row) + live Hessian determinants/trace signs.
     // Excludes caller pixels, descriptors, keypoints and library/parallel overhead.
@@ -31,4 +33,5 @@ void PruneKeypointsGrid(std::vector<cv::KeyPoint>& points, cv::Size imageSize,
 
 void ExtractViewportSurf(const cv::Mat& gray, std::vector<cv::KeyPoint>& points,
     cv::Mat& descriptors, const std::function<bool()>& interrupted = {},
-    ViewportSurfStatistics* statistics = nullptr, int maxKeypoints = 0);
+    ViewportSurfStatistics* statistics = nullptr, int maxKeypoints = 0,
+    ViewportWorkerPool* workers = nullptr);

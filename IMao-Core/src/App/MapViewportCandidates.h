@@ -93,14 +93,14 @@ inline ImageFeatureData SelectSceneCandidates(const RuntimeFeatureResources& res
     return UniqueFeatureSubset(resources.map, rows, interrupted);
 }
 
-inline std::string TileSetKey(const std::vector<std::uint32_t>& tileIndices) {
-    std::string key;
-    key.reserve(tileIndices.size() * 6);
-    for (const auto tileIndex : tileIndices) {
-        key += std::to_string(tileIndex);
-        key.push_back(',');
-    }
-    return key;
+inline std::string TileSetKey(std::vector<std::uint32_t> tileIndices) {
+    // SelectCandidateRows emits the same ordered, unique rows for every
+    // permutation. Binary keys are local to this immutable snapshot.
+    if (tileIndices.empty()) return {};
+    std::sort(tileIndices.begin(), tileIndices.end());
+    const auto end = std::unique(tileIndices.begin(), tileIndices.end());
+    return {reinterpret_cast<const char*>(tileIndices.data()),
+            static_cast<size_t>(end - tileIndices.begin()) * sizeof(std::uint32_t)};
 }
 
 inline std::vector<cv::DMatch> FilterGoodMatches(const std::vector<std::vector<cv::DMatch>>& pairs) {

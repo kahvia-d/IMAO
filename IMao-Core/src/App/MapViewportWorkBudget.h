@@ -7,6 +7,10 @@
 // evidence survives a request. Each resumed group checks the current frame afresh.
 class MapViewportWorkBudget {
 public:
+    bool Resuming(uint64_t session, uint64_t ui, uint64_t viewport) const {
+        return initialized_ && next_ != 0 && std::get<0>(context_) == session &&
+            std::get<1>(context_) == ui && std::get<2>(context_) == viewport;
+    }
     size_t Begin(uint64_t session, uint64_t ui, uint64_t viewport, size_t groups) {
         const auto context = std::make_tuple(session, ui, viewport, groups);
         if (!initialized_ || context != context_) { context_ = context; next_ = 0; initialized_ = true; }

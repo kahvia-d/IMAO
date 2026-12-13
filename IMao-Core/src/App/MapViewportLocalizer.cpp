@@ -8,6 +8,7 @@
 #include "ViewportWorkerWait.h"
 #include "../Feature/Match/OwnedFlannMatcher.h"
 #include "../Feature/Match/StreamingSurf.h"
+#include "../Feature/Match/ViewportQueryImage.h"
 #include "MapViewportGeometry.h"
 #include "MapViewportCandidates.h"
 #include "MapViewportMatch.h"
@@ -158,7 +159,7 @@ public:
         localMatcherEvictions_ = 0;
         localMatcherUseCounter_ = 0;
         workBudget_.Reset();
-        vocabularyIndex_.release();
+        vocabularyIndex_.reset();
         resources_.reset();
     }
 
@@ -246,10 +247,12 @@ private:
     // Built on the viewport worker the first time a cold start asks for a ranking, for the same
     // reason the scene indices themselves are lazy: it must not compete with capture, OCR and
     // resource startup right after the Start button is pressed.
-    cv::flann::Index* VocabularyIndex() {
+    ViewportFlann::Vocabulary* VocabularyIndex() {
         if (!vocabularyIndex_ && resources_) {
             FrameStorage::Scope owner(FrameStorage::Origin::ViewportVocabulary);
-            vocabularyIndex_ = VisualIndexRetrieval::BuildVocabularyIndex(resources_->visualIndex.vocabulary);
+            const auto& words = resources_->visualIndex.vocabulary;
+            if (VisualIndexRetrieval::ValidVocabulary(words))
+                vocabularyIndex_ = std::make_unique<ViewportFlann::Vocabulary>(words);
         }
         return vocabularyIndex_.get();
     }
@@ -259,14 +262,17 @@ private:
     // A cold start has no prior, so this is the only thing that can say which scene the player is
     // looking at without comparing against every scene in the game. It is the same ranking the
     // minimap runs (VisualIndexRetrieval); what differs is what this path does with it.
-    SceneRanking RankScenes(const ImageFeatureData& features, const std::function<void()>& checkpoint) {
+    SceneRanking RankScenes(const ImageFeatureData& features, const std::function<void()>& checkpoint,
+                            ViewportWorkerPool& workers) {
         SceneRanking ranking;
         auto* vocabulary = VocabularyIndex();
         if (!vocabulary || !resources_) return ranking;
         const auto start = std::chrono::steady_clock::now();
         std::vector<double> scores;
-        const bool scored = VisualIndexRetrieval::ScoreTiles(
-            *resources_, *vocabulary, features.imgDescriptors, scores, checkpoint);
+        const bool scored = VisualIndexRetrieval::ScoreTilesWithLookup(*resources_,
+            [&](const cv::Mat& query, cv::Mat& ids, cv::Mat& errors, int checks) {
+                vocabulary->Lookup(query, ids, errors, checks, &workers);
+            }, features.imgDescriptors, scores, checkpoint);
         ranking.milliseconds = ElapsedMilliseconds(start);
         if (!scored) return ranking;
 
@@ -321,6 +327,33 @@ private:
         result.retrievalTopScore = ranking.ratio;
         result.retrievalRunnerUpScore = ranking.runnerUpScore;
         result.retrievalTileCount = ranking.topCandidateCount;
+    }
+
+    void ReportCandidateDistances(const std::vector<std::uint32_t>& narrowCandidates,
+                                  MapViewportLocalizationResult& result) const {
+        // How far plan 0's own candidates sat from the position this search accepted. It is the
+        // measurement that separates "the candidates never reached the answer" from "they
+        // reached it and the match failed anyway", and it can only be taken once the answer is
+        // known - which is why it lives here rather than in the ranking.
+        if (result.accepted && !narrowCandidates.empty()) {
+            double nearest = std::numeric_limits<double>::infinity();
+            double reach = 0.0;
+            for (const auto tileIndex : narrowCandidates) {
+                if (tileIndex >= resources_->visualIndex.tiles.size()) continue;
+                const auto& tile = resources_->visualIndex.tiles[tileIndex];
+                const double dx = std::max(0.0, std::max(static_cast<double>(tile.minX) - result.centerMapCoordinate.x,
+                    result.centerMapCoordinate.x - static_cast<double>(tile.maxX)));
+                const double dy = std::max(0.0, std::max(static_cast<double>(tile.minY) - result.centerMapCoordinate.y,
+                    result.centerMapCoordinate.y - static_cast<double>(tile.maxY)));
+                const double distance = std::hypot(dx, dy);
+                nearest = std::min(nearest, distance);
+                reach = std::max(reach, distance);
+            }
+            if (std::isfinite(nearest)) {
+                result.candidateNearestM = nearest;
+                result.candidateReachM = reach;
+            }
+        }
     }
 
     // The plans a request tries, in order.
@@ -485,8 +518,10 @@ private:
         return plans;
     }
 
-    MapViewportLocalizationResult Locate(const MapViewportLocalizationRequest& request, const std::function<bool()>& interrupted) {
+    MapViewportLocalizationResult Locate(const MapViewportLocalizationRequest& request,
+        const std::function<bool()>& interrupted, ViewportWorkerPool& workers) {
         MapViewportLocalizationResult result;
+        MapViewportCosts costs;
         result.sessionId = request.sessionId;
         result.uiGeneration = request.uiGeneration;
         result.viewportGeneration = request.viewportGeneration;
@@ -548,20 +583,24 @@ private:
                     const double factor = kFactors[factorIndex];
                     const double effectiveFactor = factor * baseScale;
                     const auto resizeStarted = std::chrono::steady_clock::now();
-                    cv::Mat query = request.mapCrop(region);
                     FrameStorage::Scope allocationOrigin(FrameStorage::Origin::ViewportScale);
-                    if (std::abs(effectiveFactor - 1.0) > 1e-3) cv::resize(request.mapCrop(region), query, {},
-                        effectiveFactor, effectiveFactor, effectiveFactor > 1.0 ? cv::INTER_CUBIC : cv::INTER_AREA);
-                    const double resizeMs = ElapsedMilliseconds(resizeStarted);
-                    const auto grayStarted = std::chrono::steady_clock::now();
-                    const auto querySize = query.size();
-                    const auto imageBytes = query.total() * query.elemSize();
-                    const cv::Mat gray = ImageProcessing::imgToGray(query);
-                    // Scaling still precedes grayscale conversion, preserving exact pixels.
-                    // The detector does not need to retain the scaled colour image.
-                    query.release();
+                    const cv::Mat input = request.mapCrop(region);
+                    cv::Mat gray;
+                    double resizeMs = 0, grayMs = 0;
+                    const bool tiled = ViewportQueryImage::TryGray(input, effectiveFactor, workers, gray);
+                    if (!tiled) {
+                        cv::Mat query = input;
+                        if (std::abs(effectiveFactor - 1.0) > 1e-3) cv::resize(input, query, {},
+                            effectiveFactor, effectiveFactor, effectiveFactor > 1.0 ? cv::INTER_CUBIC : cv::INTER_AREA);
+                        resizeMs = ElapsedMilliseconds(resizeStarted);
+                        const auto grayStarted = std::chrono::steady_clock::now();
+                        gray = ImageProcessing::imgToGray(query);
+                        grayMs = ElapsedMilliseconds(grayStarted);
+                    }
+                    const double transformMs = ElapsedMilliseconds(resizeStarted);
+                    const auto querySize = gray.size();
+                    const auto imageBytes = tiled ? 0 : gray.total() * input.elemSize();
                     if (interrupted()) throw SearchInterrupted{};
-                    const double grayMs = ElapsedMilliseconds(grayStarted);
                     static std::atomic_uint32_t measuredExtractions{0};
                     const bool measure = request.scope == MapViewportSearchScope::Global ||
                         measuredExtractions.fetch_add(1) < 16;
@@ -572,7 +611,12 @@ private:
                     ViewportSurfStatistics statistics;
                     FrameStorage::Scope surfOrigin(FrameStorage::Origin::ViewportSurf);
                     ExtractViewportSurf(gray, features.imgKeypoints, features.imgDescriptors,
-                        interrupted, &statistics, maxKeypoints);
+                        interrupted, &statistics, maxKeypoints, &workers);
+                    ++costs.extractions;
+                    costs.keypoints += features.imgKeypoints.size();
+                    costs.transformMs += transformMs;
+                    costs.detectMs += statistics.detectMilliseconds;
+                    costs.describeMs += statistics.describeMilliseconds;
                     if (measure) {
                         Diagnostics::Record("viewport-query-storage", "region=" + std::to_string(regionIndex) +
                             " factor=" + std::to_string(factor) + " width=" + std::to_string(querySize.width) +
@@ -582,7 +626,9 @@ private:
                             " request=" + std::to_string(request.requestId) +
                             " grayBytes=" + std::to_string(gray.total() * gray.elemSize()) +
                             " detectorScratchBytes=" + std::to_string(statistics.detectorScratchBytes) +
-                            " resizeMs=" + std::to_string(resizeMs) + " grayMs=" + std::to_string(grayMs) +
+                            " transformMs=" + std::to_string(transformMs) +
+                            (tiled ? " tiled=1" : " tiled=0 resizeMs=" + std::to_string(resizeMs) +
+                                " grayMs=" + std::to_string(grayMs)) +
                             " detectMs=" + std::to_string(statistics.detectMilliseconds) +
                             " describeMs=" + std::to_string(statistics.describeMilliseconds) +
                             " detectorWorkers=" + std::to_string(statistics.detectorWorkers) +
@@ -605,7 +651,128 @@ private:
                 }
                 return *cached;
             };
-            // 即使只启用了 1 个区域，也必须走视觉词典瓦片粗搜，否则 rankings 为空会被 BuildPlans 判定为 noranking 而跳过全部搜索。
+            // Always verify every competing scene before accepting a group.
+            const auto verify = [&](const SearchPlan& plan, const ImageFeatureData& features,
+                                    MapViewportLocalizationResult& out, int& comparisons,
+                                    bool& sceneAmbiguity, std::vector<std::uint32_t>* narrow) {
+                if (!features.imgDescriptors.empty()) {
+                    int acceptedScenes = 0;
+                    for (const int sceneId : plan.scenes) {
+                        if (interrupted()) throw SearchInterrupted{};
+                        ++comparisons;
+                        // A scene the plan named is compared against exactly the tiles the plan chose.
+                        // No entry means the whole of it, which is what the sweep does.
+                        const auto chosen = plan.candidates.find(sceneId);
+                        std::vector<std::uint32_t> whole;
+                        const std::vector<std::uint32_t>* tiles = nullptr;
+                        if (chosen == plan.candidates.end()) {
+                            whole = SelectSceneTileIndices(*resources_, sceneId, std::nullopt);
+                            tiles = &whole;
+                        }
+                        else {
+                            tiles = &chosen->second;
+                        }
+                        auto* cache = GetLocalMatcher(*tiles, interrupted, costs);
+                        if (!cache || !cache->matcher) continue;
+                        std::vector<std::vector<cv::DMatch>> pairs;
+                        if (interrupted()) throw SearchInterrupted{};
+                        const auto searchStart = std::chrono::steady_clock::now();
+                        cache->matcher->knnMatch(features.imgDescriptors, pairs, 2, &workers, checkpoint);
+                        costs.searchMs += ElapsedMilliseconds(searchStart);
+                        costs.queryRows += features.imgDescriptors.rows;
+                        if (interrupted()) throw SearchInterrupted{};
+                        auto attempt = out;
+                        attempt.accepted = false;
+                        attempt.sceneId = sceneId;
+                        attempt.goodMatchCount = attempt.inlierCount = attempt.coveredQuadrants = 0;
+                        attempt.inlierRatio = attempt.medianReprojectionError = 0.0;
+                        attempt.cropKeypointCount = static_cast<int>(features.imgKeypoints.size());
+                        attempt.captureCorners.clear();
+                        const auto geometryStart = std::chrono::steady_clock::now();
+                        attempt.accepted = TryMatch(features, request.mapCrop, cache->candidates,
+                            FilterGoodMatches(pairs), attempt);
+                        costs.geometryMs += ElapsedMilliseconds(geometryStart);
+                        if (interrupted()) throw SearchInterrupted{};
+                        if (attempt.accepted) ++acceptedScenes;
+#ifdef IMAO_VISUAL_REGRESSION
+                        if (attempt.accepted && request.experiment) {
+                            request.experiment->query = features;
+                            request.experiment->tiles = *tiles;
+                        }
+#endif
+                        const bool keep = attempt.accepted || (!out.accepted &&
+                            (attempt.inlierCount > out.inlierCount ||
+                            (attempt.inlierCount == out.inlierCount && attempt.goodMatchCount > out.goodMatchCount)));
+                        if (keep) {
+                            if (narrow) *narrow = *tiles;
+                            out = std::move(attempt);
+                        }
+                    }
+                    if (acceptedScenes > 1) {
+                        sceneAmbiguity = true;
+                        out.accepted = false;
+                        out.sceneId = 0;
+                        out.captureCorners.clear();
+                    }
+                }
+            };
+            // The slider supplies a coarse search order, never a map transform.
+            // Span at the ends of the observed track was about 990..3290 units.
+            // Other scenes, HUD transitions and missing widgets need the full fallback.
+            const bool hasSlider = request.sliderY >= 60 && request.sliderY <= 350;
+            const double estimate = hasSlider ? 987.0 / (1.0 - 0.70 * (request.sliderY - 60) / 290) : 0.0;
+            bool previewAmbiguous = false;
+            const auto tryFirstScale = [&](size_t factorIndex) {
+                const auto* hint = request.openingHint ? &*request.openingHint : nullptr;
+                const auto& ranking = rankings.front();
+                if (hint && (!hint->valid || !hint->candidateTileCount || !(hint->radius > 0 && hint->radius <= 512) ||
+                    std::find(ranking.scenes.begin(), ranking.scenes.end(), hint->sceneId) == ranking.scenes.end()))
+                    return false;
+                auto preview = BuildPlans(request, scenes, rankings, checkpoint);
+                if (preview.empty()) return false;
+                if (hint) {
+                    auto& candidates = preview.front().candidates.at(hint->sceneId);
+                    const auto inWindow = [&](auto tile) {
+                        return IntersectsPrior(resources_->visualIndex.tiles[tile], *hint);
+                    };
+                    if (std::none_of(candidates.begin(), candidates.begin() +
+                        std::min<size_t>(4, candidates.size()), inWindow)) return false;
+                    std::erase_if(candidates, [&](auto tile) { return !inWindow(tile); });
+                    costs.openingTried = true;
+                } else costs.scaleTried = true;
+                auto trial = result;
+                int comparisons = 0;
+                const auto started = std::chrono::steady_clock::now();
+                verify(preview.front(), queryFeatures(0, factorIndex), trial, comparisons, previewAmbiguous, nullptr);
+                result.planMilliseconds = (hint ? "opening@" : "slider@") + std::to_string(ranking.factor) + ":" +
+                    std::to_string(comparisons) + ":" + std::to_string(int(ElapsedMilliseconds(started)));
+                if (previewAmbiguous || !trial.accepted || trial.medianReprojectionError > 1.5 ||
+                    trial.inlierCount < (hint ? 32 : 64) || trial.inlierRatio < (hint ? 0.65 : 0.75) ||
+                    trial.coveredQuadrants < (hint ? 3 : 4))
+                    return false;
+                if (hint) {
+                    if (trial.sceneId != hint->sceneId ||
+                        std::hypot(trial.centerMapCoordinate.x - hint->centerMapCoordinate.x,
+                                   trial.centerMapCoordinate.y - hint->centerMapCoordinate.y) > hint->radius)
+                        return false;
+                } else {
+                    const auto span = cv::norm(trial.captureCorners[1] - trial.captureCorners[0]);
+                    if (!(span >= estimate * 0.75 && span <= estimate * 1.35)) return false;
+                }
+                ReportRanking(ranking, trial);
+                trial.retrievalRankedSceneCount = ranking.rankedSceneCount;
+                trial.retrievalTileCount = static_cast<int>(preview.front().candidates.at(trial.sceneId).size());
+                ReportCandidateDistances(preview.front().candidates.at(trial.sceneId), trial);
+                trial.plansRun = trial.groupsTried = 1;
+                trial.acceptedPlan = 0;
+                trial.planMilliseconds = std::move(result.planMilliseconds);
+                costs.openingAccepted = hint != nullptr;
+                costs.scaleAccepted = !hint;
+                result = std::move(trial);
+                lastAcceptedFactor_ = ranking.factor;
+                workBudget_.Reset();
+                return true;
+            };
             if (request.scope == MapViewportSearchScope::Global && !scenes.empty() && !regions[0].empty()) {
                 // 优先按“上次成功倍率 -> 另一档低开销常用倍率(1.0/0.75) -> 1.5 -> 2.0”的顺序做视觉词典粗搜；
                 // 与单场景领先门槛 kRetrievalSceneLead(1.5) 对齐：只要某档已给出单一场景明显领先，
@@ -629,9 +796,44 @@ private:
                         factorOrder.push_back(idx);
                     }
                 }
+                // Try one center crop first. On failure restore the original
+                // ranking order and reuse this scale's features and scores.
+                std::optional<SceneRanking> measured;
+                if ((request.openingHint || hasSlider) &&
+                    !workBudget_.Resuming(request.sessionId, request.uiGeneration, request.viewportGeneration)) {
+                    const double density = estimate / (baseScale * fullSize.width);
+                    const double preferred = !hasSlider ? lastAcceptedFactor_ :
+                        density < 0.95 ? 1.0 : density < 1.75 ? 1.5 : 2.0;
+                    const auto index = std::find(kFactors.begin(), kFactors.end(), preferred) - kFactors.begin();
+                    auto first = RankScenes(queryFeatures(0, index), checkpoint, workers);
+                    result.retrievalMilliseconds += first.milliseconds;
+                    first.factor = preferred;
+                    rankings.push_back(std::move(first));
+                    const bool found = rankings.front().valid && tryFirstScale(index);
+                    // The controls can appear before the terrain finishes fading
+                    // in. Yield once to the opening retry gate. The next frame
+                    // always retains the full fallback, even if nothing changed.
+                    result.refreshOpening = !found && request.openingFrame && costs.scaleTried && !previewAmbiguous;
+                    if (result.refreshOpening) {
+                        ReportRanking(rankings.front(), result);
+                        result.retrievalRankedSceneCount = rankings.front().rankedSceneCount;
+                        result.plansRun = result.groupsTried = 1;
+                    }
+                    if (found || result.refreshOpening) {
+                        result.matcherCacheBytes = localMatcherBytes_;
+                        result.costs = costs;
+                        result.durationMilliseconds = ElapsedMilliseconds(start);
+                        return result;
+                    }
+                    measured = std::move(rankings.front());
+                    rankings.clear();
+                }
                 for (const std::size_t factorIndex : factorOrder) {
                     const double factor = kFactors[factorIndex];
-                    auto ranking = RankScenes(queryFeatures(0, factorIndex), checkpoint);
+                    const bool reused = measured && measured->factor == factor;
+                    auto ranking = reused ? std::move(*measured) :
+                        RankScenes(queryFeatures(0, factorIndex), checkpoint, workers);
+                    if (!reused) result.retrievalMilliseconds += ranking.milliseconds;
                     ranking.factor = factor;
                     const bool decisive = ranking.valid && ranking.scenes.size() == 1 &&
                         ranking.ratio >= kRetrievalEarlyStopRatio;
@@ -647,7 +849,6 @@ private:
                 // the most decisive zoom is what the ladder led with.
                 const SceneRanking* mostDecisive = nullptr;
                 for (const auto& ranking : rankings) {
-                    result.retrievalMilliseconds += ranking.milliseconds;
                     if (!ranking.valid) continue;
                     result.retrievalRankedSceneCount =
                         std::max(result.retrievalRankedSceneCount, ranking.rankedSceneCount);
@@ -661,7 +862,8 @@ private:
             bool sceneAmbiguity = false;
             int acceptedPlan = -1;
             std::vector<std::uint32_t> narrowCandidates;
-            std::string planRungs;
+            // A failed preview is reported separately from resumable ladder groups.
+            std::string planRungs = std::move(result.planMilliseconds);
             struct Group { size_t plan, region, factor; };
             std::vector<Group> groups;
             for (size_t p = 0; p < plans.size(); ++p) {
@@ -686,62 +888,8 @@ private:
                 const auto groupStart = std::chrono::steady_clock::now();
                 int comparisons = 0;
                 const auto& features = queryFeatures(group.region, group.factor);
-                if (!features.imgDescriptors.empty()) {
-                    int acceptedScenes = 0;
-                    for (const int sceneId : plan.scenes) {
-                        if (interrupted()) throw SearchInterrupted{};
-                        ++comparisons;
-                        // A scene the plan named is compared against exactly the tiles the plan chose.
-                        // No entry means the whole of it, which is what the sweep does.
-                        const auto chosen = plan.candidates.find(sceneId);
-                        std::vector<std::uint32_t> whole;
-                        const std::vector<std::uint32_t>* tiles = nullptr;
-                        if (chosen == plan.candidates.end()) {
-                            whole = SelectSceneTileIndices(*resources_, sceneId, std::nullopt);
-                            tiles = &whole;
-                        }
-                        else {
-                            tiles = &chosen->second;
-                        }
-                        auto* cache = GetLocalMatcher(*tiles, interrupted);
-                        if (!cache || !cache->matcher) continue;
-                        std::vector<std::vector<cv::DMatch>> pairs;
-                        if (interrupted()) throw SearchInterrupted{};
-                        cache->matcher->knnMatch(features.imgDescriptors, pairs, 2);
-                        if (interrupted()) throw SearchInterrupted{};
-                        auto attempt = result;
-                        attempt.accepted = false;
-                        attempt.sceneId = sceneId;
-                        attempt.goodMatchCount = attempt.inlierCount = attempt.coveredQuadrants = 0;
-                        attempt.inlierRatio = attempt.medianReprojectionError = 0.0;
-                        attempt.cropKeypointCount = static_cast<int>(features.imgKeypoints.size());
-                        attempt.captureCorners.clear();
-                        attempt.accepted = TryMatch(features, request.mapCrop, cache->candidates,
-                            FilterGoodMatches(pairs), attempt);
-                        if (interrupted()) throw SearchInterrupted{};
-                        // The comparison runs on the same query and the same tiles, whether or not the shipped
-                        // matcher accepted: a rejection the copy-free matcher would have accepted is exactly the
-                        // kind of difference this is looking for.
-                        if (attempt.accepted) ++acceptedScenes;
-                        const bool keep = attempt.accepted || (!result.accepted &&
-                            (attempt.inlierCount > result.inlierCount ||
-                            (attempt.inlierCount == result.inlierCount && attempt.goodMatchCount > result.goodMatchCount)));
-                        if (keep) {
-                            // The candidates travel with the attempt they produced. Taking them from
-                            // the loop instead recorded whichever scene happened to be visited last -
-                            // in the two-scene case that is the runner-up, which is how this field
-                            // first reported the answer sitting 5 km from its own candidate set.
-                            if (planIndex == 0) narrowCandidates = *tiles;
-                            result = std::move(attempt);
-                        }
-                    }
-                    if (acceptedScenes > 1) {
-                        sceneAmbiguity = true;
-                        result.accepted = false;
-                        result.sceneId = 0;
-                        result.captureCorners.clear();
-                    }
-                }
+                verify(plan, features, result, comparisons, sceneAmbiguity,
+                       planIndex == 0 ? &narrowCandidates : nullptr);
                 ++result.groupsTried;
                 if (global) workBudget_.Completed(groupIndex);
                 result.nextGroup = static_cast<int>((groupIndex + 1) % groups.size());
@@ -760,8 +908,12 @@ private:
                 if (result.accepted || sceneAmbiguity) { if (global) workBudget_.Reset(); break; }
                 // Never stop halfway through an ambiguity group, even if an indivisible
                 // OpenCV call overruns the soft budget. Later requests rotate to later groups.
-                if (visited + 1 < groups.size() && MapViewportWorkBudget::ShouldYield(global,
-                    result.groupsTried, ElapsedMilliseconds(start))) {
+                bool yield = MapViewportWorkBudget::ShouldYield(global, result.groupsTried, ElapsedMilliseconds(start));
+#ifdef IMAO_VISUAL_REGRESSION
+                if (global && request.replayGroupLimit)
+                    yield = *request.replayGroupLimit > 0 && result.groupsTried >= *request.replayGroupLimit;
+#endif
+                if (visited + 1 < groups.size() && yield) {
                     result.budgetExhausted = true;
                     break;
                 }
@@ -783,29 +935,7 @@ private:
                     ReportRanking(rankings[static_cast<std::size_t>(answered)], result);
                 }
             }
-            // How far plan 0's own candidates sat from the position this search accepted. It is the
-            // measurement that separates "the candidates never reached the answer" from "they
-            // reached it and the match failed anyway", and it can only be taken once the answer is
-            // known - which is why it lives here rather than in the ranking.
-            if (result.accepted && !narrowCandidates.empty()) {
-                double nearest = std::numeric_limits<double>::infinity();
-                double reach = 0.0;
-                for (const auto tileIndex : narrowCandidates) {
-                    if (tileIndex >= resources_->visualIndex.tiles.size()) continue;
-                    const auto& tile = resources_->visualIndex.tiles[tileIndex];
-                    const double dx = std::max(0.0, std::max(static_cast<double>(tile.minX) - result.centerMapCoordinate.x,
-                        result.centerMapCoordinate.x - static_cast<double>(tile.maxX)));
-                    const double dy = std::max(0.0, std::max(static_cast<double>(tile.minY) - result.centerMapCoordinate.y,
-                        result.centerMapCoordinate.y - static_cast<double>(tile.maxY)));
-                    const double distance = std::hypot(dx, dy);
-                    nearest = std::min(nearest, distance);
-                    reach = std::max(reach, distance);
-                }
-                if (std::isfinite(nearest)) {
-                    result.candidateNearestM = nearest;
-                    result.candidateReachM = reach;
-                }
-            }
+            ReportCandidateDistances(narrowCandidates, result);
         }
         catch (const SearchInterrupted&) {
             result.accepted = false;
@@ -817,6 +947,7 @@ private:
                 " error=" + exception.what());
         }
         result.matcherCacheBytes = localMatcherBytes_;
+        result.costs = costs;
         result.durationMilliseconds = ElapsedMilliseconds(start);
         return result;
     }
@@ -828,7 +959,8 @@ private:
         std::size_t bytes = 0;
     };
 
-    LocalMatcherCache* GetLocalMatcher(const std::vector<std::uint32_t>& tileIndices, const std::function<bool()>& interrupted) {
+    LocalMatcherCache* GetLocalMatcher(const std::vector<std::uint32_t>& tileIndices,
+        const std::function<bool()>& interrupted, MapViewportCosts& costs) {
         if (interrupted()) throw SearchInterrupted{};
         // The previous scene has completed geometry verification before this call.
         transientMatcher_.reset();
@@ -837,6 +969,7 @@ private:
         const bool trace = Diagnostics::MemoryTraceEnabled();
         const auto found = localMatchers_.find(key);
         if (found != localMatchers_.end()) {
+            ++costs.hits;
             found->second.lastUsed = ++localMatcherUseCounter_;
             // A hit means this map window was paid for on an earlier visit: the difference between a player
             // who stays in one place and one who teleports is exactly how often this branch is taken.
@@ -906,6 +1039,7 @@ private:
             return MaterializeUniqueRows(resources_->map, unique, interrupted);
         }();
         const double prepareMs = ElapsedMilliseconds(selectionStart);
+        costs.candidatesMs += prepareMs;
         const auto buildStart = std::chrono::steady_clock::now();
         if (cache.candidates.imgDescriptors.empty()) return nullptr;
         if (interrupted()) throw SearchInterrupted{};
@@ -913,6 +1047,8 @@ private:
             FrameStorage::Scope owner(FrameStorage::Origin::ViewportMatcher);
             cache.matcher = std::make_unique<OwnedFlannMatcher>(cache.candidates.imgDescriptors);
         }
+        ++costs.builds;
+        costs.buildMs += ElapsedMilliseconds(buildStart);
         if (interrupted()) throw SearchInterrupted{};
         cache.lastUsed = ++localMatcherUseCounter_;
         const size_t descriptorBytes = cache.matcher->DescriptorBytes();
@@ -960,6 +1096,7 @@ private:
 
     void Worker(std::stop_token token) {
         FrameStorage::Scope workerOrigin(FrameStorage::Origin::ViewportWork);
+        ViewportWorkerPool workers;
         while (!token.stop_requested()) {
             MapViewportLocalizationRequest request;
             uint64_t epoch = 0;
@@ -967,7 +1104,8 @@ private:
                 std::unique_lock lock(mutex_);
                 WaitForViewportWork(condition_, lock,
                     [&] { return token.stop_requested() || request_.has_value(); },
-                    !localMatchers_.empty(), [&] {
+                    !localMatchers_.empty() || workers.HasHelpers(), [&] {
+                        workers.Trim();
                         const auto bytes = localMatcherBytes_;
                         const auto entries = localMatchers_.size();
                         localMatchers_.clear();
@@ -984,7 +1122,7 @@ private:
             }
             ReproCapture::Scope reproViewport({{"captureRun", request.sessionId}, {"frameId", request.frameId},
                 {"requestId", request.requestId}, {"stage", "map-viewport-worker"}});
-            auto result = Locate(request, [&] { return token.stop_requested() || epoch_.load() != epoch; });
+            auto result = Locate(request, [&] { return token.stop_requested() || epoch_.load() != epoch; }, workers);
             transientMatcher_.reset();
             {
                 std::scoped_lock lock(mutex_);
@@ -1007,9 +1145,9 @@ private:
     std::uint64_t localMatcherUseCounter_ = 0;
     std::optional<MapViewportLocalizationRequest> request_;
     std::optional<MapViewportLocalizationResult> result_;
-    // The vocabulary search the cold-start ranking needs. Built lazily on the worker thread and
-    // never touched by any other, so it needs no lock of its own.
-    cv::Ptr<cv::flann::Index> vocabularyIndex_;
+    // The worker owns the vocabulary. Helpers only read its index during
+    // synchronous batches, and finish before the worker resumes ranking.
+    std::unique_ptr<ViewportFlann::Vocabulary> vocabularyIndex_;
     // 记录最近一次成功定位命中的缩放倍率，供 Local512 优先复用。
     double lastAcceptedFactor_ = 1.0;
 };

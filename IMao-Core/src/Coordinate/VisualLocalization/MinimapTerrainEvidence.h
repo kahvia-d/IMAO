@@ -7,6 +7,7 @@
 #include <vector>
 
 namespace MinimapTerrainEvidence {
+inline constexpr int PlayerMaskRadius = 42;
 // Normalized minimaps are 184 square. Keep the fixed mask for feature-rich
 // images; this mask recovers terrain near the arrow in sparse images only.
 inline cv::Mat TerrainMask(const cv::Mat& image) {
@@ -14,7 +15,7 @@ inline cv::Mat TerrainMask(const cv::Mat& image) {
     const cv::Point center(image.cols / 2, image.rows / 2);
     cv::circle(mask, center, 80, cv::Scalar(255), cv::FILLED);
     if (image.channels() < 3) {
-        cv::circle(mask, center, 42, cv::Scalar(0), cv::FILLED);
+        cv::circle(mask, center, PlayerMaskRadius, cv::Scalar(0), cv::FILLED);
         return mask;
     }
     cv::Mat bgr, hsv, colored;

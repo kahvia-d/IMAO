@@ -31,12 +31,14 @@ namespace VisualIndexRetrieval {
 // the index rather than to a query: the matrix is 4096x128 floats and the KD-tree over it is
 // trained once. Returns an empty pointer when the vocabulary is not the shape the index
 // describes, which is how a caller learns that this index cannot rank anything.
+inline bool ValidVocabulary(const cv::Mat& vocabulary) {
+    return !vocabulary.empty() && vocabulary.type() == CV_32F &&
+        vocabulary.rows == static_cast<int>(MapVisualIndex::WordCount) &&
+        vocabulary.cols == static_cast<int>(MapVisualIndex::DescriptorColumns);
+}
+
 inline cv::Ptr<cv::flann::Index> BuildVocabularyIndex(const cv::Mat& vocabulary) {
-    if (vocabulary.empty() || vocabulary.type() != CV_32F ||
-        vocabulary.rows != static_cast<int>(MapVisualIndex::WordCount) ||
-        vocabulary.cols != static_cast<int>(MapVisualIndex::DescriptorColumns)) {
-        return {};
-    }
+    if (!ValidVocabulary(vocabulary)) return {};
     return cv::makePtr<cv::flann::Index>(vocabulary, cv::flann::KDTreeIndexParams(4));
 }
 
@@ -45,7 +47,8 @@ inline cv::Ptr<cv::flann::Index> BuildVocabularyIndex(const cv::Mat& vocabulary)
 // Returns false when the query produced no usable weight at all. That is the caller's signal
 // that it has nothing to rank and must behave as if the index were not there - a query whose
 // descriptors miss every visual word is not evidence that nowhere matches.
-inline bool ScoreTiles(const RuntimeFeatureResources& resources, cv::flann::Index& vocabularyIndex,
+template<class Lookup>
+inline bool ScoreTilesWithLookup(const RuntimeFeatureResources& resources, Lookup lookup,
     const cv::Mat& descriptors, std::vector<double>& scores, const std::function<void()>& checkpoint = {}) {
     scores.clear();
     const auto& index = resources.visualIndex;
@@ -61,7 +64,7 @@ inline bool ScoreTiles(const RuntimeFeatureResources& resources, cv::flann::Inde
         if (checkpoint) checkpoint();
         const int last = (std::min)(descriptors.rows, first + step);
         auto ids = words.rowRange(first, last), errors = distances.rowRange(first, last);
-        vocabularyIndex.knnSearch(descriptors.rowRange(first, last), ids, errors, 1, cv::flann::SearchParams(64));
+        lookup(descriptors.rowRange(first, last), ids, errors, 64);
     }
     std::vector<std::uint32_t> counts(MapVisualIndex::WordCount, 0);
     for (int row = 0; row < words.rows; ++row) {
@@ -98,6 +101,14 @@ inline bool ScoreTiles(const RuntimeFeatureResources& resources, cv::flann::Inde
         }
     }
     return true;
+}
+
+inline bool ScoreTiles(const RuntimeFeatureResources& resources, cv::flann::Index& vocabularyIndex,
+    const cv::Mat& descriptors, std::vector<double>& scores, const std::function<void()>& checkpoint = {}) {
+    return ScoreTilesWithLookup(resources,
+        [&](const cv::Mat& query, cv::Mat& ids, cv::Mat& errors, int checks) {
+            vocabularyIndex.knnSearch(query, ids, errors, 1, cv::flann::SearchParams(checks));
+        }, descriptors, scores, checkpoint);
 }
 
 }  // namespace VisualIndexRetrieval

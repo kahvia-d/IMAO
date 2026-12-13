@@ -1,8 +1,10 @@
 #pragma once
 
 #include "App/MapViewportLocalizer.h"
+#include "App/MapViewportCandidates.h"
 #include "Feature/Match/SceneMapFeatures.h"
 #include "Feature/Match/OwnedFlannMatcher.h"
+#include "ViewportFlannTests.h"
 #include "Feature/Processing/FeatureBinaryCodec.h"
 #include "Coordinate/VisualLocalization/GlobalVisualLocalizer.h"
 #include <opencv2/imgproc.hpp>
@@ -28,6 +30,9 @@ inline int RunMultiSceneViewportTests() {
         if (!passed) ++failures;
     };
     auto resources = std::make_shared<RuntimeFeatureResources>();
+    expect(MapViewportCandidates::TileSetKey({4,8,12,8}) == MapViewportCandidates::TileSetKey({8,12,4}) &&
+           MapViewportCandidates::TileSetKey({4,8,12}) != MapViewportCandidates::TileSetKey({4,8,13}),
+           "same unordered tile set reuses one matcher without merging distinct windows");
     resources->visualIndexReady = true;
     resources->baseVisualTileCount = 1;
     std::vector<cv::Mat> images;
@@ -73,10 +78,15 @@ inline int RunMultiSceneViewportTests() {
     std::string error;
     expect(MapViewportLocalizer::Initialize(resources, error), "worker initializes");
     std::uint64_t serial = 0;
-    auto locate = [&](const cv::Mat& image, int priorScene = 0, double radius = 512.0) {
+    auto locate = [&](const cv::Mat& image, int priorScene = 0, double radius = 512.0,
+                      std::optional<WorldSearchPrior> opening = std::nullopt,
+                      int sliderY = -1, bool openingFrame = false) {
         MapViewportLocalizationRequest request;
         request.requestId = ++serial;
         request.mapCrop = image;
+        request.openingHint = opening;
+        request.openingFrame = openingFrame;
+        request.sliderY = sliderY;
         if (priorScene) {
             request.scope = MapViewportSearchScope::Local512;
             WorldSearchPrior prior;
@@ -121,7 +131,57 @@ inline int RunMultiSceneViewportTests() {
     auto recovered = diagnose(images[1]);
     expect(recovered.quality != VisualLocalizationQuality::Rejected && !recovered.candidates.empty() &&
         recovered.candidates.front().sceneId == 2, "minimap fallback searches independent shards");
+    {
+        // Three independent votes cannot fit an affine model in this path.
+        // The shard must still consume its own forward pairs for translation.
+        auto sparse = std::make_shared<RuntimeFeatureResources>();
+        sparse->visualIndexReady = true;
+        sparse->visualIndex.vocabulary = resources->visualIndex.vocabulary;
+        sparse->visualIndex.postingOffsets.assign(MapVisualIndex::WordCount + 1, 0);
+        MapVisualTile tile{};
+        tile.sceneId = 2;
+        tile.featureRowCount = 4;
+        sparse->visualIndex.tiles.push_back(tile);
+        sparse->visualIndex.featureRows = {0, 1, 2, 3};
+        sparse->kuroVisualShards.push_back({2, 0, 1});
+        sparse->map.imgDescriptors = cv::Mat::eye(4, 128, CV_32F);
+        VisualLocalizationRequest request;
+        request.normalizedMinimap = cv::Mat::zeros(184, 184, CV_8U);
+        request.minimapFeatures.imgDescriptors = sparse->map.imgDescriptors.rowRange(0, 3);
+        for (const auto point : {cv::Point2f(32, 64), cv::Point2f(138, 52), cv::Point2f(96, 144)}) {
+            request.minimapFeatures.imgKeypoints.emplace_back(point, 1.f);
+            const auto offset = (point - cv::Point2f(92, 92)) * Scene::MinimapScale(2);
+            sparse->map.imgKeypoints.emplace_back(cv::Point2f(300, 300) + offset, 1.f);
+        }
+        sparse->map.imgKeypoints.emplace_back(250.f, 250.f, 1.f);
+        const auto votes = GlobalVisualLocalizer::LocateForDiagnostics(sparse, request);
+        expect(votes.quality == VisualLocalizationQuality::Marginal && votes.candidates.size() == 1 &&
+            !votes.candidates.front().affineEstimated && votes.candidates.front().inlierCount == 3 &&
+            votes.candidates.front().sceneId == 2, "three sparse votes survive the shard translation fallback");
+    }
     expect(GlobalVisualLocalizer::Initialize(resources, error), "minimap engine initializes");
+    {
+        // Layer recognition can still be reading this crop during rotation recovery.
+        cv::Mat crop = cv::Mat::zeros(184, 184, CV_8UC3);
+        cv::rectangle(crop, {25, 40, 27, 36}, cv::Scalar(100, 128, 190), cv::FILLED);
+        const auto original = crop.clone();
+        VisualLocalizationResult result;
+        for (int i = 1; i <= 2; ++i) {
+            VisualLocalizationRequest request;
+            request.sessionId = request.uiGeneration = 1;
+            request.frameId = request.requestId = i;
+            request.normalizedMinimap = crop;
+            if (!GlobalVisualLocalizer::Submit(std::move(request))) break;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (std::chrono::steady_clock::now() < deadline && !GlobalVisualLocalizer::TryTakeLatestResult(result))
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (result.requestId != i) break;
+        }
+        expect(result.requestId == 2 && result.attemptedRecoveryAngle != 0,
+            "consecutive misses exercise minimap rotation recovery");
+        expect(cv::norm(crop, original, cv::NORM_INF) == 0,
+            "rotation recovery preserves shared minimap pixels for floor classification");
+    }
     for (int scene = 1; scene <= 5; ++scene) {
         auto surf = cv::xfeatures2d::SURF::create(100, 4, 3, true, true);
         auto features = FeatureMatch::ExtractSurfFeatures(surf, images[scene - 1]);
@@ -192,6 +252,7 @@ inline int RunMultiSceneViewportTests() {
     const auto packedAmbiguity = locate(images[1]);
     expect(!packedAmbiguity.accepted && packedAmbiguity.sceneId == 0,
         "encoded scene group checks the second accepting scene before publishing any answer");
+    const WorldSearchPrior nearby{true, 1, Coordinate(300, 300), 512.0, 1};
     const auto packedPositive = locate(images[4]);
     expect(packedPositive.accepted && packedPositive.sceneId == 5,
         "encoded scene worker preserves unique positive geometry");
@@ -289,8 +350,49 @@ inline int RunMultiSceneViewportTests() {
             singleResult.retrievalRankedSceneCount == 1 && singleResult.retrievalSceneCount == 1 &&
             singleResult.plansRun >= 1 && singleResult.acceptedPlan >= 0,
             "single-scene global search with vocabulary ranks tiles and localizes instead of noranking");
+        const auto opened = locate(images[0], 0, 512, nearby);
+        expect(opened.accepted && opened.costs.openingAccepted && opened.costs.extractions == 1 &&
+            opened.sceneId == 1 && opened.inlierCount >= 32,
+            "a corroborated opening uses one scale and still verifies geometry");
+        auto distant = nearby;
+        distant.centerMapCoordinate = Coordinate(6000, 6000);
+        const auto distantResult = locate(images[0], 0, 512, distant);
+        expect(!distantResult.costs.openingAccepted && distantResult.accepted && distantResult.sceneId == 1,
+            "a distant hint falls through to global search without constraining the answer");
+        auto wrong = nearby;
+        wrong.sceneId = 2;
+        const auto otherScene = locate(images[0], 0, 512, wrong);
+        expect(!otherScene.costs.openingAccepted && otherScene.accepted && otherScene.sceneId == 1,
+            "wrong opening scene cannot steer the global result");
+        expect(!locate(cv::Mat::zeros(400, 400, CV_8UC3), 0, 512, nearby).accepted,
+            "a prior alone cannot authorize a blank viewport");
+        // The synthetic scene spans just 400 units, incompatible with this
+        // slider. Only the first frame may defer the ordinary global search.
+        const auto transition = locate(images[0], 0, 512, std::nullopt, 60, true);
+        const auto settled = locate(images[0], 0, 512, std::nullopt, 60);
+        expect(transition.refreshOpening && !transition.accepted && transition.costs.extractions == 1 &&
+            !settled.refreshOpening && settled.accepted && settled.sceneId == 1,
+            "a weak opening yields once then searches the fresh frame without trusting the slider");
+        MapViewportLocalizer::Shutdown();
+
+        // Identical terrain, word votes and geometry in two approved scenes.
+        // A recent observation may reorder the search but cannot break this tie.
+        tile.sceneId = 2;
+        auto& index = singleScene->visualIndex;
+        index.tiles.push_back(tile);
+        index.postings.clear();
+        for (int word = 0; word < seededWords; ++word) {
+            for (std::uint32_t id : {0u, 1u})
+                index.postings.push_back({static_cast<std::uint32_t>(word), id, 1.0f});
+        }
+        for (auto& offset : index.postingOffsets) offset *= 2;
+        expect(MapViewportLocalizer::Initialize(singleScene, error), "two-scene vocabulary worker initializes");
+        const auto tied = locate(images[0], 0, 512, nearby);
+        expect(tied.costs.openingTried && !tied.costs.openingAccepted && !tied.accepted,
+            "a recent opening hint cannot authorize visually identical scenes");
         MapViewportLocalizer::Shutdown();
     }
     Scene::minimapScales = savedMinimapScales;
+    CheckViewportFlann(expect);
     return failures == 0 ? 0 : 3;
 }

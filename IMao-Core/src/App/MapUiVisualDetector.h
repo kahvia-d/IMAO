@@ -27,6 +27,7 @@ struct MapControlDetection {
     bool controller = false;
     int controllerTriggerAnchors = 0;
     bool controllerSlider = false;
+    int sliderY = -1; // Optional estimate on the normalized 60 x 410 strip.
 };
 
 // Any of the game's right-side panels drawn over the full-screen map: the region list, an item or

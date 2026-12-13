@@ -38,6 +38,12 @@ inline void TestControllerMapUi(void (*check)(bool, const std::string&)) {
         check(evidence.visible && evidence.controller && !evidence.mouse,
             "real RT/LT map is independently identified at " + label);
         auto keyboardEvidence = MapUiVisualDetector::DetectBigMapControlLayout(keyboard, rect);
+        check(evidence.sliderY >= 60 && evidence.sliderY <= 350,
+            "verified controller zoom position is normalized at " + label);
+        check(keyboardEvidence.sliderY >= 168 && keyboardEvidence.sliderY <= 178,
+            "keyboard zoom star has a stable normalized position at " + label);
+        check(MapUiVisualDetector::DetectBigMapControlLayout(world, rect).sliderY == -1,
+            "no zoom estimate on a gameplay frame");
         std::cout << "Controller map UI width=" << size.width << " controller=" << evidence.controller
             << " triggers=" << evidence.controllerTriggerAnchors << " slider=" << evidence.controllerSlider
             << " mouse=" << keyboardEvidence.mouse << " dialog="

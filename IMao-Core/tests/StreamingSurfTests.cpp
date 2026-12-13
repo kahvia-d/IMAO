@@ -1,5 +1,7 @@
 ﻿#include "Feature/Match/StreamingSurf.h"
 #include "Feature/Match/ExactDescriptorMatcher.h"
+#include "Feature/Match/ViewportQueryImage.h"
+#include <future>
 #include <opencv2/opencv.hpp>
 #include <opencv2/xfeatures2d.hpp>
 #include <iostream>
@@ -41,6 +43,66 @@ int main(int argc,char**) {
     int failures=0;
     const auto check=[&](bool passed,const char* message) {if(!passed){std::cerr<<"FAIL "<<message<<'\n';++failures;}};
     try {
+        {
+            ViewportWorkerPool workers;
+            check(!workers.HasHelpers(), "unused viewport has no helper threads");
+            std::promise<void> entered;
+            auto signal = entered.get_future();
+            bool thrown = false;
+            try {
+                workers.Run(2, [&](unsigned worker) {
+                    if (worker) {
+                        entered.set_value();
+                        throw std::runtime_error("worker test");
+                    }
+                    check(signal.wait_for(std::chrono::seconds(10)) == std::future_status::ready,
+                        "helper participates in submitted batch");
+                });
+            } catch (const std::runtime_error& e) { thrown = std::string(e.what()) == "worker test"; }
+            check(thrown && workers.HasHelpers(), "worker exception returned after all participants leave");
+            for (unsigned pass = 0; pass < 128; ++pass) {
+                std::atomic<int> next{0}, count{0};
+                workers.Run(1 + pass % 4, [&](unsigned) {
+                    while (next.fetch_add(1) < 37) ++count;
+                });
+                check(count == 37, "pool drains all work when changing participant count");
+            }
+            workers.Trim();
+            check(!workers.HasHelpers(), "idle trim joins viewport helpers");
+#if defined(_M_X64) || defined(__SSE2__)
+            cv::RNG pixels(727);
+            for (int channels : {3, 4}) {
+                for (auto size : {cv::Size(17,33), cv::Size(39,98), cv::Size(561,517),
+                                  cv::Size(560,560), cv::Size(1021,779), cv::Size(2048,1008)}) {
+                    cv::Mat owner(size.height+6, size.width+8, CV_MAKETYPE(CV_8U, channels));
+                    pixels.fill(owner, cv::RNG::UNIFORM, 0, 256);
+                    auto crop = owner(cv::Rect(3, 2, size.width, size.height));
+                    for (double factor : {0.75, 1.0, 1.5, 2.0}) {
+                        cv::Mat expected, actual, color = crop;
+                        if (factor != 1) cv::resize(crop, color, {}, factor, factor,
+                            factor > 1 ? cv::INTER_CUBIC : cv::INTER_AREA);
+                        cv::cvtColor(color, expected, channels == 3 ? cv::COLOR_BGR2GRAY : cv::COLOR_BGRA2GRAY);
+                        const auto live = allocator.Live();
+                        allocator.Reset();
+                        check(ViewportQueryImage::TryGray(crop, factor, workers, actual),
+                            "native viewport scale uses tiled conversion");
+                        check(actual.size() == expected.size() && actual.type() == expected.type() &&
+                            actual.isContinuous() && !std::memcmp(actual.data, expected.data, expected.total()),
+                            "tiled query pixels equal full color resize then grayscale");
+                        if (size.width == 2048 && factor == 2) {
+                            check(allocator.Peak() - live <= expected.total() + 2 * 1024 * 1024,
+                                "2x transform holds grayscale plus at most 2 MiB of temporary matrices");
+                        }
+                    }
+                    cv::Mat untouched;
+                    check(!ViewportQueryImage::TryGray(crop, 1.25, workers, untouched) && untouched.empty(),
+                        "non-native scales fall back without partial output");
+                }
+            }
+            check(workers.HasHelpers() || std::thread::hardware_concurrency() <= 1,
+                "tiled work restarts helpers after idle trim");
+#endif
+        }
         auto reference=cv::xfeatures2d::SURF::create(100,4,3,true,true);
         for(const auto size:{cv::Size(31,19),cv::Size(183,257),cv::Size(560,560),cv::Size(1024,768),cv::Size(4096,2016)}) {
             cv::Mat backing(size.height+4,size.width+16,CV_8UC1);
@@ -98,6 +160,32 @@ int main(int argc,char**) {
             reference->detectAndCompute(roi, cv::noArray(), expected.imgKeypoints, expected.imgDescriptors);
             ExtractViewportSurf(roi, actual.imgKeypoints, actual.imgDescriptors);
             check(Equal(expected, actual), "odd strides, row seams and SIMD tail match stock SURF");
+        }
+        // A non-contiguous crop with both fine and coarse features. Include
+        // windows clipped by each edge and windows with a fractional scale.
+        {
+            cv::Mat backing(801, 1049, CV_8UC1, cv::Scalar(231));
+            auto image = backing(cv::Rect(7, 5, 1021, 779));
+            cv::RNG rng(345);
+            rng.fill(image, cv::RNG::UNIFORM, 35, 115);
+            for (int y = 10; y < image.rows + 30; y += 109)
+                for (int x = 8; x < image.cols + 30; x += 113)
+                    cv::circle(image, {x, y}, rng.uniform(5, 54), cv::Scalar(245), cv::FILLED);
+            cv::GaussianBlur(image, image, {7, 7}, 1.3);
+            ImageFeatureData expected, actual;
+            reference->detectAndCompute(image, cv::noArray(), expected.imgKeypoints, expected.imgDescriptors);
+            ExtractViewportSurf(image, actual.imgKeypoints, actual.imgDescriptors);
+            std::set<int> widths;
+            int clipped = 0;
+            for (const auto& p : expected.imgKeypoints) {
+                const int width = int(21 * (p.size * 1.2f / 9.0f));
+                const int x = cvRound(p.pt.x - (width - 1) * 0.5f);
+                const int y = cvRound(p.pt.y + (width - 1) * 0.5f);
+                if (x < 0 || x + width > image.cols || y < width - 1 || y >= image.rows) ++clipped;
+                else if (width > 21 && width % 21) widths.insert(width);
+            }
+            check(clipped > 0 && widths.size() >= 10, "exercise clipped and varied interior windows");
+            check(Equal(expected, actual), "upright area sampling and gradient bins match stock SURF");
         }
         cv::Mat input(560,560,CV_8UC1);cv::RNG(17).fill(input,cv::RNG::UNIFORM,0,256);
         for (const int height : {801, 1025, 1537, 2161}) {

@@ -38,6 +38,49 @@ template<class Check> void TestEncodedCandidates(Check check) {
     };
     check(equal(a,c)&&equal(b,d),"encoded matching keeps exact forward/reverse distances, IDs and ties");
     {
+        ExactMatchScratch scratch;
+        scratch.streamSmallQueries = true;
+        const auto compareNeighbors = [&](const ImageFeatureData& map, const cv::Mat& queryRows) {
+            const auto reference = map.FloatDescriptors();
+            std::vector<std::vector<cv::DMatch>> forward, reverse;
+            cv::BFMatcher matcher(cv::NORM_L2);
+            matcher.knnMatch(reference, queryRows, forward, 2);
+            matcher.knnMatch(queryRows, reference, reverse, 1);
+            int visited = 0;
+            bool same = true;
+            VisitExactNeighbors(map, queryRows, scratch, [&](int row, int first, int second, const float* values) {
+                const auto& pair = forward[row];
+                same = same && row == visited && pair[0].trainIdx == first && pair[1].trainIdx == second &&
+                    values[first] == pair[0].distance && values[second] == pair[1].distance;
+                ++visited;
+            });
+            for (int i = 0; i < queryRows.rows; ++i)
+                same = same && reverse[i][0].trainIdx == scratch.reverseRows[i] &&
+                    reverse[i][0].distance == scratch.reverseDistances[i];
+            check(same && visited == reference.rows, "streamed nearest rows agree with independent BF distances and ties");
+        };
+        // Row 4096 ties row 0 across a batch boundary. The next search is
+        // shorter, has no perfect match and must not inherit a reverse winner.
+        compareNeighbors(source, query);
+        const auto decoded = scratch.decoded.u, distances = scratch.distances.u;
+        const auto smallTile = UniqueEncodedFeatureSubset(source, std::vector<uint32_t>{53,54,55,56,57});
+        compareNeighbors(smallTile, query);
+        check(scratch.decoded.u == decoded && scratch.distances.u == distances,
+            "smaller tiles reuse both decoded rows and distance storage");
+        compareNeighbors(plain, query.rowRange(0, 7));
+        cv::Mat paddedQuery(129, 131, CV_32F);
+        auto stridedQuery = paddedQuery.colRange(2, 130);
+        plain.imgDescriptors.rowRange(0, 129).copyTo(stridedQuery);
+        compareNeighbors(smallTile, stridedQuery.rowRange(0, 128));
+        compareNeighbors(smallTile, stridedQuery);
+        VisitExactNeighbors(smallTile, query.row(0), scratch, [&](int, int first, int second, const float*) {
+            check(first == 0 && second == -1, "single-query replay cannot inherit a runner-up");
+        });
+        VisitExactNeighbors(ImageFeatureData{}, query, scratch, [](int, int, int, const float*) {});
+        check(std::all_of(scratch.reverseRows.begin(), scratch.reverseRows.end(), [](int row) { return row == -1; }),
+            "empty candidate set clears all previous reverse matches");
+    }
+    {
         FrameStorage::Allocator census(cv::Mat::getDefaultAllocator(),nullptr,true);
         const auto restore=wil::scope_exit([&]{cv::Mat::setDefaultAllocator(census.Base());});
         cv::Mat::setDefaultAllocator(&census);

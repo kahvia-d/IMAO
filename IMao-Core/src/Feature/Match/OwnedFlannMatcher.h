@@ -1,9 +1,11 @@
 #pragma once
+#include "ViewportFlann.h"
 #include <opencv2/features2d.hpp>
 #include <opencv2/flann.hpp>
 #include <cmath>
 #include <memory>
 #include <atomic>
+#include <functional>
 
 // One immutable, continuous candidate matrix. The Mat reference owns its bytes
 // until AFTER the index is destroyed. Candidate builders must never modify it.
@@ -19,7 +21,7 @@ public:
         try {
             const cvflann::Matrix<float> view(data_.ptr<float>(),data_.rows,data_.cols);
             // 使用 2 棵随机 KD-Tree 配合 SearchParams(32)：将冷启动建树耗时直接砍半，同时在固定 32 叶子预算下保持相近召回率。
-            index_=std::make_unique<cvflann::Index<cvflann::L2<float>>>(view,cvflann::KDTreeIndexParams(TreeCount));
+            index_=std::make_unique<ViewportFlann::Index>(view,cvflann::KDTreeIndexParams(TreeCount));
             index_->buildIndex();
             heldIndexBytes_=static_cast<size_t>(index_->usedMemory());
             liveIndexBytes_.fetch_add(heldIndexBytes_,std::memory_order_relaxed);
@@ -37,16 +39,37 @@ public:
     }
     static size_t LiveDescriptorBytes() { return liveDescriptorBytes_.load(std::memory_order_relaxed); }
     static size_t LiveIndexBytes() { return liveIndexBytes_.load(std::memory_order_relaxed); }
-    void knnMatch(const cv::Mat& query, std::vector<std::vector<cv::DMatch>>& pairs, int k) {
+    void knnMatch(const cv::Mat& query, std::vector<std::vector<cv::DMatch>>& pairs, int k,
+                  ViewportWorkerPool* workers = nullptr, const std::function<void()>& checkpoint = {}) {
         pairs.clear();
         if(query.empty()) return;
         CV_Assert(query.type()==CV_32FC1 && query.cols==data_.cols && k>0 && k<=data_.rows);
         cv::Mat continuous=query.isContinuous()?query:query.clone();
         cv::Mat indices(query.rows,k,CV_32S), distances(query.rows,k,CV_32F);
-        const cvflann::Matrix<float> queries(continuous.ptr<float>(),query.rows,query.cols);
-        cvflann::Matrix<int> nearest(indices.ptr<int>(),query.rows,k);
-        cvflann::Matrix<float> squared(distances.ptr<float>(),query.rows,k);
-        index_->knnSearch(queries,nearest,squared,k,cvflann::SearchParams(32));
+        const cvflann::SearchParams params(32);
+        // Tree traversal is read-only. Each call owns its result set and
+        // writes disjoint rows. Preserve FLANN's ordering of tied distances.
+        const auto search = [&](int first, int count) {
+            if (checkpoint) checkpoint();
+            const cvflann::Matrix<float> queries(continuous.ptr<float>(first),count,query.cols);
+            cvflann::Matrix<int> nearest(indices.ptr<int>(first),count,k);
+            cvflann::Matrix<float> squared(distances.ptr<float>(first),count,k);
+            index_->knnSearch(queries,nearest,squared,k,params);
+        };
+        // FLANN reserves one branch heap per thread, sized by training rows.
+        // Keep very large indices on the caller to bound helper scratch space.
+        static const unsigned cores = std::thread::hardware_concurrency();
+        if (workers && cores >= 4 && query.rows >= 512 && data_.rows >= 512 &&
+            data_.rows <= 65536 && cv::getNumThreads() >= 2) {
+            const unsigned participants = cores >= 8 && query.rows >= 2048 && cv::getNumThreads() >= 3 ? 3 : 2;
+            workers->RunBatches(participants, query.rows, 64, search);
+        } else if (checkpoint) {
+            for (int first = 0; first < query.rows; first += 128)
+                search(first, (std::min)(query.rows - first, 128));
+        } else {
+            search(0, query.rows);
+        }
+        if (checkpoint) checkpoint();
         pairs.resize(query.rows);
         for(int row=0;row<query.rows;++row) {
             pairs[row].reserve(k);
@@ -62,5 +85,5 @@ private:
     inline static std::atomic_size_t liveDescriptorBytes_{0}, liveIndexBytes_{0};
     size_t heldDescriptorBytes_=0, heldIndexBytes_=0;
     cv::Mat data_;
-    std::unique_ptr<cvflann::Index<cvflann::L2<float>>> index_;
+    std::unique_ptr<ViewportFlann::Index> index_;
 };

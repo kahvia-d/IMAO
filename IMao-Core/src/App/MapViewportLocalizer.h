@@ -15,6 +15,15 @@ enum class MapViewportSearchScope {
     Global
 };
 
+#ifdef IMAO_VISUAL_REGRESSION
+// Offline experiment input for a completed, unambiguous viewport. The
+// caller consumes this only after taking the matching worker result.
+struct ViewportExperimentSample {
+    ImageFeatureData query;
+    std::vector<std::uint32_t> tiles;
+};
+#endif
+
 struct MapViewportLocalizationRequest {
     // App instances can be stopped and started without unloading the DLL.
     // Keep their queued viewport work isolated so a late result from a former
@@ -28,6 +37,25 @@ struct MapViewportLocalizationRequest {
     cv::Mat mapCrop;
     MapViewportSearchScope scope = MapViewportSearchScope::Global;
     std::optional<WorldSearchPrior> prior;
+    // One recent observation on map entry. Never restrict the global fallback.
+    std::optional<WorldSearchPrior> openingHint;
+    bool openingFrame = false;
+    int sliderY = -1;
+#ifdef IMAO_VISUAL_REGRESSION
+    // Only replay can substitute a recorded group boundary for elapsed time.
+    std::optional<int> replayGroupLimit;
+    std::shared_ptr<ViewportExperimentSample> experiment;
+#endif
+};
+
+// Accumulated across all attempted scenes, including rejected groups.
+struct MapViewportCosts {
+    bool openingTried = false, openingAccepted = false;
+    bool scaleTried = false, scaleAccepted = false;
+    double transformMs = 0, detectMs = 0, describeMs = 0;
+    double candidatesMs = 0, buildMs = 0, searchMs = 0, geometryMs = 0;
+    int extractions = 0, builds = 0, hits = 0;
+    std::uint64_t keypoints = 0, queryRows = 0;
 };
 
 struct MapViewportLocalizationResult {
@@ -49,6 +77,8 @@ struct MapViewportLocalizationResult {
     int coveredQuadrants = 0;
     int cropKeypointCount = 0;
     double durationMilliseconds = 0.0;
+    MapViewportCosts costs;
+    bool refreshOpening = false;
     // Cold start only. Without a prior this search used to compare the viewport against every
     // tile of every approved scene; now the visual index ranks those tiles first and the ranking
     // may narrow what is compared. These say what it contributed, so the thresholds in
@@ -121,6 +151,10 @@ inline std::string MapViewportRetrievalFields(const MapViewportLocalizationResul
         " retrievalRunnerUp=" + std::to_string(result.retrievalRunnerUpScore) +
         " retrievalTiles=" + std::to_string(result.retrievalTileCount) +
         " retrievalMs=" + std::to_string(result.retrievalMilliseconds) +
+        " openingTried=" + std::to_string(result.costs.openingTried) +
+        " openingAccepted=" + std::to_string(result.costs.openingAccepted) +
+        " scaleTried=" + std::to_string(result.costs.scaleTried) +
+        " scaleAccepted=" + std::to_string(result.costs.scaleAccepted) +
         " matcherCacheBytes=" + std::to_string(result.matcherCacheBytes) +
         " budgetExhausted=" + std::to_string(result.budgetExhausted) +
         " groupsTried=" + std::to_string(result.groupsTried) +

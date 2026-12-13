@@ -24,6 +24,7 @@
 #include "HudLayoutTests.h"
 #include "Coordinate/HudLayout.h"
 #include "App/MapViewportSearchGate.h"
+#include "App/ViewportSchedule.h"
 #include "DescriptorStorageTests.h"
 #include "DenseMapConfirmerTests.h"
 #include "OcrCoordinateGateTests.h"
@@ -46,6 +47,7 @@
 #include "App/MapViewportPredictor.h"
 #include "App/MapViewportGeometry.h"
 #include "App/MinimapResumePolicy.h"
+#include "App/MapPlayerReference.h"
 #include "Coordinate/VisualLocalization/RecoveryPolicy.h"
 #include "Coordinate/VisualLocalization/MinimapTerrainEvidence.h"
 #include "SparseMinimapTests.h"
@@ -517,6 +519,46 @@ void TestMapPanelDetector() {
 }
 
 void TestMapViewportSearchGate() {
+    using namespace std::chrono_literals;
+    using namespace ViewportSchedule;
+    const auto now = Clock::time_point{} + 40s;
+    Clock::time_point deferred{};
+    MapViewportPrediction pose;
+    pose.sceneId = Scene::SceneNameToId("World");
+    pose.confidence = 3;
+    auto decide = [&](bool anchored, auto last, auto motion, double scale = 1.) {
+        return Decide({now, last, motion, 35000, 500ms, anchored, true, true, scale}, pose, deferred);
+    };
+    Expect(!decide(true, now - 249ms, now - 300ms).submit,
+        "a session cannot submit two requests inside the minimum gap");
+    Frame opening{now, now - 250ms, {}, 0, 500ms, false, false, true, 1.0};
+    Expect(Decide(opening, pose, deferred).submit, "ordinary requests retain the regular minimum gap");
+    opening.refreshOpening = true;
+    Expect(!Decide(opening, pose, deferred).submit, "a weak opening does not retry on the fade boundary");
+    opening.submitted = now - 300ms;
+    Expect(Decide(opening, pose, deferred).submit, "the opening retry is bounded from the original submission");
+    Expect(!decide(true, now - 9s, now - 6s).submit &&
+        decide(true, now - 10s, now - 6s).usePrediction, "stationary heartbeat boundary");
+    Expect(!decide(true, now - 400ms, now - 100ms).submit &&
+        decide(true, now - 400ms, now - 250ms).submit, "drag pacing ends on settle");
+    Expect(!decide(false, now - 1s, now - 10ms).submit && deferred == now,
+        "unanchored motion defers global search");
+    deferred = now - 2500ms;
+    const auto forced = decide(true, now - 1s, now - 10ms, 1.3);
+    Expect(forced.submit && forced.global(), "large zoom skips local work at deferral limit");
+    Expect(decide(false, now - 1s, now - 1s).global() && deferred == Clock::time_point{},
+        "stopping ends deferral without trusting the old pose");
+    Frame minorFrame{now, now - 600ms, now - 300ms, 39400, 500ms, true, true, true, 1., true};
+    auto dragStart = minorFrame;
+    dragStart.motion = now;
+    Expect(Decide(dragStart, pose, deferred).submit,
+        "a drag can accelerate immediately after a small first step and keeps its regular cadence");
+    Expect(!Decide(minorFrame, pose, deferred).submit, "a tiny verified displacement waits before rechecking");
+    minorFrame.fixedMs = 38800;
+    Expect(Decide(minorFrame, pose, deferred).submit, "a minor adjustment still receives its final correction");
+    minorFrame.fixedMs = 39400;
+    minorFrame.anchored = false;
+    Expect(Decide(minorFrame, pose, deferred).submit, "loss of tracking bypasses correction coalescing");
     // The rule the full-screen rung waits on: hold it back while the map is moving, but not forever.
     // The two windows are measurements, so the test pins the boundary rather than restating it.
     Expect(map_viewport_gate::AllowFullScreenSearch(true, 0),
@@ -531,6 +573,29 @@ void TestMapViewportSearchGate() {
         "a player who never stops panning still gets one attempt");
     Expect(map_viewport_gate::kSettleMs < map_viewport_gate::kDeferralLimitMs,
         "the settle window has to be the shorter of the two or the gate is a stall");
+}
+
+void TestViewportTrail() {
+    cv::Mat strip(256, 464, CV_8UC1);
+    cv::RNG rng(193);
+    rng.fill(strip, cv::RNG::UNIFORM, 0, 256);
+    cv::GaussianBlur(strip, strip, {3,3}, .8);
+    const auto frame = [&](int x) { return strip.colRange(x, x + 256).clone(); };
+    const auto first = frame(0), middle = frame(104), last = frame(208);
+    MapViewportPrediction base{1, Coordinate(128,128), {{0,0},{256,0},{256,256},{0,256}}}, end;
+    Expect(!MapViewportPredictor::TryBridgePrediction(first, last, base, end),
+        "widely separated crops cannot authorize a direct bridge");
+    MapViewportTrail trail;
+    trail.Record(middle);
+    Expect(trail.TryBridge(first, last, base, end) && end.sceneId == 1 &&
+        std::hypot(end.centerMapCoordinate.x - 336, end.centerMapCoordinate.y - 128) < 1,
+        "overlapping intermediate evidence recovers a long pan");
+    Expect(!trail.TryBridge(first, cv::Mat::zeros(256,256,CV_8U), base, end),
+        "a blank destination breaks the motion chain");
+    Expect(!trail.TryBridge(first, frame(104).rowRange(0, 200), base, end),
+        "a resize breaks the motion chain");
+    for (int i=0; i<20; ++i) trail.Record(middle);
+    Expect(!trail.TryBridge(first, last, base, end), "old motion is never extrapolated past the trail");
 }
 
 void TestMapViewportPredictor() {
@@ -1391,6 +1456,18 @@ int main(int argc, char** argv) {
         Expect(MinimapTerrainEvidence::PlayerArrow(symbols,arrow), "unique triangular arrow supplies a hint");
         cv::fillConvexPoly(symbols,std::vector<cv::Point>{{150,50},{180,65},{150,80}},cv::Scalar(0,230,255));
         Expect(!MinimapTerrainEvidence::PlayerArrow(symbols,arrow), "ambiguous arrows must not supply a hint");
+
+        // A 16:10 client moves the 1280x630 map crop down to y=185.
+        // The arrow centroid at (480,395) is one quarter across, one third down.
+        cv::Mat screen(1000,1600,CV_8UC3,cv::Scalar::all(20)), reference;
+        const std::vector<cv::Point2f> corners{{20,30},{1300,30},{1300,660},{20,660}};
+        cv::fillConvexPoly(screen,std::vector<cv::Point>{{470,380},{500,395},{470,410}},cv::Scalar(0,230,255));
+        Expect(MapPlayerReference(screen,corners,1.0,arrow,reference) &&
+            cv::norm(arrow-cv::Point2f(340,240))<1.0 && reference.size()==cv::Size(184,184),
+            "a panned viewport projects the arrow through the actual HUD layout");
+        cv::fillConvexPoly(screen,std::vector<cv::Point>{{670,380},{700,395},{670,410}},cv::Scalar(0,230,255));
+        Expect(!MapPlayerReference(screen,corners,1.0,arrow,reference) && reference.empty(),
+            "ambiguous viewport arrows discard the previous terrain reference");
     }
     if (argc == 3 && std::string(argv[1]) == "--bridge-image") {
         const auto source = cv::imread(argv[2]);
@@ -1484,6 +1561,7 @@ int main(int argc, char** argv) {
 	TestMapPanelDetector();
 	TestMapViewportSearchGate();
 	TestMapViewportPredictor();
+    TestViewportTrail();
 	TestWorldSearchPrior();
     TestNewSceneRegistry();
     TestFeatureBinaryCodec();

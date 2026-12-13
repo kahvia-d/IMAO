@@ -152,6 +152,53 @@ cv::Mat TrackFrameMotion(const cv::Mat& previous, const cv::Mat& current, int& a
 }
 }
 
+void MapViewportTrail::Record(const cv::Mat& trackingFrame) {
+    if (expired_) return;
+    if (frames_.size() >= 12 || trackingFrame.type() != CV_8UC1 ||
+        trackingFrame.size() != cv::Size(kTrackingFrameSize, kTrackingFrameSize)) {
+        frames_.clear();
+        expired_ = true;
+        return;
+    }
+    // PrepareFrame already produced an immutable thumbnail. Never retain a
+    // parent crop or a borrowed capture buffer via a grayscale ROI.
+    frames_.push_back(trackingFrame.isSubmatrix() || !trackingFrame.u ? trackingFrame.clone() : trackingFrame);
+}
+
+bool MapViewportTrail::TryBridge(const cv::Mat& source, const cv::Mat& current,
+    const MapViewportPrediction& pose, MapViewportPrediction& result, int* inliers, double* scale) const {
+    if (frames_.empty() || source.empty() || source.size() != current.size() ||
+        pose.sceneId <= 0 || pose.captureCorners.size() != 4) return false;
+    const auto a = PrepareFrame(source), b = PrepareFrame(current);
+    const auto& mid = frames_[frames_.size() / 2];
+    int support = 0;
+    double zoom = 1;
+    const auto step = [&](const cv::Mat& from, const cv::Mat& to, const MapViewportPrediction& start,
+                          MapViewportPrediction& end) {
+        int n = 0;
+        double factor = 1;
+        if (!MapViewportPredictor::TryBridgePrediction(from, to, start, end, &n, &factor) ||
+            n < 24 || !(factor >= 0.85 && factor <= 1.18)) return false;
+        support = support ? std::min(support, n) : n;
+        zoom *= factor;
+        return true;
+    };
+    MapViewportPrediction intermediate, forward, reverse, returned;
+    if (!step(a, mid, pose, intermediate) || !step(mid, b, intermediate, forward)) return false;
+    const auto totalScale = zoom;
+    // Both reverse matches must agree with the original camera in tracking
+    // pixels. A partial chain cannot authorize a pose or prolong stale work.
+    if (!step(b, mid, forward, reverse) || !step(mid, a, reverse, returned) ||
+        !(std::abs(zoom - 1) <= 0.01)) return false;
+    const double dx = (returned.centerMapCoordinate.x - pose.centerMapCoordinate.x) / SpanX(pose.captureCorners);
+    const double dy = (returned.centerMapCoordinate.y - pose.centerMapCoordinate.y) / SpanY(pose.captureCorners);
+    if (!(std::hypot(dx, dy) * kTrackingFrameSize <= 1.5)) return false;
+    result = std::move(forward);
+    if (inliers) *inliers = support;
+    if (scale) *scale = totalScale;
+    return true;
+}
+
 void MapViewportPredictor::Reset() {
     hasPrediction_ = false;
     currentFrameAnchored_ = false;
@@ -159,6 +206,7 @@ void MapViewportPredictor::Reset() {
     trackingFailures_ = 0;
     prediction_ = {};
     referencePrediction_ = {};
+    absolute_ = {};
     previousFrame_.release();
     latestFrame_.release();
     previousPoints_.clear();
@@ -183,6 +231,7 @@ void MapViewportPredictor::Confirm(int sceneId, const Coordinate& centerMapCoord
     prediction_.confidence = 3;
     prediction_.revision = revision_;
     hasPrediction_ = true;
+    absolute_ = prediction_;
     trackingFailures_ = 0;
     previousFrame_ = latestFrame_;
     previousPoints_.clear();
@@ -192,6 +241,18 @@ void MapViewportPredictor::Confirm(int sceneId, const Coordinate& centerMapCoord
     hasTrackedAnchor_ = false;
     referencePrediction_ = prediction_;
     currentFrameAnchored_ = !latestFrame_.empty();
+}
+
+bool MapViewportPredictor::SmallVerifiedMotion() const {
+    // Compare against the last absolute fix, not the rolling tracking
+    // reference. A series of sub-threshold pans must still add up.
+    if (!currentFrameAnchored_ || !hasTrackedAnchor_ || lastTrackedInliers_ < 32 ||
+        prediction_.confidence < 3 || prediction_.sceneId != absolute_.sceneId) return false;
+    const double w = SpanX(absolute_.captureCorners), h = SpanY(absolute_.captureCorners);
+    return w > 0 && h > 0 && std::abs(SpanX(prediction_.captureCorners)/w - 1) <= 0.02 &&
+        std::abs(SpanY(prediction_.captureCorners)/h - 1) <= 0.02 &&
+        std::hypot((prediction_.centerMapCoordinate.x - absolute_.centerMapCoordinate.x)/w,
+                   (prediction_.centerMapCoordinate.y - absolute_.centerMapCoordinate.y)/h) <= 0.03;
 }
 
 bool MapViewportPredictor::SetDragCenter(const Coordinate& centerMapCoordinate) {
