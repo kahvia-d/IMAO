@@ -142,6 +142,42 @@ if (Test-Path -LiteralPath $layeredIndexPath) {
             throw "Layered floor index $field is $actual but frame $($layeredIndex.frame) resolves to $wanted ($($expectedTransform.Source))."
         }
     }
+    if ($layeredIndex.formatVersion -notin 1,2) { throw 'Unsupported layered index version.' }
+    if ($layeredIndex.formatVersion -eq 2) {
+        # Rebuilding over a v1 directory can leave its descriptors in the
+        # package inventory even though no v2 floor reads them.
+        if (Get-ChildItem -LiteralPath (Split-Path -Parent $layeredIndexPath) -File -Filter '*.imf*') {
+            throw 'Orphaned floor descriptors in a linked pack. Rebuild to a fresh output directory.'
+        }
+        if ($layeredIndex.sourceSha256 -ne $manifest.features.sha256 -or
+            $layeredIndex.sourceCount -ne $binaryManifest.keypointCount -or
+            $layeredIndex.tileResourceVersion -ne $manifest.resourceVersion) { throw 'Stale layered feature source.' }
+        foreach ($field in 'originX','originY','scale') {
+            if ($layeredIndex.sourceTransform.$field -ne $manifest.coordinateTransform.$field) {
+                throw "Layered source projection mismatch: $field"
+            }
+        }
+        $claimed = [Collections.Generic.HashSet[int]]::new()
+        foreach ($floor in $layeredIndex.floors) {
+            $n = $floor.sourceRows.Length
+            if (!$n -or $n -ne $floor.keypointCount -or $n -ne $floor.ownMaskKeypoints -or
+                $floor.ownMask.Length -ne [Math]::Ceiling($n/4.0) -or $floor.ownMask -notmatch '^[a-f0-9]+$' -or
+                $floor.PSObject.Properties['file']) { throw "Invalid v2 floor or mask: $($floor.floorId)" }
+            $last = -1
+            foreach ($row in $floor.sourceRows) {
+                if (($row -isnot [long] -and $row -isnot [int]) -or $row -le $last -or
+                    $row -ge $layeredIndex.sourceCount -or !$claimed.Add($row)) { throw "Invalid layered source row: $row" }
+                $last = $row
+            }
+        }
+        $last = -1
+        foreach ($row in $layeredIndex.sharedSurfaceRows) {
+            if (($row -isnot [long] -and $row -isnot [int]) -or $row -le $last -or
+                $row -ge $layeredIndex.sourceCount -or $claimed.Contains($row)) { throw "Invalid shared surface row: $row" }
+            $last = $row
+        }
+        Write-Host "  Linked $($claimed.Count) floor rows, $($layeredIndex.sharedSurfaceRows.Length) shared surface rows"
+    }
     $layeredFloorCount = @($layeredIndex.floors).Count
     if ($layeredFloorCount -lt 1) { throw 'Layered floor index lists no floors.' }
 

@@ -8,6 +8,9 @@ param(
     [string]$TileArchive,
     # Regenerated features are build products and are never written into the repository.
     [string]$OutputRoot,
+    # Regenerate the selected regions' 0.35 composites using this exact archive generation.
+    [switch]$RebuildLayers,
+    [string]$CompositeRoot,
     [string[]]$RegionId = @(),
     # Build the packs. Without it the script only validates the plan.
     [switch]$Apply,
@@ -41,6 +44,7 @@ if (-not $SourceRoot) { $SourceRoot = Split-Path -Parent $PSScriptRoot }
 $SourceRoot = [IO.Path]::GetFullPath($SourceRoot)
 if (-not $RegistryPath) { $RegistryPath = Join-Path $SourceRoot 'map-regions/regions.json' }
 if (-not $OutputRoot) { $OutputRoot = Join-Path $SourceRoot 'out/map-regions/packs' }
+if (-not $CompositeRoot) { $CompositeRoot = Join-Path $SourceRoot 'out/map-regions/composite' }
 if (-not $ReferenceRoot) { $ReferenceRoot = Join-Path $SourceRoot 'map-regions/references' }
 $RegistryPath = [IO.Path]::GetFullPath($RegistryPath)
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
@@ -233,7 +237,7 @@ foreach ($record in $buildable) {
         OutputRoot       = $OutputRoot
     }
     # 大世界区域若携带互斥瓦片清单，则按精确清单打包，避免外接矩形吞并相邻区域瓦片
-    $ownedTiles = if ($bounds.Contains('ownedTiles')) { @($bounds['ownedTiles']) } else { @() }
+    $ownedTiles = @(if ($bounds.Contains('ownedTiles')) { $bounds['ownedTiles'] })
     if ($ownedTiles.Count -gt 0) {
         $tileListFile = Join-Path $OutputRoot "$currentRegion-owned-tiles.json"
         [IO.File]::WriteAllText($tileListFile, ($ownedTiles | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
@@ -250,7 +254,12 @@ foreach ($record in $buildable) {
     # step has run for this region, every floor's own image is listed at its own coordinate as
     # well, so a minimap captured inside a cave has something to match. Without this a cave
     # minimap finds nothing at all in that coordinate's tile.
-    $layeredDir = Join-Path $SourceRoot "out/map-regions/composite/$currentRegion/k035"
+    if ($RebuildLayers) {
+        & (Join-Path $PSScriptRoot 'New-LayeredTileComposite.ps1') -RegionId $currentRegion -SourceRoot $SourceRoot `
+            -ResourceVersion $tileVersion -RegistryPath $RegistryPath -BaseFactor 0.35 -OutputRoot $CompositeRoot `
+            -TileArchiveRoot (Split-Path -Parent $TileArchive)
+    }
+    $layeredDir = Join-Path $CompositeRoot "$currentRegion/k035"
     if (Test-Path -LiteralPath $layeredDir -PathType Container) {
         $layeredTiles = @(Get-ChildItem -LiteralPath $layeredDir -File -Filter '*.png').Count
         if ($layeredTiles -gt 0) {
@@ -290,6 +299,11 @@ foreach ($record in $buildable) {
         if ($null -eq $tools) { $tools = Get-FeatureTools }
         Write-Host '  converting feature binary and building the pack visual index...'
         Complete-PackRegion $packDirectory $tools
+        if ($arguments.ContainsKey('LayeredCompositeDir')) {
+            & (Join-Path $PSScriptRoot 'New-LayeredFloorIndex.ps1') -SourceRoot $SourceRoot -RegionId $currentRegion `
+                -CompositeRoot $layeredDir -OutputRoot (Join-Path $packDirectory 'layered-floors') `
+                -SourceRowsPath "$packDirectory.layer-sources.json" -TileArchiveRoot (Split-Path -Parent $TileArchive)
+        }
         $manifestPath = Join-Path $packDirectory 'manifest.json'
         $keypoints = $null
         if (Test-Path -LiteralPath $manifestPath) {

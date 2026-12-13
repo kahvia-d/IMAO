@@ -1,17 +1,7 @@
-# Builds the layered-floor sidecar index: one small feature file per floor, so the runtime
-# can answer "which floor is the player standing in?".
-#
-# Why this exists: several floors of a layered map share one tile coordinate, so the pack
-# itself cannot say which floor a minimap belongs to - every appearance lives at the same
-# coordinates. The floor is identifiable from the imagery (measured: on a real 叩天关
-# minimap the correct floor's own composite scored 21 near-anchor matches where the other
-# floors scored 0-6), so each floor gets its own descriptor set and the runtime votes.
-#
-# One file per floor, in the IMF format the runtime already reads (FeatureBinaryCodec), so
-# no new container format is needed. Output:
-#   <OutputRoot>/L<layer>_F<floor>.imf + <OutputRoot>/floor-index.json
-#
-#   pwsh -File scripts\New-LayeredFloorIndex.ps1 -RegionId jinzhou
+# Build the layered index. A region build supplies its sorted source ledger,
+# producing v2 row references and masks without another SURF extraction.
+# Standalone legacy builds without a ledger retain the v1 per-floor IMF path.
+# For a full rebuild use Invoke-MapRegionRebuild.ps1 -RebuildLayers -Apply.
 
 [CmdletBinding()]
 param(
@@ -22,6 +12,7 @@ param(
     [string]$LayerArchiveRoot,
     [string]$TileArchiveRoot,
     [string]$OutputRoot,
+    [string]$SourceRowsPath,
     # Empty means "use the generation the composite was built from" - a hardcoded default silently
     # read the wrong generation for anything archived after the map data was republished.
     [string]$Version = '',
@@ -66,12 +57,18 @@ if ($tileVersion -ne $compositeVersion) {
 }
 $tileRoot = Join-Path $TileArchiveRoot $tileVersion
 
-$builder = Join-Path $SourceRoot 'x64/RelWithDebInfo/KuroMapFeatureBuilder.exe'
-$converter = Join-Path $SourceRoot 'x64/Release/IMaoFeatureConverter.exe'
-foreach ($tool in $builder, $converter) {
-    if (-not (Test-Path -LiteralPath $tool)) { throw "Missing tool: $tool (build it first)." }
+$packRoot = Split-Path -Parent $OutputRoot
+if (!$SourceRowsPath -and (Test-Path -LiteralPath "$packRoot.layer-sources.json")) {
+    $SourceRowsPath = "$packRoot.layer-sources.json"
 }
-$env:PATH = (Join-Path $SourceRoot 'x64/Release') + ';' + $env:PATH
+if (!$SourceRowsPath) {
+    $builder = Join-Path $SourceRoot 'x64/RelWithDebInfo/KuroMapFeatureBuilder.exe'
+    $converter = Join-Path $SourceRoot 'x64/Release/IMaoFeatureConverter.exe'
+    foreach ($tool in $builder, $converter) {
+        if (-not (Test-Path -LiteralPath $tool)) { throw "Missing tool: $tool (build it first)." }
+    }
+    $env:PATH = (Join-Path $SourceRoot 'x64/Release') + ';' + $env:PATH
+}
 
 $factorNode = $compositeManifest.factors.PSObject.Properties[$Factor]
 if ($null -eq $factorNode) {
@@ -81,6 +78,10 @@ $tiles = @($factorNode.Value.tiles)
 if ($tiles.Count -eq 0) { throw "The composite manifest has no tiles for $Factor." }
 
 $state = [int]$compositeManifest.frame
+if ($SourceRowsPath) {
+    . (Join-Path $PSScriptRoot 'LayeredFeatureSources.ps1')
+    $sources = Read-LayeredFeatureSources $SourceRowsPath $packRoot $tileVersion $state $CompositeRoot $tiles
+}
 
 # Scene name and runtime scene id come from the region registry and its shipped pack: the
 # builder refuses a frame that does not belong to the scene it is told to build.
@@ -192,7 +193,7 @@ Write-Host ("Region {0}: {1} floor groups over {2} composite tiles ({3})" -f $Re
 
 New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
 $work = Join-Path $SourceRoot 'out/map-regions/floor-index-work'
-New-Item -ItemType Directory -Force -Path $work | Out-Null
+if (!$SourceRowsPath) { New-Item -ItemType Directory -Force -Path $work | Out-Null }
 
 $entries = New-Object System.Collections.ArrayList
 $alphaCache = @{}
@@ -201,45 +202,52 @@ foreach ($group in $groups | Sort-Object Name) {
     $layerId = [int]$first.layerId
     $floorId = [string]$first.floorId
     $tag = "L${layerId}_F$($floorId -replace '/','-')"
-    $floorDir = Join-Path $work $tag
-    $tileDir = Join-Path $floorDir 'tiles'
-    New-Item -ItemType Directory -Force -Path $tileDir | Out-Null
-    $specs = foreach ($tile in $group.Group) {
-        $source = Join-Path $CompositeRoot $tile.file
-        if (-not (Test-Path -LiteralPath $source)) { throw "Composite tile is missing: $source" }
-        $link = Join-Path $tileDir $tile.file
-        if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link -Force }
-        try { New-Item -ItemType HardLink -Path $link -Target $source -ErrorAction Stop | Out-Null }
-        catch { Copy-Item -LiteralPath $source -Destination $link -Force }
-        [ordered]@{ x = [int]$tile.x; y = [int]$tile.y; file = "tiles/$($tile.file)"
-            sha256 = (Get-FileHash -LiteralPath $link -Algorithm SHA256).Hash.ToLowerInvariant() }
+    if ($SourceRowsPath) {
+        $sourceFloor = Get-LayeredSourceFloor $sources $group.Group $transform
+        $keypoints = $sourceFloor.Rows.Length
+        $maskPoints = $sourceFloor.Points
+    } else {
+        $floorDir = Join-Path $work $tag
+        $tileDir = Join-Path $floorDir 'tiles'
+        New-Item -ItemType Directory -Force -Path $tileDir | Out-Null
+        $specs = foreach ($tile in $group.Group) {
+            $source = Join-Path $CompositeRoot $tile.file
+            if (-not (Test-Path -LiteralPath $source)) { throw "Composite tile is missing: $source" }
+            $link = Join-Path $tileDir $tile.file
+            if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link -Force }
+            try { New-Item -ItemType HardLink -Path $link -Target $source -ErrorAction Stop | Out-Null }
+            catch { Copy-Item -LiteralPath $source -Destination $link -Force }
+            [ordered]@{ x = [int]$tile.x; y = [int]$tile.y; file = "tiles/$($tile.file)"
+                sha256 = (Get-FileHash -LiteralPath $link -Algorithm SHA256).Hash.ToLowerInvariant() }
+        }
+        # The builder validates the frame against the scene, so a layered map in 泰缇斯之底 (frame
+        # 900) cannot be built as 'World' any more than 今州's can be built as 'Tethys'. The region
+        # registry names the scene; the shipped pack for the region is the authority on its runtime
+        # scene id.
+        $manifest = [ordered]@{
+            formatVersion = 1; packId = "$RegionId-floor-$tag"; resourceVersion = $tileVersion
+            scene = $scene; sceneId = $sceneId
+            source = [ordered]@{ static = 'https://web-static.kurobbs.com'; state = $state; tileSize = 1024; virtualMapSize = 850.0 }
+            coordinateTransform = [ordered]@{ originX = $originX; originY = $originY; scale = $scale }
+            tiles = @($specs)
+        }
+        $manifestPath = Join-Path $floorDir 'manifest.json'
+        [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+        $features = Join-Path $floorDir 'features.yml'
+        $report = Join-Path $floorDir 'report.json'
+        $stdout = & $builder --input $manifestPath --output $features --report $report 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Floor index build failed for $tag`: $($stdout -join ' ')" }
+        $keypoints = [int](Get-Content -LiteralPath $report -Raw | ConvertFrom-Json).extractedKeypoints
+        $imf = Join-Path $OutputRoot "$tag.imf"
+        $imfManifest = Join-Path $OutputRoot "$tag.imf.manifest.json"
+        & $converter $features $imf $imfManifest | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Floor index conversion failed for $tag." }
+        # Read the keypoints back out of the .imf rather than out of features.yml: the mask is indexed by
+        # descriptor position, so it has to be built from the same file, in the same order, that the
+        # runtime loads. (The two agree today - verified element-wise for jinzhou on 2026-09-26 - but that
+        # is the converter's behaviour to keep, not something this script should depend on.)
+        $maskPoints = Read-ImfKeypoints -Path $imf
     }
-    # The builder validates the frame against the scene, so a layered map in 泰缇斯之底 (frame
-    # 900) cannot be built as 'World' any more than 今州's can be built as 'Tethys'. The region
-    # registry names the scene; the shipped pack for the region is the authority on its runtime
-    # scene id.
-    $manifest = [ordered]@{
-        formatVersion = 1; packId = "$RegionId-floor-$tag"; resourceVersion = $tileVersion
-        scene = $scene; sceneId = $sceneId
-        source = [ordered]@{ static = 'https://web-static.kurobbs.com'; state = $state; tileSize = 1024; virtualMapSize = 850.0 }
-        coordinateTransform = [ordered]@{ originX = $originX; originY = $originY; scale = $scale }
-        tiles = @($specs)
-    }
-    $manifestPath = Join-Path $floorDir 'manifest.json'
-    [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
-    $features = Join-Path $floorDir 'features.yml'
-    $report = Join-Path $floorDir 'report.json'
-    $stdout = & $builder --input $manifestPath --output $features --report $report 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "Floor index build failed for $tag`: $($stdout -join ' ')" }
-    $keypoints = [int](Get-Content -LiteralPath $report -Raw | ConvertFrom-Json).extractedKeypoints
-    $imf = Join-Path $OutputRoot "$tag.imf"
-    $imfManifest = Join-Path $OutputRoot "$tag.imf.manifest.json"
-    & $converter $features $imf $imfManifest | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Floor index conversion failed for $tag." }
-    # Read the keypoints back out of the .imf rather than out of features.yml: the mask is indexed by
-    # descriptor position, so it has to be built from the same file, in the same order, that the
-    # runtime loads. (The two agree today - verified element-wise for jinzhou on 2026-09-26 - but that
-    # is the converter's behaviour to keep, not something this script should depend on.)
     # The occupancy and shared grids are computed here rather than further down because the own-art
     # mask needs `shared`: ground the layer copied from the surface is not art the layer drew, and
     # counting it as such put the whole-game false-positive rate at 68% for 下层金库 and 19% for
@@ -258,13 +266,16 @@ foreach ($group in $groups | Sort-Object Name) {
     }
     $ownMask = $null
     if ($tileOverlays.Count -gt 0) {
-        $ownMask = Get-OwnArtMask -Points (Read-ImfKeypoints -Path $imf) -Transform $transform `
+        $ownMask = Get-OwnArtMask -Points $maskPoints -Transform $transform `
             -TileOverlays $tileOverlays -AlphaCache $alphaCache -TileSharedGrids $tileShared -GridSize $gridSize
     }
-    [void]$entries.Add([ordered]@{
+    if ($SourceRowsPath -and ($null -eq $ownMask -or $ownMask.Total -ne $keypoints -or $tileOverlays.Count -ne $group.Count)) {
+        throw "Incomplete layered mask for $tag"
+    }
+    $entry = [ordered]@{
         layerId = $layerId; floorId = $floorId
         layerName = [string]$first.layerName; floorName = [string]$first.floorName
-        file = "$tag.imf"; keypointCount = $keypoints
+        keypointCount = $keypoints
         ownMask = $(if ($null -ne $ownMask) { $ownMask.Hex } else { '' })
         ownMaskKeypoints = $(if ($null -ne $ownMask) { $ownMask.Total } else { 0 })
         tiles = @($group.Group | ForEach-Object {
@@ -273,7 +284,10 @@ foreach ($group in $groups | Sort-Object Name) {
                 occupancy = $(if ($tileOccupancy.ContainsKey($key)) { $tileOccupancy[$key] } else { '' })
                 shared = $(if ($tileShared.ContainsKey($key)) { $tileShared[$key] } else { '' }) }
         })
-    })
+    }
+    if ($SourceRowsPath) { $entry.sourceRows = $sourceFloor.Rows }
+    else { $entry.file = "$tag.imf" }
+    [void]$entries.Add($entry)
     $ownShare = if ($null -ne $ownMask -and $ownMask.Total -gt 0) { 100.0 * $ownMask.Own / $ownMask.Total } else { 0 }
     Write-Host ("  {0,-16} {1,-22} keypoints={2,6}  ownArt={3,6} ({4,5:N1}%)  copiedDropped={5,5}  tiles={6}" -f `
             $tag, $first.floorName, $keypoints, $(if ($null -ne $ownMask) { $ownMask.Own } else { 0 }), $ownShare,
@@ -316,6 +330,13 @@ $index = [ordered]@{
     generatedAtUtc = [DateTime]::UtcNow.ToString('o')
     floors = @($entries)
 }
+if ($SourceRowsPath) {
+    $index.formatVersion = 2
+    $index.sourceSha256 = $sources.Hash
+    $index.sourceCount = $sources.Count
+    $index.sharedSurfaceRows = $sources.Shared
+    $index.sourceTransform = $sources.PackTransform
+}
 $indexPath = Join-Path $OutputRoot 'floor-index.json'
-[IO.File]::WriteAllText($indexPath, (($index | ConvertTo-Json -Depth 8) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($indexPath, (($index | ConvertTo-Json -Depth 8 -Compress:([bool]$SourceRowsPath)) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
 Write-Host "Floor index: $indexPath" -ForegroundColor Green

@@ -30,6 +30,8 @@ constexpr double kWorldOriginX = 2474.0;
 constexpr double kWorldOriginY = 1957.0;
 
 struct CandidateFeature {
+    int floorSource = -1;
+    cv::Point2f pixel;
     cv::KeyPoint keypoint;
     cv::Mat descriptor;
 };
@@ -48,6 +50,9 @@ struct CoordinateTransform {
 };
 
 struct BuildSummary {
+    // Tile membership travels with the descriptor through the final sort.
+    // Surface is the complement. This temporary ledger never goes in the IMF.
+    json layerSources = json::array();
     std::string packId;
     std::string resourceVersion;
     size_t tileCount = 0;
@@ -229,6 +234,12 @@ BuildSummary Build(const fs::path& manifestPath, const fs::path& outputPath, Coo
     bool hasBounds = false;
     for (const auto& tile : tiles) {
         const fs::path imagePath = tileRoot / fs::path(tile.file);
+        int floorSource = -1;
+        if (fs::path(tile.file).filename().string().starts_with("layered_L")) {
+            floorSource = static_cast<int>(summary.layerSources.size());
+            summary.layerSources.push_back({{"file",tile.file},{"x",tile.x},{"y",tile.y},
+                {"sha256",tile.sha256},{"rows",json::array()},{"pixels",json::array()}});
+        }
         if (!fs::exists(imagePath)) { throw std::runtime_error("tile is missing: " + tile.file); }
         if (Sha256File(imagePath) != tile.sha256) { throw std::runtime_error("tile SHA-256 mismatch: " + tile.file); }
         const cv::Mat image = cv::imread(imagePath.string(), cv::IMREAD_COLOR);
@@ -265,7 +276,7 @@ BuildSummary Build(const fs::path& manifestPath, const fs::path& outputPath, Coo
             // cell by response discarded its quiet terrain in favour of dense
             // city/contour clusters elsewhere in that cell. Preserve detected
             // observations; the visual index bounds runtime retrieval instead.
-            selected.push_back(CandidateFeature{ mapped, descriptors.row(index).clone() });
+            selected.push_back(CandidateFeature{ floorSource, keypoints[index].pt, mapped, descriptors.row(index).clone() });
         }
         ++summary.tileCount;
         std::cout << "processed tile " << tile.x << ',' << tile.y << " features=" << keypoints.size() << '\n';
@@ -277,6 +288,16 @@ BuildSummary Build(const fs::path& manifestPath, const fs::path& outputPath, Coo
     });
     summary.selectedKeypoints = selected.size();
     if (summary.selectedKeypoints < 12) { throw std::runtime_error("too few selected SURF features"); }
+    for (size_t row = 0; row < selected.size(); ++row) {
+        const int source = selected[row].floorSource;
+        if (source < 0) continue;
+        auto& tile = summary.layerSources[source];
+        tile["rows"].push_back(row);
+        // Project directly from the sub-pixel detector position for the art
+        // mask. Inverting an already rounded map point can cross a pixel edge.
+        tile["pixels"].push_back(selected[row].pixel.x);
+        tile["pixels"].push_back(selected[row].pixel.y);
+    }
     WriteFeatures(outputPath, selected);
     return summary;
 }
@@ -446,6 +467,11 @@ int main(int argc, char** argv) {
             { "coordinateBounds", {{ "minX", summary.minX }, { "maxX", summary.maxX }, { "minY", summary.minY }, { "maxY", summary.maxY }} },
             { "featuresSha256", Sha256File(outputPath) }
         };
+        if (!summary.layerSources.empty()) {
+            report["layerSources"] = std::move(summary.layerSources);
+            report["coordinateTransform"] = {{"originX", transform.originX},
+                {"originY",transform.originY},{"scale",transform.scale}};
+        }
         if (verifyOnly) {
             report["verificationOnly"] = true;
             for (const auto* key : {"coordinateBounds", "tileCount", "extractedKeypoints", "selectedKeypoints"}) report.erase(key);

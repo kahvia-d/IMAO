@@ -373,6 +373,10 @@ try {
         (-not $SkipReferenceVerification -and ($null -eq $builderReport.referenceVerification -or -not [bool]$builderReport.referenceVerification.passed))) {
         throw 'Feature-pack builder report did not satisfy minimum validation.'
     }
+    if ($layeredTileCount -gt 0 -and (!$builderReport.PSObject.Properties['layerSources'] -or
+        @($builderReport.layerSources).Count -ne $layeredTileCount)) {
+        throw 'Incomplete layered feature sources. Rebuild KuroMapFeatureBuilder before generating this pack.'
+    }
     $referenceVerification = if ($SkipReferenceVerification) {
         [ordered]@{
             skipped = $true; passed = $false; errorPixels = $null
@@ -446,6 +450,10 @@ try {
     if ($Apply) {
         New-Item -ItemType Directory -Force -Path $target | Out-Null
         Copy-Item -LiteralPath $featurePath, $generatedManifestPath, (Join-Path $generatedDir 'report.md') -Destination $target -Force
+        if ($layeredTileCount -gt 0) {
+            # Keep the temporary ledger beside the pack, outside the delivery inventory.
+            Copy-Item -LiteralPath $builderReportPath -Destination "$target.layer-sources.json" -Force
+        }
         Write-Host "Applied feature pack: $target" -ForegroundColor Green
     }
 }

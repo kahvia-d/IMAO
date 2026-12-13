@@ -42,6 +42,10 @@ foreach ($regionDirectory in $regions) {
     $indexPath = Join-Path $regionDirectory.FullName 'layered-floors/floor-index.json'
     if (-not (Test-Path -LiteralPath $indexPath)) { continue }
     $index = Get-Content -LiteralPath $indexPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($index.formatVersion -eq 2) {
+        Write-Host "$($regionDirectory.Name) uses pack row references. Regenerate its masks with New-LayeredFloorIndex.ps1 and its source ledger."
+        continue
+    }
     $frame = [int]$index.frame
     $version = if ($index.PSObject.Properties.Name -contains 'tileResourceVersion') {
         [string]$index.tileResourceVersion
