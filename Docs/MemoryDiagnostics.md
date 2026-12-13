@@ -31,7 +31,9 @@
 - 核心记录资源加载、识别启停、正常跑图、地图状态转换、识别到场景切换、匹配缓存创建与空闲回收等阶段。阶段由后台线程收到通知后采样，时间可能略晚于事件。`map-left` 仅表示离开稳定大地图状态，可能是短暂识别丢失。
 - `owners` 按创建模块统计 OpenCV 自有二维矩阵，覆盖至少 64 KiB 的分配和受跟踪的小帧。浅拷贝共享一份存储，最后一个引用释放时才扣减。每项 `allocated - freed = live`。`peak` 是单模块历史峰值，`atMatPeak` 是所有矩阵同时达峰时的分项，只有后者可相加。匹配缓存可能包含这些矩阵。GPU、原生库内部堆、其他小对象等无法按这些模块完整归因。
 - `matLive` 是存活矩阵容量，`matResident` 是其中可确认驻留的字节。核心用 `QueryWorkingSetEx` 查询本进程页状态，只算缓冲区覆盖的部分。查询期间释放或地址被复用的容量记入 `matChanged`，这部分驻留量未知。查询失败时记录 `residencyError`。不要把矩阵驻留与进程工作集相加。
-- `mapKeypoints` 和 `runtimeIndex` 统计地图关键点及运行时索引的容器容量。`featureRows` 统计小地图缓存持有的候选数据，淘汰后读者仍可能保留引用。`ownedIndex` 使用 FLANN 估算大地图候选搜索树大小，`ownedDescriptors` 统计其引用的描述符。这两项可能已包含在大地图匹配缓存和矩阵中。
+- `mapKeypoints` 和 `runtimeIndex` 统计地图关键点及运行时索引的容器容量。`featureRows` 统计小地图缓存持有的候选数据，淘汰后读者仍可能保留引用。`ownedIndex` 统计大地图候选搜索树，紧凑索引按节点和编码参数容器容量计，浮点回退路径使用 FLANN 的估算。`ownedDescriptors` 统计其引用的描述符。这两项可能已包含在大地图匹配缓存和矩阵中。详细日志的 `admissionBytes` 是用于保持淘汰顺序的浮点等效权重，实际容量看 `entryBytes` 和 `heldBytes`。
+- `mappedDescriptors` 统计主映射逻辑字节数。启用实验性短期读取时，`descriptorReadViews` 是同一批文件数据上的额外只读视图数量，不能再乘地图大小计入存储。详细日志 `descriptor-storage-live` 中的 `residentScope=primary` 表示 `residentBytes` 只查询传入的主视图，`readViews` 单列。线程之间的计数并非同一时刻的原子快照。
+- 开启生命周期或详细追踪后，停止探索时同步记录 `capture-storage-stopped`。按 `backings`、`bytes`、`matRefs` 检查 WGC 缓冲和图像交付存储，包含小于 1 MiB 的紧凑 HUD。一个小裁剪可能保留整个底层缓冲。`trackedReaders` 仅含接入追踪的读者。检查 `trackingFailures` 和 `frame-storage-error`，缺失记录不能按零处理。即使这几项清零，仍需单独检查图形设备、系统捕获资源及进程内存。
 - `ocr` 在加载、首次推理及后续推理间隔至少 5 秒时读取 CPU 内存池统计，`ageMs` 给出读数已过去多久。`inUse`、`maxInUse` 和 `totalAllocated` 分别是运行库报告的当前使用量、历史最高使用量和分配总量，不能代表整个 OCR 的驻留内存。`input` 和 `workspace` 分列输入张量和预处理图像。模型未加载、运行库不支持和查询失败分别用 `idle`、`unsupported` 和 `error` 表示。
 - `frames` 和 `readers` 用会话内的图像分配编号关联，最多各列 16 项，仅覆盖已接入追踪的读者。`omittedDetails`、`trackingFailures`、`dropped` 和错误字段标明信息缺口。系统工作集历史峰值、定时采样峰值和图像峰值可能出现在不同时间。
 

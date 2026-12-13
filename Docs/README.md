@@ -174,6 +174,7 @@
 | [OcrSignWitness_20260930.md](research/OcrSignWitness_20260930.md) | 坐标读数丢负号：为什么位移预算拦不住，以及现在由谁作证 |
 | [OfflinePerformance_20261213.md](research/OfflinePerformance_20261213.md) | 截图、大地图检索、资源加载和坐标识别的离线对照与实机复测方法 |
 | [PerformanceAndFloors_20261214.md](research/PerformanceAndFloors_20261214.md) | 12 月 12 日至 14 日的性能、回放与分层识别进展，含实测范围和待验收项 |
+| [PerformanceExploration_20261214.md](research/PerformanceExploration_20261214.md) | 探索分支的开关图取消、紧凑索引、短期映射和固定工作量回放，含实机待验项 |
 | [VideoReplay.md](research/VideoReplay.md) | 本地录像分段、倍速回放、识别性能与逐帧对照 |
 | [OverlayContinuityFix_20260908.md](research/OverlayContinuityFix_20260908.md) | 小地图闪烁与大地图快拖错位（2026-09-08） |
 | [OverlayDragRecovery_20261004.md](research/OverlayDragRecovery_20261004.md) | 拖动大地图误关闭手绘草稿（2026-10-04） |
