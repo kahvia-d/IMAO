@@ -4,12 +4,15 @@
 
 namespace ViewportCacheBudget {
 // Reserve the known lower bound, but only if there is also room for
-// the index. Four binary trees, two 32-byte aligned nodes per row
-// per tree plus row indices and block padding fit within 272 B/row
-// for the bundled x64 OpenCV. Final admission always uses usedMemory().
-inline std::size_t Reservation(std::size_t rows, std::size_t columns, std::size_t pointBytes, std::size_t budget) {
+// the index. Two 32-byte aligned nodes per row per tree, block
+// padding and the shared 4-byte row index fit in 136 B/row for
+// two trees or 272 for four in the bundled x64 OpenCV. Final
+// admission always uses usedMemory().
+inline std::size_t Reservation(std::size_t rows, std::size_t columns, std::size_t pointBytes,
+                               std::size_t budget, std::size_t trees = 4) {
     const auto perRow = columns * sizeof(float) + pointBytes;
-    return rows <= budget / (perRow + 272) ? rows * perRow : 0;
+    const std::size_t indexBound = trees == 2 ? 136 : 272;
+    return rows <= budget / (perRow + indexBound) ? rows * perRow : 0;
 }
 
 // A zero budget is the isolated single-entry mode.

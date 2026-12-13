@@ -452,6 +452,14 @@ target_link_libraries(IMaoResourceSnapshotTests PRIVATE bcrypt.lib)
 set_target_properties(IMaoResourceSnapshotTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
 add_test(NAME IMaoResourceSnapshotTests COMMAND IMaoResourceSnapshotTests)
 
+add_executable(IMaoMarkerCatalogTests IMao-Core/tests/MarkerCatalogTests.cpp)
+target_include_directories(IMaoMarkerCatalogTests PRIVATE
+    ${CMAKE_SOURCE_DIR}/IMao-Core/src
+    ${CMAKE_SOURCE_DIR}/IMao-Core/packages/nlohmann)
+set_target_properties(IMaoMarkerCatalogTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
+target_link_libraries(IMaoMarkerCatalogTests PRIVATE bcrypt.lib user32.lib)
+add_test(NAME IMaoMarkerCatalogTests COMMAND IMaoMarkerCatalogTests)
+
 add_executable(IMaoMarkerIdentityIndexTests IMao-Core/tests/MarkerIdentityIndexTests.cpp)
 set_target_properties(IMaoMarkerIdentityIndexTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
 target_include_directories(IMaoMarkerIdentityIndexTests PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src ${CMAKE_SOURCE_DIR}/IMao-Core/packages/nlohmann)

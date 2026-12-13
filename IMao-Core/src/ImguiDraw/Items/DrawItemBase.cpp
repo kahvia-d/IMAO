@@ -3,7 +3,7 @@
 #include <fstream>
 #include "../../DLL_API.h"
 #include "../../util.h"
-#include "../../Coordinate/locationCalculator/RelativeCoordinates.h"
+#include "../../Runtime/MarkerCatalog.h"
 #include "../InteractiveInterface/Notification.h"
 #include <algorithm>
 #include <cmath>
@@ -26,7 +26,6 @@
 #include "../../Runtime/RouteGamepadBridge.h"
 #include "../../Runtime/MapToolsBridge.h"
 #include "../../Runtime/GamepadContext.h"
-#include "../../Coordinate/KuroMapCoordinates.h"
 
 using namespace std;
 namespace fs = filesystem;
@@ -76,10 +75,11 @@ static std::map<std::string, json> nearbySelectionResults;
 static std::atomic_uint64_t markerFilterRevision{1};
 static std::mutex nearbyOperationMutex;
 static std::uint64_t markerGuideRegistrationRevision = 0;
-static bool LoadExternalKuroRuntimeJson(json& jsonData, const char* sceneName);
+static std::unordered_map<int, std::shared_ptr<const MarkerCatalog>> markerScenes;
 
-Coordinate KuroLocationToIdentifyCoordinate(const json& location) {
-    return KuroPositionToGameCoordinates(location.at("x").get<double>(), location.at("y").get<double>());
+std::shared_ptr<const MarkerCatalog> DrawItemBase::MarkerPoints(int sceneId) {
+    const auto scene = markerScenes.find(sceneId);
+    return scene == markerScenes.end() ? nullptr : scene->second;
 }
 
 // Moves completions of the daily-refresh categories (采集物 ∪ 敌人) out of the synchronized
@@ -127,19 +127,18 @@ void DrawItemBase::Initi() {
     std::set<GapFillCatalog::Key> gapFillKnown;
     size_t categoryCount = 0, locationCount = 0;
     for (const auto sceneId : Scene::sceneIds) {
-        json* source = nullptr;
-        if (!FindItemJsonData(sceneId, source) || !source || !source->is_array()) continue;
+        const auto source = MarkerPoints(sceneId);
+        if (!source) continue;
         const auto scene = Scene::SceneIdToName(sceneId);
-        for (const auto& category : *source) {
+        for (const auto& group : source->groups) {
             ++categoryCount;
-            const auto categoryId = category.value("id", "");
+            const auto& categoryId = group.items.nameId;
             const auto identityGroup = markerIdentities.AddGroup(scene, categoryId);
             const bool refreshable = refreshableCategories.Contains(categoryId);
-            for (const auto& location : category.value("location", json::array())) {
+            for (size_t i = 0; i < group.items.itemsDatas.size(); ++i) {
                 ++locationCount;
-                if (!location.contains("id") || !location.at("id").is_string()) continue;
-                const auto id = location.at("id").get<std::string>();
-                const int state = location.value("stateId", MarkerCompletionStore::SceneState(scene));
+                const auto& id = group.items.itemsDatas[i].itemId;
+                const int state = group.identityStates[i];
                 markerIdentities.Insert(identityGroup, state, id);
                 gapFillKnown.emplace(std::to_string(state), id);
                 // Point ids are unique across all scenes and categories, so one flat set can
@@ -174,6 +173,7 @@ void DrawItemBase::Initi() {
 
 void DrawItemBase::Shutdown() {
     RoutePlanningService::Shutdown();
+    markerScenes.clear();
     SetMarkerEventCallback({});
     SetGuideWindow(nullptr);
     markerStore.reset();
@@ -184,6 +184,7 @@ void DrawItemBase::Shutdown() {
 }
 
 void DrawItemBase::LoadItemsjson() {
+    markerScenes.clear();
     for (const auto sceneId : Scene::sceneIds) {
         json* data = nullptr;
         if (!FindItemJsonData(sceneId, data) || !data) throw std::runtime_error("unknown runtime scene");
@@ -197,37 +198,18 @@ void DrawItemBase::LoadItemsjson() {
         // frozen at program build time it could serve stale points after a resource release. A
         // missing file is a broken install, and it says so rather than quietly using build-time data.
         const auto path = ResourceSnapshotContext::MapDataRoot() / "runtime" / ("itemsData_" + name + ".json");
-        if (!fs::exists(path) || !LoadExternalKuroRuntimeJson(*data, name.c_str())) {
-            throw std::runtime_error("required scene points missing: " + name);
+        ifstream input(path);
+        if (!input) throw std::runtime_error("required scene points missing: " + name);
+        try {
+            markerScenes[sceneId] = MarkerCatalog::Read(input, sceneId, MarkerCompletionStore::SceneState(name), *data);
+        } catch (const std::exception& error) {
+            throw std::runtime_error("Unable to load runtime points for " + name + ": " + error.what());
         }
         size_t points = 0;
-        for (const auto& category : *data) {
-            const auto locations = category.find("location");
-            if (locations != category.end() && locations->is_array()) points += locations->size();
-        }
+        for (const auto& group : markerScenes.at(sceneId)->groups) points += group.items.itemsDatas.size();
         StructuredLogger::Record("info", "core", "marker-json-storage", "scene=" + std::to_string(sceneId) +
             " categories=" + std::to_string(data->size()) + " locations=" + std::to_string(points));
         Diagnostics::RecordMemory("marker-json-scene-" + std::to_string(sceneId));
-    }
-}
-
-static bool LoadExternalKuroRuntimeJson(json& jsonData, const char* sceneName) {
-    try {
-        const int sceneId = Scene::SceneNameToId(sceneName);
-        if (!Scene::IsRuntimeApproved(sceneId)) {
-            cerr << "Kuro map scene is not release-approved: " << sceneName << endl;
-            return false;
-        }
-        const fs::path path = ResourceSnapshotContext::MapDataRoot() / "runtime" /
-            ("itemsData_" + string(sceneName) + ".json");
-        ifstream input(path);
-        if (!input) return false;
-        input >> jsonData;
-        return jsonData.is_array();
-    }
-    catch (const exception& exception) {
-        cerr << "Unable to load external Kuro runtime JSON: " << exception.what() << endl;
-        return false;
     }
 }
 
@@ -305,41 +287,16 @@ bool DrawItemBase::FindItemJsonData(int sceneId, json*& data) {
 
 void DrawItemBase::AddItemDataFromJson(string itemId) {
     try {
-        json* itemsJsonDataPtr = nullptr;
-
-
-        for (const auto& sceneId : Scene::sceneIds) {
-            vector<ItemDatas> itemsDatas;
-           
-            if (!FindItemJsonData(sceneId, itemsJsonDataPtr))
-                return;
-
-            for (const auto& [item_id, item_info] : (*itemsJsonDataPtr).items()) {
-                    string nameId = item_info["id"].get<string>();
-                if (nameId == itemId) {
-                    for (const auto& location : item_info["location"]) {
-                        const Coordinate identifyCoordinate = KuroLocationToIdentifyCoordinate(location);
-                        Coordinate itemMapROC = RelativeCoordinates::IdentifyCoordToROC(identifyCoordinate, sceneId);
-   
-                        string s = location["id"].get<string>();
-                        ItemDatas tempItemDatas = { s ,nameId,Coordinate(0,0),itemMapROC ,false };
-                        tempItemDatas.layer.stateId = location.value("stateId", Scene::Find(sceneId)->kuroStateId);
-                        if (tempItemDatas.layer.stateId <= 0) tempItemDatas.layer.stateId = Scene::Find(sceneId)->kuroStateId;
-                        tempItemDatas.layer.countryId = location.value("countryId", 0);
-                        const auto metadata = [&](const char* key) {
-                            if (!location.contains(key) || location.at(key).is_null()) return std::string{};
-                            return location.at(key).is_string() ? location.at(key).get<std::string>() : location.at(key).dump();
-                        };
-                        tempItemDatas.layer.floorId = metadata("floorId");
-                        tempItemDatas.layer.level = metadata("level");
-                        itemsDatas.push_back(tempItemDatas);
-                    }
-                   std::scoped_lock filterLock(nearbyOperationMutex);
-                   selectedItems.Add(sceneId, ItemsDatas(nameId, std::move(itemsDatas)));
-                   ++markerFilterRevision;
-                }
+        for (const auto sceneId : Scene::sceneIds) {
+            const auto catalog = MarkerPoints(sceneId);
+            if (!catalog) continue;
+            for (const auto& group : catalog->groups) {
+                if (group.items.nameId != itemId) continue;
+                auto selected = group.items;
+                std::scoped_lock filterLock(nearbyOperationMutex);
+                selectedItems.Add(sceneId, std::move(selected));
+                ++markerFilterRevision;
             }
-
         }
     }
     catch (const exception& e) {

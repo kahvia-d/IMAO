@@ -2,7 +2,8 @@
 // Included only when compiling the isolated service harness. No production IPC or
 // executable exposes these observations or substitutes authoritative marker data.
 #include "Runtime/RoutePlanningService.h"
-#include "Coordinate/locationCalculator/RelativeCoordinates.h"
+#include "Runtime/MarkerCatalog.h"
+#include <sstream>
 #include <filesystem>
 #include <mutex>
 #include <unordered_set>
@@ -17,6 +18,14 @@ struct DrawItemBase {
     inline static Json itemsJsonData_World=Json::array(),itemsJsonData_Tethys=Json::array(),itemsJsonData_Fabricatorium=Json::array(),
         itemsJsonData_Avinoleum=Json::array(),itemsJsonData_Lahai=Json::array(),itemsJsonData_LowerVault=Json::array(),
         itemsJsonData_Darkplain=Json::array(),itemsJsonData_TimeRiftRuins=Json::array(),itemsJsonData_MengshuTianluo=Json::array();
+    static std::shared_ptr<const MarkerCatalog> MarkerPoints(int scene) {
+        const Json* sources[]{&itemsJsonData_World,&itemsJsonData_Tethys,&itemsJsonData_Fabricatorium,
+            &itemsJsonData_Avinoleum,&itemsJsonData_Lahai,&itemsJsonData_LowerVault,&itemsJsonData_Darkplain,
+            &itemsJsonData_TimeRiftRuins,&itemsJsonData_MengshuTianluo};
+        std::istringstream input(sources[scene-1]->dump());
+        Json labels;
+        return MarkerCatalog::Read(input,scene,Scene::Find(scene)->kuroStateId,labels);
+    }
     inline static std::mutex mutex;
     inline static std::unordered_set<std::string> completed;
     // Which identities the harness declares as daily-refresh (采集物 ∪ 敌人). The farming

@@ -12,11 +12,24 @@ for file in files:
     records = [json.loads(line) for line in raw.splitlines()]
     assert records[0]["stage"] == "core-start"
     assert records[-1]["stage"] == "core-exit"
+    region_detail = any("largeRegions" in r["profile"] for r in records)
+    if not region_detail:
+        print("WARNING: no large-region detail in this recording")
+        assert "--require-regions" not in sys.argv
     for r in records:
         assert not (r["dropped"] or r["trackingFailures"] or r["mappingErrors"])
         p = r["profile"]
         assert not p["missed"] and not p["queryErrors"]
         assert sum(p["private"].values()) == p["privateResident"] > 0
+        if region_detail:
+            assert p["omittedLargeRegions"] == 0
+            regions = p["largeRegions"]
+            assert len({x["id"] for x in regions}) == len(regions)
+            assert sum(x["resident"] for x in regions) <= p["privateResident"]
+            assert sum(x["unknown"] for x in regions) <= p["private"]["unclassifiedLarge"]
+            for x in regions:
+                assert 0 <= x["unknown"] <= x["resident"] <= x["committed"]
+                assert x["mat"] + x["cpp"] + x["heap"] + x["unknown"] <= x["resident"]
         assert not p["overlaps"] and p["heapWalkError"] == 0, p["heapWalkError"]
         assert p["private"]["mat"] == sum(o["privateResident"] for o in r["owners"].values())
         assert p["sampledBytes"] >= sum(a["bytes"] for a in p["smallSample"])
@@ -31,6 +44,12 @@ for file in files:
     if "--probe" in sys.argv:
         held = next(r["profile"] for r in records if r["stage"] == "probe-held")
         after = next(r["profile"] for r in records if r["stage"] == "probe-freed")
+        if region_detail:
+            cold = next(r["profile"] for r in records if r["stage"] == "probe-committed")
+            size = 64 * 1024**2
+            region = next(x for x in held["largeRegions"] if x["committed"] == size and x["unknown"] >= size * 0.99)
+            assert any(x["id"] == region["id"] and x["resident"] < 1024**2 for x in cold["largeRegions"])
+            assert not any(x["id"] == region["id"] for x in after["largeRegions"])
         assert held["private"]["mat"] >= 4 * 1024**2
         assert held["private"]["cpp"] >= 8 * 1024**2
         site = next(t for t in held["sites"] if t["bytes"] >= 8 * 1024**2)

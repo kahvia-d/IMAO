@@ -27,6 +27,7 @@ struct ItemTextureData {
 };
 
 
+struct MarkerCatalog;
 class DrawItemBase {
 public:
 	static void Initi();
@@ -87,6 +88,8 @@ public:
 	// nameId -> subscript in itemsTextureData. The vector is only ever appended to, so a subscript
 	// stays valid until the D3D device is recreated and both are cleared together.
 	static std::unordered_map<std::string, std::size_t> itemTextureIndex;
+    static std::shared_ptr<const MarkerCatalog> MarkerPoints(int sceneId);
+    // Category labels/metadata only. Positions are shared through MarkerPoints.
 	static json itemsJsonData_World;
 	static json itemsJsonData_Tethys;
 	static json itemsJsonData_Fabricatorium;

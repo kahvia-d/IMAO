@@ -856,6 +856,13 @@ void TerminateHandler() noexcept {
 __declspec(noinline) static void ProfileFixture(MemoryLifecycle::Recorder& recorder) {
     std::vector<unsigned char> buffer(8 * 1024 * 1024, 42);
     cv::Mat image(2048, 2048, CV_8U, cv::Scalar(5));
+    constexpr size_t bytes = 64 * 1024 * 1024;
+    auto* pages = static_cast<volatile unsigned char*>(
+        VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!pages) throw std::runtime_error("probe VirtualAlloc");
+    auto release = wil::scope_exit([&] { VirtualFree(const_cast<unsigned char*>(pages), 0, MEM_RELEASE); });
+    recorder.Probe("probe-committed");
+    for (size_t i = 0; i < bytes; i += 4096) pages[i] = 1;
     recorder.Probe("probe-held");
     if (buffer.back() != 42 || image.at<unsigned char>(0, 0) != 5) throw std::runtime_error("profile probe");
 }

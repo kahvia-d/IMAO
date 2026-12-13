@@ -901,7 +901,7 @@ private:
             const auto rows = SelectCandidateRows(*resources_, tileIndices, interrupted);
             const auto unique = UniqueFeatureRows(resources_->map, rows, interrupted);
             const auto reservation = ViewportCacheBudget::Reservation(unique.size(),
-                resources_->map.imgDescriptors.cols, sizeof(cv::KeyPoint), byteBudget);
+                resources_->map.imgDescriptors.cols, sizeof(cv::KeyPoint), byteBudget, OwnedFlannMatcher::TreeCount);
             if (reservation || (singleEntry && !unique.empty())) makeRoom(reservation);
             return MaterializeUniqueRows(resources_->map, unique, interrupted);
         }();

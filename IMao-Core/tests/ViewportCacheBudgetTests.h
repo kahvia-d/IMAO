@@ -17,4 +17,15 @@ void CheckViewportCacheBudget(Check check) {
     check(evict(3100, 2) == 1 && !cache.contains(4) && held == 2100, "actual index bytes and entry cap are enforced");
     check(evict(5900, 2) == 0 && held == 2100, "exact fit does not cause churn");
     check(ViewportCacheBudget::MakeRoom(cache,held,8001,0,1) == 1 && held == 0, "single entry mode replaces old storage");
+    // Two alternating windows from the 1440p run. Each fits the 48 MiB
+    // budget separately, but their descriptor matrices together do not.
+    constexpr size_t budget = 48 * 1024 * 1024;
+    cache.emplace(5, Entry{48211328, 4});
+    held = 48211328;
+    const auto incoming = ViewportCacheBudget::Reservation(70780, 128, 28, budget, 2);
+    check(incoming == 70780 * 540 &&
+        ViewportCacheBudget::MakeRoom(cache, held, incoming, budget, 16) == 1 && !held,
+        "two-tree large window frees the old 71703-row matcher before materialization");
+    check(!ViewportCacheBudget::Reservation(80000,128,28,budget,2),
+        "transient large window still preserves the warm cache");
 }

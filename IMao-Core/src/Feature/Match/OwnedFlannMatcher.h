@@ -11,6 +11,7 @@
 // without DescriptorCollection's merge copy or miniflann's features_clone.
 class OwnedFlannMatcher {
 public:
+    static constexpr int TreeCount = 2;
     explicit OwnedFlannMatcher(const cv::Mat& descriptors) : data_(descriptors) {
         CV_Assert(!data_.empty() && data_.type()==CV_32FC1 && data_.isContinuous());
         heldDescriptorBytes_=data_.total()*data_.elemSize();
@@ -18,7 +19,7 @@ public:
         try {
             const cvflann::Matrix<float> view(data_.ptr<float>(),data_.rows,data_.cols);
             // 使用 2 棵随机 KD-Tree 配合 SearchParams(32)：将冷启动建树耗时直接砍半，同时在固定 32 叶子预算下保持相近召回率。
-            index_=std::make_unique<cvflann::Index<cvflann::L2<float>>>(view,cvflann::KDTreeIndexParams(2));
+            index_=std::make_unique<cvflann::Index<cvflann::L2<float>>>(view,cvflann::KDTreeIndexParams(TreeCount));
             index_->buildIndex();
             heldIndexBytes_=static_cast<size_t>(index_->usedMemory());
             liveIndexBytes_.fetch_add(heldIndexBytes_,std::memory_order_relaxed);

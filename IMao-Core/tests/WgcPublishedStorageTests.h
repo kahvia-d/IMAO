@@ -6,6 +6,30 @@
 
 template<class Check>
 void TestWgcPublishedStorage(Check check) {
+    {
+        // After a slow consumer catches up, a full readback must not stay
+        // pinned for a whole map session at low capture rates.
+        WgcReadbackPool burst;
+        const cv::Size full{2560, 1440};
+        std::array<cv::Mat, 5> held;
+        for (int i = 0; i < 5; ++i) {
+            held[i] = burst.Acquire(full);
+            held[i].ptr()[0] = static_cast<uchar>(40 + i);
+        }
+        auto crop = held[0](cv::Rect{0, 0, 1, 1});
+        cv::Mat newest = held[4];
+        held = {};
+        const auto bytes = static_cast<size_t>(full.area()) * 4;
+        for (int i = 0; i < 16; ++i) {
+            auto next = burst.Acquire(full);
+            next.ptr()[0] = static_cast<uchar>(i);
+            newest = std::move(next);
+        }
+        std::cout << "WGC burst retained bytes=" << burst.RetainedBytes() << '\n';
+        check(burst.RetainedBytes() <= 3 * bytes && !burst.spills,
+            "surplus full readbacks retire within 16 captures when overlap drops");
+        check(crop.ptr()[0] == 40 && newest.ptr()[0] == 15, "trimming keeps the held crop and latest frame intact");
+    }
     WgcReadbackPool pool;
     WgcFrameDelivery reader;
     cv::Mat latest;
@@ -90,4 +114,21 @@ void BenchmarkWgcPublishedStorage(Check check, FrameStorage::Allocator& allocato
     auto baseline = run(false);
     const auto shared = run(true);
     check(baseline >= count && shared <= 5, "steady-state published readback allocation count is bounded by reader overlap");
+
+    // A repeating overlap just outside the short idle window must not
+    // continuously free and recreate full-size buffers.
+    FrameStorage::Scope scope(FrameStorage::Origin::CaptureBuffer);
+    const auto before = activity();
+    WgcReadbackPool burst;
+    for (int cycle = 0; cycle < 8; ++cycle) {
+        std::array<cv::Mat, 5> readers;
+        for (auto& frame : readers) frame = burst.Acquire(size);
+        readers = {};
+        for (int i = 0; i < 12; ++i) burst.Acquire(size);
+    }
+    const auto created = activity().created - before.created;
+    std::cout << "WGC repeating bursts allocations=" << created << '\n';
+    check(created <= 9 && !burst.spills, "recently retired slots adapt to periodic reader overlap");
+    for (int i = 0; i < 65; ++i) burst.Acquire(size);
+    check(burst.RetainedBytes() == size_t(size.area()) * 4, "adaptive history expires after sustained idle");
 }

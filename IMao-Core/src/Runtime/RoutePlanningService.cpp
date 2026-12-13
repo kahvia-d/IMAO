@@ -12,8 +12,7 @@
 #include "StructuredLogger.h"
 #include "../ImguiDraw/Items/DrawItemBase.h"
 #endif
-#include "../Coordinate/KuroMapCoordinates.h"
-#include "../Coordinate/locationCalculator/RelativeCoordinates.h"
+#include "MarkerCatalog.h"
 #include <bcrypt.h>
 #include <array>
 #include <atomic>
@@ -65,7 +64,7 @@ struct Runtime {
     std::string profile,tool="pan",message;
     bool deletionRecoveryPending=false;
     std::map<int,Draft> drafts;
-    std::unordered_map<int,std::unordered_map<std::string,ItemDatas>> catalog;
+    std::unordered_map<int,std::shared_ptr<const MarkerCatalog>> catalog;
     std::unordered_map<std::string,std::string> names;
     std::vector<ItemDatas> visible;
     std::unordered_set<std::string> visibleKeys,completed;
@@ -147,7 +146,8 @@ void StopNavigationLocked(){
 Draft& DraftLocked(){auto& r=R();if(!Scene::IsKnown(r.scene))throw std::runtime_error("请先打开大地图并完成识别");return r.drafts[r.scene];}
 std::optional<ItemDatas> ResolveLocked(int scene,const std::string& key){
     const auto sceneIt=R().catalog.find(scene);if(sceneIt==R().catalog.end())return {};
-    const auto it=sceneIt->second.find(key);return it==sceneIt->second.end()?std::optional<ItemDatas>{}:it->second;
+    const auto& points=sceneIt->second->byKey;
+    const auto it=points.find(key);return it==points.end()?std::optional<ItemDatas>{}:*it->second;
 }
 bool CompletedNow(int scene,const ItemDatas& item){return DrawItemBase::IsPointCompleted(Scene::SceneIdToName(scene),item);}
 bool GapFillAllows(int scene,const ItemDatas& item){
@@ -874,15 +874,8 @@ void BuildCatalogLocked(){
     for(std::size_t i=0;i<sources.size();++i){const int scene=static_cast<int>(i+1);if(!sources[i]->is_array())continue;
         for(const auto& category:*sources[i]){
             const auto nameId=category.value("id","");r.names[nameId]=category.value("name",nameId);
-            for(const auto& p:category.value("location",Json::array())){
-                const auto coordinate=KuroPositionToGameCoordinates(p.at("x").get<double>(),p.at("y").get<double>());
-                ItemDatas item{p.at("id").get<std::string>(),nameId,{},RelativeCoordinates::IdentifyCoordToROC(coordinate,scene),false};
-                item.layer.stateId=p.value("stateId",Scene::Find(scene)->kuroStateId);if(item.layer.stateId<=0)item.layer.stateId=Scene::Find(scene)->kuroStateId;
-                item.layer.countryId=p.value("countryId",0);
-                const auto text=[&](const char* key){return !p.contains(key)||p.at(key).is_null()?std::string{}:p.at(key).is_string()?p.at(key).get<std::string>():p.at(key).dump();};
-                item.layer.floorId=text("floorId");item.layer.level=text("level");r.catalog[scene][AutoRoute::Key(item)]=std::move(item);
-            }
         }
+        if (auto points = DrawItemBase::MarkerPoints(scene)) r.catalog.emplace(scene,std::move(points));
     }
 }
 }
@@ -926,9 +919,9 @@ void RoutePlanningService::Initialize(){
             auto& runtime=R();const auto sceneIt=runtime.catalog.find(scene);
             if(sceneIt==runtime.catalog.end())return {};
             const ItemDatas* best=nullptr;double bestDistance=0;
-            for(const auto& [key,item]:sceneIt->second){
-                const double distance=std::hypot(item.itemMapROC.x-position.x,item.itemMapROC.y-position.y);
-                if(!best||distance<bestDistance){best=&item;bestDistance=distance;}
+            for(const auto& [key,item]:sceneIt->second->byKey){
+                const double distance=std::hypot(item->itemMapROC.x-position.x,item->itemMapROC.y-position.y);
+                if(!best||distance<bestDistance){best=item;bestDistance=distance;}
             }
             // The caller applies the tolerance; this only answers "which point is closest".
             return best?*best:std::optional<ItemDatas>{};
@@ -970,7 +963,7 @@ void RoutePlanningService::Shutdown(){
     auto& r=R();{std::scoped_lock lock(r.mutex);if(!r.ready)return;r.stopping=true;InvalidateLocked();r.wake.notify_all();r.autoWake.notify_all();}
     if(r.worker.joinable())r.worker.join();
     if(r.autoWorker.joinable())r.autoWorker.join();
-    {std::scoped_lock lock(r.mutex);r.ready=false;r.enabled=false;r.runRequested=false;}SetEventCallback({});
+    {std::scoped_lock lock(r.mutex);r.ready=false;r.enabled=false;r.runRequested=false;r.catalog.clear();}SetEventCallback({});
 }
 void RoutePlanningService::SetEventCallback(std::function<void(const Json&)> callback){std::scoped_lock lock(R().eventMutex);R().callback=std::move(callback);}
 Json RoutePlanningService::Snapshot(){std::scoped_lock lock(R().mutex);return SnapshotLocked();}

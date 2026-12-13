@@ -73,19 +73,40 @@ public:
             slots_ = {};
             size_ = size;
         }
-        ++tick_;
+        // Large readbacks can consume 14 MiB per slot. Retire surplus slots
+        // after a short run of unused captures, never while a reader holds
+        // one. Keep the longer history for inexpensive packed HUD buffers.
+        constexpr unsigned longGrace = 60;
+        const unsigned idleLimit = size.area() >= 1024 * 1024 ? 8 : longGrace;
+        Slot* empty = nullptr;
         Slot* writable = nullptr;
         for (auto& slot : slots_) {
             auto& mat = slot.pixels;
-            if (!mat.empty() && (!mat.u || CV_XADD(&mat.u->refcount, 0) != 1)) continue;
+            if (mat.empty()) {
+                if (slot.recentlyRetired) --slot.recentlyRetired;
+                if (!empty) empty = &slot;
+                continue;
+            }
+            if (!mat.u || CV_XADD(&mat.u->refcount, 0) != 1) {
+                slot.idle = 0;
+                continue;
+            }
             if (!writable) writable = &slot;
-            else if (tick_ - slot.used > 60) mat.release();
+            else if (++slot.idle >= (slot.recurring ? longGrace : idleLimit)) {
+                mat.release();
+                slot.recentlyRetired = longGrace;
+            }
         }
+        // Reuse an existing allocation even if an earlier slot was retired.
+        if (!writable) writable = empty;
         if (!writable) {
             ++spills;
             return cv::Mat(size, CV_8UC4);
         }
-        writable->used = tick_;
+        // A quick refill means readers periodically need this slot. Give
+        // that slot a longer grace period until the overlap subsides.
+        if (writable->pixels.empty()) writable->recurring = writable->recentlyRetired != 0;
+        writable->idle = 0;
         writable->pixels.create(size, CV_8UC4);
         return writable->pixels;
     }
@@ -102,10 +123,13 @@ public:
     std::uint64_t spills = 0;
 
 private:
-    struct Slot { cv::Mat pixels; std::uint64_t used = 0; };
+    struct Slot {
+        cv::Mat pixels;
+        unsigned idle = 0, recentlyRetired = 0;
+        bool recurring = false;
+    };
     std::array<Slot, 5> slots_;
     cv::Size size_;
-    std::uint64_t tick_ = 0;
 };
 
 // Owned by one capture loop. Call Read under the producer's frame mutex.

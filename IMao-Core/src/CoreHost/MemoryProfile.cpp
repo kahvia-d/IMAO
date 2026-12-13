@@ -189,6 +189,14 @@ struct Site { uint64_t bytes = 0, resident = 0, oldestMs = 0, count = 0; Stack s
 std::map<Stack, unsigned> siteIds; // used only by the recorder thread after startup
 std::filesystem::path output;
 struct Span { Addr start, end; Site* site; size_t matOrigin = 0; };
+// Track commitment separately from first touch. Keys never leave the process.
+// An ID represents matching VirtualQuery ranges in consecutive samples, not
+// proof that an allocator did not reuse the same address between samples.
+struct LargeRegion {
+    std::array<Addr, 3> key;
+    DWORD protection;
+    uint64_t resident, mat, cpp, heap, unknown;
+};
 struct Partition {
     uint64_t mat = 0, cpp = 0, heapBusy = 0, heapFree = 0, probe = 0, executable = 0;
     uint64_t unknownSmall = 0, unknownLarge = 0, privateResident = 0;
@@ -196,6 +204,25 @@ struct Partition {
     FrameStorage::OriginBytes matOwners{};
     DWORD heapCount = 0, heapHandles = 0;
     size_t errors = 0, overlaps = 0;
+    std::array<LargeRegion, 128> largeRanges{};
+    size_t largeCount = 0, omittedLarge = 0;
+    Json LargeRegions() const {
+        // As with siteIds, only the sampling thread calls this method.
+        static std::map<std::array<Addr, 3>, uint64_t> previous;
+        static uint64_t nextId = 0;
+        decltype(previous) current;
+        auto records = Json::array();
+        for (size_t i = 0; i < largeCount; ++i) {
+            const auto& r = largeRanges[i];
+            const auto last = previous.find(r.key);
+            const auto id = last == previous.end() ? ++nextId : last->second;
+            current.emplace(r.key, id);
+            records.push_back({{"id", id}, {"committed", r.key[2]}, {"protect", r.protection},
+                {"resident", r.resident}, {"unknown", r.unknown}, {"mat", r.mat}, {"cpp", r.cpp}, {"heap", r.heap}});
+        }
+        previous.swap(current);
+        return records;
+    }
     std::vector<Span> known;
     size_t pos = 0;
     unsigned heapPos = 0;
@@ -281,9 +308,18 @@ struct Partition {
                 ++regions;
                 largestRegion = (std::max)(largestRegion, static_cast<uint64_t>(r.RegionSize));
             }
+            const auto wasResident = privateResident, wasMat = mat, wasCpp = cpp;
+            const auto wasHeap = heapBusy + heapFree, wasUnknown = unknownLarge;
             while (i < count && pages[i] < end) {
                 if (own) Page(pages[i], walk, (r.Protect & 0xf0) != 0, r.RegionSize >= 1024 * 1024, heapRoot);
                 ++i;
+            }
+            if (own && r.RegionSize >= 8 * 1024 * 1024) {
+                if (largeCount < largeRanges.size()) {
+                    largeRanges[largeCount++] = {{reinterpret_cast<Addr>(r.AllocationBase), base, r.RegionSize},
+                        r.Protect, privateResident - wasResident, mat - wasMat, cpp - wasCpp,
+                        heapBusy + heapFree - wasHeap, unknownLarge - wasUnknown};
+                } else ++omittedLarge;
             }
             base = end;
         }
@@ -403,6 +439,7 @@ void Capture(nlohmann::json& row, const FrameStorage::Allocator& allocator,
         {"allocated", work.total}, {"freed", work.returned}, {"changedBytes", changed}, {"overlaps", p.overlaps},
         {"heapCount", p.heapCount}, {"otherHeapHandlesLocated", p.heapHandles}, {"privateReserved", p.privateReserved}, {"heapWalkError", walk.error}, {"heapWalkUs", walk.us}, {"heapBlocks", walk.count},
         {"privateCommit", p.privateCommitted}, {"privateRegions", p.regions}, {"largestRegion", p.largestRegion},
+        {"largeRegions", p.LargeRegions()}, {"omittedLargeRegions", p.omittedLarge},
         {"privateResident", p.privateResident}, {"queryErrors", p.errors}, {"sites", std::move(top)}, {"otherSites", other},
         {"private", {{"mat", p.mat}, {"cpp", p.cpp}, {"heapBusy", p.heapBusy}, {"heapFree", p.heapFree},
             {"otherHeapRoots", p.otherHeapRoots}, {"profiler", p.probe}, {"executable", p.executable}, {"unclassifiedLarge", p.unknownLarge},
