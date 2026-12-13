@@ -14,18 +14,28 @@
 class OwnedFlannMatcher {
 public:
     static constexpr int TreeCount = 2;
-    explicit OwnedFlannMatcher(const cv::Mat& descriptors) : data_(descriptors) {
+    explicit OwnedFlannMatcher(const cv::Mat& descriptors, std::function<void()> checkpoint = {})
+        : data_(descriptors), buildCheckpoint_(std::move(checkpoint)) {
         CV_Assert(!data_.empty() && data_.type()==CV_32FC1 && data_.isContinuous());
+        const auto rng = cv::theRNG().state;
         heldDescriptorBytes_=data_.total()*data_.elemSize();
         liveDescriptorBytes_.fetch_add(heldDescriptorBytes_,std::memory_order_relaxed);
         try {
             const cvflann::Matrix<float> view(data_.ptr<float>(),data_.rows,data_.cols);
             // 使用 2 棵随机 KD-Tree 配合 SearchParams(32)：将冷启动建树耗时直接砍半，同时在固定 32 叶子预算下保持相近召回率。
-            index_=std::make_unique<ViewportFlann::Index>(view,cvflann::KDTreeIndexParams(TreeCount));
+            ViewportFlann::Distance distance;
+#if defined(_M_X64) || defined(__SSE2__)
+            if (buildCheckpoint_) distance.buildCheckpoint = &buildCheckpoint_;
+#endif
+            index_=std::make_unique<ViewportFlann::Index>(view,cvflann::KDTreeIndexParams(TreeCount),distance);
             index_->buildIndex();
+            buildCheckpoint_ = {};
             heldIndexBytes_=static_cast<size_t>(index_->usedMemory());
             liveIndexBytes_.fetch_add(heldIndexBytes_,std::memory_order_relaxed);
         } catch (...) {
+            // An incomplete tree must not make the next request's random
+            // splits depend on how far the cancelled worker happened to get.
+            cv::theRNG().state = rng;
             index_.reset();
             liveDescriptorBytes_.fetch_sub(heldDescriptorBytes_,std::memory_order_relaxed);
             throw;
@@ -85,5 +95,6 @@ private:
     inline static std::atomic_size_t liveDescriptorBytes_{0}, liveIndexBytes_{0};
     size_t heldDescriptorBytes_=0, heldIndexBytes_=0;
     cv::Mat data_;
+    std::function<void()> buildCheckpoint_;
     std::unique_ptr<ViewportFlann::Index> index_;
 };

@@ -4,6 +4,7 @@
 #include "ViewportWorkerPool.h"
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <thread>
 #if defined(_M_X64) || defined(__SSE2__)
@@ -16,6 +17,11 @@ namespace ViewportFlann {
 // OpenCV's L2<float> adds four squares from left to right, then adds the
 // group to the total. Compute four groups in parallel, never reassociate.
 struct Distance : cvflann::L2<float> {
+    // FLANN copies the distance into the index. Only candidate builds install
+    // a checkpoint. The vocabulary and query traversals never call it.
+    const std::function<void()>* buildCheckpoint = nullptr;
+    unsigned splits = 0;
+
     float operator()(const float* a, const float* b, std::size_t length, float cutoff = -1) const {
         if (length != 128 || cutoff > 0)
             return cvflann::L2<float>::operator()(a, b, length, cutoff);
@@ -88,6 +94,8 @@ namespace cvflann {
 template<>
 inline void KDTreeIndex<ViewportFlann::Distance>::meanSplit(
     int* rows, int count, int& split, int& dimension, float& pivot) {
+    if (distance_.buildCheckpoint && ((distance_.splits++ & 511u) == 0 || count >= 4096))
+        (*distance_.buildCheckpoint)();
     ViewportFlann::Moments(dataset_, rows, (std::min)(int(SAMPLE_MEAN) + 1, count), mean_, var_);
     dimension = selectDivision(var_);
     pivot = mean_[dimension];

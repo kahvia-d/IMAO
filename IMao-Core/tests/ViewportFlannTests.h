@@ -107,6 +107,38 @@ void CheckViewportFlann(Expect expect) {
             }
         }
     }
+#if defined(_M_X64) || defined(__SSE2__)
+    {
+        cv::Mat train(16384, 128, CV_32F);
+        cv::RNG(892).fill(train, cv::RNG::UNIFORM, -0.25f, 0.25f);
+        const auto seed = cv::theRNG().state;
+        const auto descriptors = OwnedFlannMatcher::LiveDescriptorBytes();
+        const auto indices = OwnedFlannMatcher::LiveIndexBytes();
+        struct CancelBuild {};
+        unsigned visits = 0;
+        try {
+            OwnedFlannMatcher partial(train, [&] { if (++visits == 12) throw CancelBuild{}; });
+        } catch (const CancelBuild&) {}
+        expect(visits == 12 && cv::theRNG().state == seed &&
+            OwnedFlannMatcher::LiveDescriptorBytes() == descriptors && OwnedFlannMatcher::LiveIndexBytes() == indices,
+            "aborted viewport tree releases ownership and rolls back partial split randomness");
+        const auto queries = train.rowRange(0, 64);
+        std::vector<std::vector<cv::DMatch>> actual, reference;
+        OwnedFlannMatcher resumed(train, [&] { ++visits; });
+        resumed.knnMatch(queries, actual, 2);
+        const auto after = cv::theRNG().state;
+        cv::theRNG().state = seed;
+        OwnedFlannMatcher clean(train);
+        clean.knnMatch(queries, reference, 2);
+        bool same = visits > 12 && after == cv::theRNG().state && actual.size() == reference.size();
+        for (size_t i = 0; same && i < actual.size(); ++i) {
+            same = actual[i].size() == 2 && reference[i].size() == 2;
+            for (int n = 0; same && n < 2; ++n)
+                same = actual[i][n].trainIdx == reference[i][n].trainIdx && actual[i][n].distance == reference[i][n].distance;
+        }
+        expect(same, "fresh search after aborted build matches uninterrupted tree IDs, distances and RNG");
+    }
+#endif
     cv::theRNG().state = saved;
     expect(sameDistances, "viewport L2 preserves OpenCV's exact sum on unaligned input");
     expect(sameCandidates, "viewport candidate pairs and distances equal seeded OpenCV at the same tree count");

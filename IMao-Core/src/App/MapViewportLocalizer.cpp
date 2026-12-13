@@ -171,8 +171,8 @@ public:
     bool Submit(MapViewportLocalizationRequest request) {
         std::scoped_lock lock(mutex_);
         if (!ready_) return false;
-        // Superseded work stops at the next checkpoint. An OpenCV index build
-        // itself is indivisible; its eventual result is still guarded by epoch.
+        // Checkpoints bound work after cancellation. Epoch still guards
+        // publication if cancellation races with the last checkpoint.
         ++epoch_;
         result_.reset();
         request_ = std::move(request);
@@ -1048,7 +1048,9 @@ private:
         if (interrupted()) throw SearchInterrupted{};
         {
             FrameStorage::Scope owner(FrameStorage::Origin::ViewportMatcher);
-            cache.matcher = std::make_unique<OwnedFlannMatcher>(cache.candidates.imgDescriptors);
+            cache.matcher = std::make_unique<OwnedFlannMatcher>(cache.candidates.imgDescriptors, [&] {
+                if (interrupted()) throw SearchInterrupted{};
+            });
         }
         ++costs.builds;
         costs.buildMs += ElapsedMilliseconds(buildStart);
