@@ -92,6 +92,8 @@ public:
 
 // Marker callbacks run on game threads. Wake the UI for interactive requests only.
 // Keep the newest request per kind, never a growing history of gameplay.
+// NotifyNearby has already logged markerNearbyNotice in the core. The shell
+// only mirrors that diagnostic, so do not start it or queue a stale notice.
 class Requests {
     std::mutex mutex;
     std::deque<Json> requests;
@@ -101,7 +103,7 @@ public:
         auto type = value.value("type", "");
         if (type != "markerSelected" && type != "markerCandidates" && type != "markerGuideShortcut" &&
             type != "markerMapToolsRequested" && type != "markerAutoReplanRequested" &&
-            type != "markerGapFillRequested" && type != "markerNearbyNotice" &&
+            type != "markerGapFillRequested" &&
             type != "markerBackgroundGamepad" && type != "markerServiceFailure") return;
         std::scoped_lock lock(mutex);
         std::erase_if(requests, [&](const Json& r) { return r.value("type", "") == type; });

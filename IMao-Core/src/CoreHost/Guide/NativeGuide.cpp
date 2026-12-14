@@ -5,6 +5,7 @@
 #include "GuideWindow.h"
 #include "../../DLL_API.h"
 #include "../../ImguiDraw/Items/DrawItemBase.h"
+#include "../../ImguiDraw/InteractiveInterface/Notification.h"
 #include "../../ImguiDraw/Items/DrawItemOnMinMap.h"
 #include "../../Runtime/MarkerGuideProtocol.h"
 #include "../../Runtime/RoutePlanningService.h"
@@ -112,6 +113,13 @@ public:
         return std::exchange(result,std::nullopt);
     }
 };
+}
+
+bool CanReportEmptyRoute(const Json& target, const Json& request) {
+    const auto profile=Text(request,"profileId");
+    if (profile.empty() || Text(target,"profileId")!=profile || !target.contains("selection")) return false;
+    const auto status=Text(target,"navigationStatus");
+    return status=="paused" || status=="finished";
 }
 
 struct NativeGuide::State {
@@ -266,7 +274,13 @@ struct NativeGuide::State {
         auto target=Target(event);
         if (Guiding(target) && Text(target,"profileId")==Text(event,"profileId"))
             Open(target.at("selection"),pad);
-        else fallback(event); // Preserve the existing combined empty / unavailable notice.
+        else if (CanReportEmptyRoute(target,event) && Text(event,"profileId")==DrawItemBase::MarkerProfile() &&
+                 RuntimeStatus::Snapshot().coreState=="running") {
+            // Keyboard: verified guide-empty above. Controller: the foreground
+            // shortcut comes from the core's empty-range route fallback.
+            Notification::AddError(NotificationDatas("附近没有未完成点位，也没有正在导航的路线目标。",4));
+            StructuredLogger::Record("info","guide","native-empty-route",pad?"gamepad":"desktop");
+        } else fallback(event);
     }
     void Save(bool value) {
         if (!Current() || card->expanded || card->completed==value) return;

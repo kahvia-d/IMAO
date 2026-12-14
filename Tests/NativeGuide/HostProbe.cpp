@@ -129,6 +129,24 @@ int wmain(int argc, wchar_t** argv) try {
     std::cout<<"private KiB closed12="<<Memory()<<" GDI delta="<<dg<<" USER delta="<<du<<std::endl;
     Check(dg<=1 && du<=1 && WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT,
         "repeated openings leaked handles or woke shell");
+    const Json shortcut={{"type","markerGuideShortcut"},{"profileId","one"}};
+    Json target={{"profileId","one"},{"navigationStatus","paused"},{"selection",nullptr}};
+    Check(guide::CanReportEmptyRoute(target,shortcut),"empty route after verified nearby miss");
+    target["selection"]=point;
+    Check(guide::CanReportEmptyRoute(target,shortcut),"paused target cannot open a guide");
+    for (auto status : {"waitingForLocation","navigating","unknown"}) {
+        target["navigationStatus"]=status;
+        Check(!guide::CanReportEmptyRoute(target,shortcut),"never mask live or unrecognized navigation");
+    }
+    target["navigationStatus"]="finished"; target["selection"]=nullptr;
+    Check(guide::CanReportEmptyRoute(target,shortcut),"finished empty route");
+    target["profileId"]="two";
+    Check(!guide::CanReportEmptyRoute(target,shortcut) && !guide::CanReportEmptyRoute(Json::object(),shortcut),
+        "stale notebook and failed lookups must not produce a route notice");
+    DrawItemBase::NotifyNearby("完成范围内没有符合当前筛选的未完成点位。","complete-empty");
+    pump(40);
+    Check(WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT && requests.Take().empty(),
+        "diagnostic notice must not wake the shell or replay later");
     relay.Publish({{"type","markerCandidates"},{"intent","guide"},{"total",2}});
     Check(WaitForSingleObject(requests.wake.get(),0)==WAIT_OBJECT_0 && requests.Take().size()==1,"multiple choices");
     h=open();

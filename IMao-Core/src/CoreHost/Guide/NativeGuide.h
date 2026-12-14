@@ -5,6 +5,10 @@
 #include <nlohmann/json.hpp>
 
 namespace guide {
+// Require a verified reply from the same notebook. Missing route data or
+// a failed lookup is not evidence that navigation has stopped.
+bool CanReportEmptyRoute(const nlohmann::json& target, const nlohmann::json& request);
+
 // Only the tray owner pumps or renders the guide. Game callbacks and the verified
 // controller channel just enqueue events; they never wait for a window, disk or HTTP.
 class NativeGuide {
