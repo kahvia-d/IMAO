@@ -427,6 +427,8 @@ $report | ConvertTo-Json -Depth 12 | Set-Content "$origin/verified-k035.json" -E
 
 最终核心的黯原截图 `shard-final-1` 至 `shard-final-3` 均通过。无提示冷恢复每轮 3 次尝试，提示复核为场景 7、8 内点，位置距参考约 1.50 地图像素。旧测试客户端未替换，不能将以上离线数据当作新的游戏采集。
 
+对 `64e24b4` 再跑同进程、同工作线程的独立捕获探针 `IMaoWgcLifecycleProbe.exe --persistent`，原始记录见 `out/perf-monitor/viewport-fresh-20261214/wgc-final-session.log`。10 次停止时追踪的截图字节和两项 DXGI 用量均为零。首轮停止到第十轮停止，工作集 68.54 → 73.70 MiB，私有提交 40.60 → 43.67 MiB，句柄 310 → 337，每轮增加 3 个。末轮空闲 5 秒后仍有 337 个句柄。此前仅创建窗口捕获项和帧池的对照也能复现增长。句柄归属仍需查证，独立探针无法证明完整应用停止时已释放所有截图引用。
+
 ## 接下来的验证顺序
 
 1. 在允许刷新测试树后，先用默认方案同进程连续三轮开关图和启停探索。同步核查 `capture-storage-stopped`、`handles`、私有驻留、提交、文件映射、64 MiB 未知区域和图形设备。独立采集探针没有覆盖应用中的所有读者。750 MiB 的双进程峰值目标仍未验证。
