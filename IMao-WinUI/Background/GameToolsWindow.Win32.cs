@@ -12,13 +12,11 @@ internal sealed partial class GameToolsWindow
     private readonly Dictionary<string,nint> images = new(StringComparer.OrdinalIgnoreCase);
     private nint imaging, edit, editFont, backgroundBrush;
     private double scale = 1;
-    private int width, height, gridTop, cellWidth, cellHeight, hover = -1;
+    private int width, height, fontPixels, hover = -1;
     private string? pressed;
     private bool syncing;
     private Rect position;
     private int S(int value) => (int)Math.Round(value*scale);
-    private bool HasEditor => !returnFailed && CanvasTool == "pan" && prompt == null && Page is "filter" or "routes";
-
     private void CreatePanel()
     {
         if (active != null) throw new InvalidOperationException("已有工具台窗口");
@@ -30,15 +28,15 @@ internal sealed partial class GameToolsWindow
         active = this;
         int round = 2;
         DwmSetWindowAttribute(Handle,33,ref round,4);
-        edit = CreateWindowExW(0,"EDIT","",0x40800080,0,0,1,1,Handle,101,cls.Instance,0);
+        edit = CreateWindowExW(0,"EDIT","",0x40000080,0,0,1,1,Handle,101,cls.Instance,0);
         if (edit==0) { Close(); throw new InvalidOperationException("无法创建输入框"); }
         SendMessageW(edit,0xc5,80,0);
-        backgroundBrush = CreateSolidBrush(Color(0x171f2e));
+        backgroundBrush = CreateSolidBrush(Color(0x181f2c));
     }
     public void Close()
     {
         if (IsClosed) return;
-        filters.SelectionChanged -= FilterChanged;
+        filters.Changed -= FilterChanged;
         var old = Handle;
         Handle = 0;
         active = null;
@@ -66,43 +64,87 @@ internal sealed partial class GameToolsWindow
         if (!ClientToScreen(game,ref p) || rect.Right<100 || rect.Bottom<100) return false;
         var oldScale=scale;
         scale=Math.Min(OverlayUiScale.Effective(GetDpiForWindow(game),rect.Right,rect.Bottom,core.Configuration.ToolsScalePercent),
-            Math.Min(rect.Right/480.0,rect.Bottom/340.0));
-        columns = Page=="home" ? 2 : Page=="routes" || prompt!=null ? 3 : 4;
-        if (CanvasTool!="pan" || returnFailed) columns=1;
-        var compact = prompt!=null || Page=="home" || columns==1;
-        width=Math.Min(S(compact ? 620 : 980),rect.Right-S(32));
-        if (width<S(770) && !compact) columns=2;
-        cellWidth=(width-S(32))/columns;
-        cellHeight=S(Page=="home"?79:60);
-        gridTop=S(HasEditor ? 130 : 88);
-        lines=Math.Clamp((entries.Count+columns-1)/columns,1,
-            Math.Max(1,Math.Min(8,(rect.Bottom-gridTop-S(112))/cellHeight)));
-        height=gridTop+lines*cellHeight+S(56);
-        var next=new Rect(p.X+(rect.Right-width)/2,p.Y+rect.Bottom-S(24)-height,width,height);
+            Math.Min(rect.Right/480.0,rect.Bottom/420.0));
+        (width,height,int bottomInset)=GameToolPages.Measure(prompt!=null?"home":Page,CanvasTool,rect.Right,rect.Bottom,scale);
+        if (prompt!=null) height=Math.Min(S(310),rect.Bottom-bottomInset);
+        var next=new Rect(p.X+(rect.Right-width)/2,p.Y+rect.Bottom-bottomInset-height,width,height);
         bool changed=position!=next || scale!=oldScale;
+        if (!changed && !layoutDirty) return false;
+        Arrange();
         if (changed)
         {
-            if (!SetWindowPos(Handle,-1,next.X,next.Y,width,height,0x10)) throw new InvalidOperationException("无法放置工具台");
             position=next;
-            GeometryChanged?.Invoke();
-            Select(selected);
+            if (!IsAnimating) ApplyBounds(next);
         }
-        if (HasEditor)
+        Select(selected);
+        return changed;
+    }
+    // Bounds here are x,y,width,height, like SetWindowPos, not a screen RECT.
+    private void ApplyBounds(Rect bounds)
+    {
+        if (!SetWindowPos(Handle,-1,bounds.X,bounds.Y,bounds.Right,bounds.Bottom,0x10))
+            throw new InvalidOperationException("无法放置工具台");
+        GeometryChanged?.Invoke();
+    }
+    public async Task AnimateAsync(bool expanding,CancellationToken token)
+    {
+        if (IsClosed || !SystemParametersInfoW(0x1042,0,out var enabled,0) || enabled==0) return;
+        IsAnimating=true;
+        ShowWindow(edit,0);
+        var start=Environment.TickCount64;
+        try
         {
-            if (changed || editFont==0)
+            while (!IsClosed)
             {
+                token.ThrowIfCancellationRequested();
+                double t=Math.Min(1,(Environment.TickCount64-start)/(expanding?180.0:160.0));
+                double progress=expanding ? 1-Math.Pow(1-t,3) : Math.Pow(1-t,3);
+                int span=S(56);
+                int w=span+(int)Math.Round((width-span)*progress), h=span+(int)Math.Round((height-span)*progress);
+                ApplyBounds(new(position.X+(width-w)/2,position.Y+height-h,w,h));
+                Draw();
+                if (t>=1) break;
+                await Task.Delay(16,token);
+            }
+        }
+        finally
+        {
+            IsAnimating=false;
+            if (!IsClosed && expanding) { ApplyBounds(position); PlaceEditor(); Draw(); }
+        }
+    }
+    private void ActivateEditor()
+    {
+        PlaceEditor(true);
+        SetFocus(edit);
+    }
+    private void PlaceEditor(bool activate=false)
+    {
+        var r=Visible(editor);
+        if (IsClosed) return;
+        string text=Filtering?query:HandRouteName;
+        bool show=!IsAnimating && editor.W>0 && (editor.Pinned || r.Y>=clipTop && r.Bottom<=limit) &&
+            (activate || GetFocus()==edit || text.Length!=0);
+        if (show)
+        {
+            if (editFont==0 || fontPixels!=S(14))
+            {
+                fontPixels=S(14);
                 var font=Font(14,false);
                 SendMessageW(edit,0x30,font,1);
                 if (editFont!=0) DeleteObject(editFont);
                 editFont=font;
-                SetWindowPos(edit,0,S(125),S(86),width-S(150),S(31),0x14);
             }
-            string text=Page=="filter"?query:HandRouteName;
-            if (EditText()!=text) { syncing=true; SetWindowTextW(edit,text); syncing=false; }
+            SetWindowPos(edit,0,S(r.X+9),S(r.Y+(r.H-20)/2),S(r.W-(Filtering && query.Length>0?40:18)),S(20),0x14);
+            if (EditText()!=text)
+            {
+                syncing=true;
+                try { SetWindowTextW(edit,text); }
+                finally { syncing=false; }
+            }
             SendMessageW(edit,0xcf,Page=="routes" && state.HandEditingRouteId.Length>0?1:0,0);
         }
-        if (HasEditor!=IsWindowVisible(edit)) ShowWindow(edit,HasEditor?4:0);
-        return changed;
+        if (show!=IsWindowVisible(edit)) ShowWindow(edit,show?4:0);
     }
     private string EditText()
     {
@@ -113,12 +155,28 @@ internal sealed partial class GameToolsWindow
     private int Hit(nint at)
     {
         int x=unchecked((short)at), y=unchecked((short)(at>>16));
-        if (x>=width-S(65) && y>=S(10) && y<=S(53)) return -2;
-        if (x<S(16) || x>=S(16)+cellWidth*columns || y<gridTop || y>=gridTop+lines*cellHeight || columns==0) return -1;
-        var index=((y-gridTop)/cellHeight+first)*columns+(x-S(16))/cellWidth;
-        return index<entries.Count?index:-1;
+        bool Inside(Slot r) => x>=S(r.X) && x<S(r.End) && y>=S(r.Y) && y<S(r.Bottom);
+        if (Inside(close)) return -2;
+        if (Inside(back)) return -3;
+        if (!Filtering && editor.W>0 && y>=S(clipTop) && y<S(limit) && Inside(Visible(editor))) return -4;
+        for (int i=slots.Length-1;i>=0;i--)
+        {
+            var r=Visible(slots[i]);
+            if (r.W>0 && (r.Pinned || y>=S(clipTop) && y<S(limit)) && Inside(r)) return i;
+        }
+        return -1;
     }
-    private string? At(int hit) => hit==-2?"back":hit>=0?entries.ElementAtOrDefault(hit)?.Key:null;
+    private string? At(int hit) => hit switch
+    {
+        -2=>"close", -3=>"back", >=0=>entries.ElementAtOrDefault(hit)?.Key, _=>null
+    };
+    private void Wheel(int direction)
+    {
+        scroll=Math.Clamp(scroll+direction*(Filtering && groupPage.Length==0?96:48),0,maxScroll);
+        hover=-1; pressed=null;
+        PlaceEditor();
+        Draw();
+    }
     private void Draw() { if (!IsClosed) InvalidateRect(Handle,0,false); }
 
     private static nint Dispatch(nint h,uint msg,nint w,nint l)
@@ -134,10 +192,14 @@ internal sealed partial class GameToolsWindow
                 case 0x318: self.Paint(w); return 0;
                 case 0x14: return 1;
                 case 0x10: _=self.InvokeAsync("close");return 0;
-                case 0x133:
-                    SetTextColor(w,Color(0xf2efe9)); SetBkColor(w,Color(0x171f2e));return self.backgroundBrush;
+                case 0x138: case 0x133:
+                    SetTextColor(w,Color(0xf2efe9)); SetBkColor(w,Color(0x181f2c));return self.backgroundBrush;
+                case 0x111 when l==self.edit && (w>>16)==0x200:
+                    if (self.EditText().Length==0) ShowWindow(self.edit,0);
+                    self.Draw();
+                    return 0;
                 case 0x111 when l==self.edit && (w>>16)==0x300 && !self.syncing:
-                    if (self.Page=="filter") { self.query=self.EditText(); self.Render(true); }
+                    if (self.Filtering) { self.query=self.EditText(); self.groupPage=""; self.Render(true); }
                     else self.name=self.EditText();
                     return 0;
                 case 0x200:
@@ -145,7 +207,11 @@ internal sealed partial class GameToolsWindow
                     if (self.hover!=hit) { self.hover=hit; self.Draw(); }
                     return 0;
                 case 0x201:
-                    SetFocus(h); self.pressed=self.At(self.Hit(l)); SetCapture(h);return 0;
+                    SetFocus(h);
+                    if (self.Hit(l)==-4 && self.CanInteract) { self.ActivateEditor(); return 0; }
+                    self.pressed=self.At(self.Hit(l));
+                    SetCapture(h);
+                    return 0;
                 case 0x215: self.pressed=null;return 0;
                 case 0x202:
                     var index=self.Hit(l); var key=self.pressed;
@@ -157,7 +223,7 @@ internal sealed partial class GameToolsWindow
                         _=self.InvokeAsync(key);
                     }
                     return 0;
-                case 0x20a: self.Select(self.selected+self.columns*((short)(w>>16)>0?-1:1));return 0;
+                case 0x20a: self.Wheel((short)(w>>16)>0?-1:1);return 0;
                 case 0x100:
                     if ((w==13 || w==27) && (l&(1<<30))!=0) return 0;
                     var action=(int)w switch {13=>GamepadAction.Accept,27=>GamepadAction.Back,37=>GamepadAction.Left,
@@ -177,7 +243,7 @@ internal sealed partial class GameToolsWindow
     }
 
     private static uint Color(uint rgb) => ((rgb&255)<<16)|(rgb&0xff00)|(rgb>>16);
-    private nint Font(int size,bool bold) => CreateFontW(-S(size),0,0,0,bold?600:400,0,0,0,1,0,0,5,0,"Microsoft YaHei UI");
+    private nint Font(int size,bool bold) => CreateFontW(-S(size),0,0,0,bold?600:400,0,0,0,1,0,0,4,0,"Microsoft YaHei UI");
     private void Paint(nint target)
     {
         if (width<=0 || height<=0 || target==0) return;
@@ -190,60 +256,149 @@ internal sealed partial class GameToolsWindow
             throw new InvalidOperationException("无法创建工具台画布");
         }
         var original=SelectObject(dc,bitmap);
-        var headline=Font(20,true); var normal=Font(15,true); var small=Font(12,false);
-        var oldFont=SelectObject(dc,headline);
+        Dictionary<(int,bool),nint> fonts=[];
+        var oldFont=SelectObject(dc,GetStockObject(17));
         SelectObject(dc,GetStockObject(8)); SelectObject(dc,GetStockObject(18)); SetBkMode(dc,1);
-        void Box(int x,int y,int right,int bottom,uint color,int radius=0)
+        const uint gold=0xe5c17b, ink=0xf2f3f5, dim=0x9baec2, canvas=0x090c12, card=0x171f2e;
+        void Box(Slot r,uint color,int radius=0)
         {
             SetDCBrushColor(dc,Color(color));
-            RoundRect(dc,x,y,right,bottom,S(radius)*2,S(radius)*2);
+            RoundRect(dc,S(r.X),S(r.Y),S(r.End)+1,S(r.Bottom)+1,S(radius)*2,S(radius)*2);
         }
-        void Text(string value,int x,int y,int right,int bottom,nint font,uint color,bool center=false)
+        void Text(string value,Slot area,int size,uint color,bool center=false,bool bold=false,bool wrap=false)
         {
-            if (value.Length==0 || right<=x) return;
-            var r=new Rect(x,y,right,bottom);
+            if (value.Length==0 || area.W<=0) return;
+            var r=new Rect(S(area.X),S(area.Y),S(area.End),S(area.Bottom));
+            if (!fonts.TryGetValue((size,bold),out var font)) fonts[(size,bold)]=font=Font(size,bold);
             SelectObject(dc,font); SetTextColor(dc,Color(color));
-            DrawTextW(dc,value,-1,ref r,0x8824u|(center?1u:0u));
+            DrawTextW(dc,value,-1,ref r,(wrap?0x8810u:0x8824u)|(center?1u:0u));
+        }
+        static Slot Inset(Slot r,int n) => new(r.X+n,r.Y+n,r.W-2*n,r.H-2*n);
+        static Slot Pad(Slot r,int n) => new(r.X+n,r.Y,r.W-2*n,r.H);
+        void Chrome(Slot r,string label,int id)
+        {
+            Box(r,hover==id?0x283344u:card,9);
+            Text(label,r,18,hover==id?gold:ink,true);
+        }
+        void CheckBox(Slot r,bool active)
+        {
+            Box(r,active?gold:0x677283u,4);
+            if (active) Text("✓",r,15,canvas,true,true);
+            else Box(Inset(r,1),canvas,3);
+        }
+        void EditBox(Slot r,bool focus)
+        {
+            Box(r,0x181f2c,6);
+            if (!IsWindowVisible(edit))
+                Text(Filtering?"搜索点位或材料名称":"手绘路线名称",Pad(r,10),14,dim);
+            Box(new(r.X+2,r.Bottom-2,r.W-4,2),focus?gold:0x596372u);
+        }
+        void Button(int i,Slot r)
+        {
+            var e=entries[i];
+            bool focus=selected==i, hot=hover==i && e.Enabled;
+            bool item=e.Key.StartsWith("item:"), saved=e.Key.StartsWith("switch:");
+            bool bright=e.Enabled && e.Active && !item && !saved && e.Key!="autoRotate";
+            if (e.Key=="search") { EditBox(r,focus); return; }
+            if (e.Key=="clear-search") { Text("×",r,17,hot?gold:dim,true); return; }
+            uint fill=!e.Enabled?0x141820u:bright?gold:hot?0x243044u:
+                item && e.Active?0x1d222cu:Page is "home" or "route" || item ? 0x111721u:card;
+            uint color=!e.Enabled?0x747c89u:bright?canvas:ink;
+            Box(r,focus?gold:hot?0x536378u:0x202a3bu,item?12:9);
+            Box(Inset(r,focus?2:1),fill,item?11:8);
+            if (bright && focus)
+            {
+                Box(Inset(r,2),canvas,7);
+                Box(Inset(r,3),fill,6);
+            }
+            if (item)
+            {
+                CheckBox(new(r.X+11,r.Y+r.H/2-10,20,20),e.Active);
+                Box(new(r.X+45,r.Y+26,36,36),canvas,8);
+                if (e.Icon!=null) Icon(dc,e.Icon,S(r.X+47),S(r.Y+28),32);
+                bool multiline=Units(e.Label,14)>r.W-99;
+                Text(e.Label,new(r.X+89,r.Y+(multiline?23:0),r.W-99,multiline?44:r.H),14,color,false,true,multiline);
+            }
+            else if (saved)
+            {
+                Text(e.Label,new(r.X+14,r.Y+6,r.W-28,25),17,e.Active?gold:color);
+                Text(e.Detail,new(r.X+14,r.Y+31,r.W-28,22),13,dim);
+            }
+            else if (e.Key=="autoRotate")
+            {
+                CheckBox(new(r.X+7,r.Y+6,20,20),e.Active);
+                Text(e.Label,new(r.X+34,r.Y,r.W-37,r.H),14,color);
+            }
+            else if (e.Key is "categories" or "preset" || e.Key.StartsWith("group:"))
+            {
+                int left=13;
+                if (e.Icon is {Length:>0} icon && Icon(dc,icon,S(r.X+10),S(r.Y+(r.H-22)/2),22)) left+=27;
+                bool combo=e.Key is "categories" or "preset";
+                Text(e.Label,new(r.X+left,r.Y,r.W-left-(combo?32:10),r.H),14,color);
+                if (combo) Text(groupPage==e.Key?"⌃":"⌄",new(r.End-32,r.Y,26,r.H),15,color,true);
+            }
+            else Text(e.Label,Pad(r,6),Filtering?14:Page=="home" && prompt==null?21:18,color,true);
         }
         try
         {
-            const uint gold=0xe5c17b, ink=0xf2efe9, dim=0x9ba8bb;
-            Box(0,0,width,height,0x090c12);
-            Box(S(21),S(22),S(25),S(46),gold,2);
-            Text(title,S(36),S(12),width-S(180),S(54),headline,ink);
-            Text($"{Math.Min(selected+1,entries.Count)} / {entries.Count}",width-S(166),S(12),width-S(66),S(54),small,dim,true);
-            Text("×",width-S(63),S(12),width-S(10),S(54),headline,hover==-2?gold:ink,true);
-            Text(subtitle,S(22),S(50),width-S(23),S(81),small,dim);
-            if (HasEditor) Text(Page=="routes"?"手绘路线名称":"搜索点位",S(22),S(86),S(125),S(118),small,gold);
-            for (int at=first*columns;at<Math.Min(entries.Count,(first+lines)*columns);at++)
+            Box(new(0,0,LogicalWidth+1,LogicalHeight+1),canvas);
+            Chrome(back,"‹",-3);
+            Chrome(close,"×",-2);
+            Text(title,new(72,19,LogicalWidth-146,40),22,ink);
+
+            void Layer(bool pinned)
             {
-                var row=entries[at]; int x=S(18)+(at%columns)*cellWidth, y=gridTop+(at/columns-first)*cellHeight;
-                int right=x+cellWidth-S(7),bottom=y+cellHeight-S(7);
-                Box(x,y,right,bottom,at==selected?0x352d22u:at==hover?0x283344u:row.Active?0x183635u:0x171f2eu,8);
-                if (at==selected) Box(x,y+S(11),x+S(3),bottom-S(11),gold,2);
-                x+=S(13);
-                if (row.Icon is { Length:>0 } icon && Icon(dc,icon,x,(y+bottom-S(33))/2)) x+=S(39);
-                var split=(y+bottom)/2;
-                Text(row.Label,x,y+S(3),right-S(9),row.Detail.Length>0?split+S(4):bottom-S(3),normal,
-                    !row.Enabled?0x718092u:at==selected?gold:row.Active?0x85e0c2u:ink);
-                Text(row.Detail,x,split+S(2),right-S(9),bottom-S(3),small,dim);
+                if (!pinned) IntersectClipRect(dc,0,S(clipTop),width,S(limit));
+                for (int i=0;i<slots.Length;i++)
+                {
+                    var r=Visible(slots[i]);
+                    if (r.W>0 && r.Pinned==pinned && (pinned || r.Bottom>clipTop && r.Y<limit)) Button(i,r);
+                }
+                foreach (var c in captions)
+                {
+                    var r=Visible(c.Area);
+                    if (r.Pinned!=pinned || !pinned && (r.Bottom<=clipTop || r.Y>=limit)) continue;
+                    if (c.Accent) Box(Inset(r,3),0x30291e,13);
+                    if (c.Icon is {Length:>0} path && Icon(dc,path,S(r.X),S(r.Y+1),22))
+                        r=r with {X=r.X+25,W=r.W-25};
+                    bool pending=Filtering && c.Size==13 && !c.Accent && (filters.HasSaveError || filters.IsSyncPending);
+                    Text(c.Text,r,c.Size,c.Accent || pending?gold:c.Size<=13?dim:ink,c.Accent,c.Accent,!pinned && r.H>30);
+                }
+                if (editor.W>0 && !Filtering && !pinned) EditBox(Visible(editor),false);
+                if (!pinned) SelectClipRgn(dc,0);
             }
-            string hint=Page=="filter" && state.GapFillModeEnabled ? "查漏补缺点位取自 B 站 UP 主又肝又氪ya，欢迎大家关注催更。" :
-                Page=="routes" ? "手绘时点击创建点位，拖拽连线，Ctrl+Z 撤销，Esc 保留草稿。" : "方向键选择    A 确认    B 返回    ·    鼠标滚轮翻阅";
-            if (notice.Length>0) hint=notice;
-            else if (Page=="filter" && (filters.HasSaveError || filters.IsSyncPending)) hint=filters.Message;
-            else if (Page=="route" && state.Message.Length>0) hint=state.Message;
-            Text(hint,S(22),height-S(51),width-S(24),height-S(5),small,gold);
-            BitBlt(target,0,0,width,height,dc,0,0,0xcc0020);
+            Layer(false);
+            Layer(true);
+            if (maxScroll>0)
+            {
+                int track=limit-clipTop, thumb=Math.Max(14,track*track/(track+maxScroll));
+                Box(new(LogicalWidth-11,clipTop+(track-thumb)*scroll/maxScroll,3,thumb),0x627087,2);
+            }
+            string hint=notice.Length>0 ? notice : prompt!=null?"左摇杆选择 · A 确认 · B 取消":
+                Filtering && groupPage.Length>0?"左摇杆选择 · A 确认 · B 收起":
+                Filtering && state.GapFillModeEnabled?"查漏补缺点位取自 B 站 UP 主又肝又氪ya，欢迎大家关注催更。":
+                Page!="route"?GameToolPages.Hint(Page):state.Computing?"正在计算路线，请稍候…":
+                !string.IsNullOrWhiteSpace(state.Message)?state.Message:"左摇杆选择 · A 确认 · B 返回上一级";
+            Text(ButtonsForDevice(hint),new(19,LogicalHeight-43,LogicalWidth-38,31),14,notice.Length>0?gold:dim);
+            if (IsAnimating && GetClientRect(Handle,out var area))
+                StretchBlt(target,0,0,area.Right,area.Bottom,dc,0,0,width,height,0xcc0020);
+            else BitBlt(target,0,0,width,height,dc,0,0,0xcc0020);
         }
         finally
         {
             SelectObject(dc,oldFont); SelectObject(dc,original);
-            DeleteObject(normal); DeleteObject(small); DeleteObject(headline); DeleteObject(bitmap); DeleteDC(dc);
+            foreach (var font in fonts.Values) DeleteObject(font);
+            DeleteObject(bitmap); DeleteDC(dc);
         }
     }
 
-    private bool Icon(nint dc,string path,int x,int y)
+    [DllImport("user32.dll",ExactSpelling=true)] private static extern bool SystemParametersInfoW(uint action,uint param,out int result,uint flags);
+    [DllImport("user32.dll")] private static extern nint GetFocus();
+    [DllImport("gdi32.dll")] private static extern int SelectClipRgn(nint dc,nint region);
+    [DllImport("gdi32.dll")] private static extern int IntersectClipRect(nint dc,int x,int y,int end,int bottom);
+    [DllImport("gdi32.dll")] private static extern bool StretchBlt(nint dest,int x,int y,int w,int h,nint source,int sx,int sy,int sw,int sh,uint op);
+
+    private bool Icon(nint dc,string path,int x,int y,int size)
     {
         if (imaging==0)
         {
@@ -257,7 +412,7 @@ internal sealed partial class GameToolsWindow
             images[path]=image;
         }
         if (image==0 || GdipCreateFromHDC(dc,out var graphics)!=0) return false;
-        try { return GdipDrawImageRectI(graphics,image,x,y,S(33),S(33))==0; }
+        try { return GdipDrawImageRectI(graphics,image,x,y,S(size),S(size))==0; }
         finally { GdipDeleteGraphics(graphics); }
     }
 

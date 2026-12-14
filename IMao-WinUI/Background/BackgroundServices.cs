@@ -145,6 +145,7 @@ internal sealed class BackgroundServices
             if (devices != null && now >= nextScan)
             {
                 var sample = selection.Read(devices);
+                pump.DetectedLayout = selection.Device?.Layout ?? GamepadButtonLayout.Xbox;
                 nextScan = now + (selection.Handle < 0 ? 1500 : 16);
                 var snapshot = state;
                 var context = snapshot != null && now - snapshot.At < 1200 ? snapshot.Context : default;

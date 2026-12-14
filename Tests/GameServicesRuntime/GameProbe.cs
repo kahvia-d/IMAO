@@ -10,6 +10,7 @@ namespace IMao_WinUI.Services;
 internal sealed partial class GameToolsWindow
 {
     [DllImport("imm32.dll")] private static extern bool ImmDisableIME(uint thread);
+    [DllImport("imm32.dll")] private static extern bool ImmDisableTextFrameService(uint thread);
     [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] private static extern nint CreateDesktopW(
         string name,nint device,nint mode,uint flags,uint access,nint security);
     [DllImport("user32.dll",SetLastError=true)] private static extern bool SetThreadDesktop(nint desk);
@@ -22,12 +23,19 @@ internal sealed partial class GameToolsWindow
     [StructLayout(LayoutKind.Sequential)] private struct Queued { public nint H; public uint Id; public nint W,L; public uint At; public int X,Y; public uint Extra; }
     [DllImport("user32.dll")] private static extern bool PeekMessageW(out Queued message,nint h,uint a,uint b,uint mask);
     [DllImport("user32.dll")] private static extern nint DispatchMessageW(ref Queued message);
+    [DllImport("gdi32.dll")] private static extern bool SetViewportOrgEx(nint dc,int x,int y,nint old);
     private void Capture(string destination)
     {
         nint dc=GetDC(Handle), target=CreateCompatibleDC(dc);
         nint image=CreateCompatibleBitmap(dc,width,height);
         var old=SelectObject(target,image);
         Paint(target);
+        if (IsWindowVisible(edit) && GetWindowRect(edit,out var input) && GetWindowRect(Handle,out var parent))
+        {
+            SetViewportOrgEx(target,input.X-parent.X,input.Y-parent.Y,0);
+            SendMessageW(edit,0x318,target,12);
+            SetViewportOrgEx(target,0,0,0);
+        }
         SelectObject(target,old);
         byte[] pixels=new byte[width*height*4];
         Check(GetBitmapBits(image,pixels.Length,pixels)==pixels.Length,"window capture");
@@ -42,12 +50,13 @@ internal sealed partial class GameToolsWindow
         if (!ok) throw new InvalidOperationException(name);
         Console.WriteLine("PASS "+name);
     }
-    [STAThread]
+    [MTAThread]
     public static int Main(string[] args)
     {
         if (args[0].StartsWith("--") && Environment.GetEnvironmentVariable("IMAO_PROBE_DESKTOP")==null) return Run(args);
-        // STA initialization creates a hidden COM window before Main. Use a
-        // fresh thread to bind the private desktop before creating any HWND.
+        // Keep the joining thread out of the STA on the interactive desktop.
+        // A real EDIT starts text services; crossing apartments during private
+        // desktop teardown can otherwise strand the worker after Run returns.
         int result=-1;
         var thread=new Thread(()=>result=Run(args));
         thread.Start(); if(!thread.Join(35000)){Console.Error.WriteLine("Desktop thread timed out");Environment.Exit(4);}
@@ -82,8 +91,9 @@ internal sealed partial class GameToolsWindow
             Check(desktop!=0 && SetThreadDesktop(desktop),"private desktop, last error "+Marshal.GetLastWin32Error());
             // The input-method server cannot service a non-interactive desktop.
             ImmDisableIME(0);
+            ImmDisableTextFrameService(0);
             ResourceSessionPaths.UseServiceRoots(Path.Combine(args[0],"KuroMap"),Path.Combine(args[0],"KuroMapIcons"),false);
-            var fake=CreateWindowExW(0,"STATIC","Map",0x90000000,0,0,1280,720,0,0,0,0);
+            var fake=CreateWindowExW(0,"STATIC","Map",0x90000000,0,0,2560,1440,0,0,0,0);
             Check(fake!=0,"test game window");
             var core=new CoreHostService();
             using var filters=new FilterSelectionService(core);
@@ -126,7 +136,22 @@ internal sealed partial class GameToolsWindow
             }
             var ui=Create();
             Check(ui.Handle==GetForegroundWindow(),"active test HWND");
+            void Pad(GamepadAction a) => ui.HandleGamepadAsync(a).GetAwaiter().GetResult();
+            string? Target(Slot slot) => ui.At(ui.Hit((nint)(ui.S(slot.X+slot.W/2)|(ui.S(slot.Y+slot.H/2)<<16))));
+            void CheckLayout()
+            {
+                for(int i=0;i<ui.slots.Length;i++)
+                {
+                    var slot=ui.Visible(ui.slots[i]);
+                    if (slot.W==0 || !slot.Pinned && (slot.Y<ui.clipTop || slot.Bottom>ui.limit)) continue;
+                    if (slot.X<0 || slot.End>ui.LogicalWidth || Target(slot)!=ui.entries[i].Key)
+                        throw new InvalidOperationException($"slot mismatch {ui.Page} {ui.entries[i].Key} {slot}");
+                }
+            }
             ui.Capture(Path.Combine(temp,"game-home.bmp"));
+            Check(ui.width==ui.S(600) && ui.height==ui.S(225) && ui.slots[0].Y==ui.slots[1].Y &&
+                Target(ui.back)=="back" && Target(ui.close)=="close","home layout and separate exit and back actions");
+            CheckLayout();
             ui.HandleGamepadAsync(GamepadAction.Right).GetAwaiter().GetResult();
             ui.HandleGamepadAsync(GamepadAction.Accept).GetAwaiter().GetResult();
             Check(sent.SequenceEqual(["page:filter"]),"controller selection on home page");
@@ -134,6 +159,30 @@ internal sealed partial class GameToolsWindow
             // Baseline must exercise WM_PAINT and the edit control, just like every cycle.
             while(PeekMessageW(out var initial,0,0,0,1)) DispatchMessageW(ref initial);
             ui.Capture(Path.Combine(temp,"game-filter.bmp"));
+            Check(ui.category?.Name=="收集物" && ui.height==ui.S(520) && ui.columns==4 &&
+                ui.entries[ui.selected].Key=="categories","filter opens on the original category and toolbar");
+            CheckLayout();
+            Pad(GamepadAction.Accept);
+            Check(ui.groupPage=="categories" && ui.entries[ui.selected].Active,"category picker anchors current choice");
+            Pad(GamepadAction.Back);
+            Check(ui.groupPage=="" && sent.Count==1,"back closes picker without returning to game");
+            Pad(GamepadAction.Down);
+            Check(ui.selected==ui.gridStart,"down enters results without activating a bulk button");
+            Pad(GamepadAction.Right);
+            Check(ui.selected==ui.gridStart+1,"left stick moves across results");
+            ui.Select(ui.entries.Count-1);
+            Check(ui.scroll>0 && ui.Visible(ui.slots[0])==ui.slots[0] && ui.Visible(ui.slots[^1]).Bottom<=ui.limit,
+                "scrolling keeps toolbar fixed and last card visible");
+            CheckLayout();
+            ui.Select(0);
+            Pad(GamepadAction.Left);
+            Pad(GamepadAction.Accept);
+            Check(GetFocus()==ui.edit && IsWindowVisible(ui.edit),"search retains a real text editor");
+            SetWindowTextW(ui.edit,"奇藏箱");
+            Check(ui.visibleIds.Count>0 && ui.visibleIds.All(id=>ui.byId[id].Name.Contains("奇藏箱")),
+                "filter updates from edit control");
+            SetWindowTextW(ui.edit,"");
+            SetFocus(ui.Handle);
             ui.InvokeAsync("selected").GetAwaiter().GetResult();
             Check(ui.visibleIds.Contains(first.Id) && !ui.visibleIds.Contains(second.Id),"filter selected only");
             ui.InvokeAsync("item:"+first.Id).GetAwaiter().GetResult();
@@ -141,29 +190,75 @@ internal sealed partial class GameToolsWindow
             ui.InvokeAsync("clear-search").GetAwaiter().GetResult();
             ui.InvokeAsync("characters").GetAwaiter().GetResult();
             Check(ui.entries.Count>1,"character presets");
+            Check(ui.mode=="characters" && ui.entries.Any(e=>e.Key=="preset"),"character preset toolbar");
+            ui.InvokeAsync("selected").GetAwaiter().GetResult();
+            ui.InvokeAsync("preset").GetAwaiter().GetResult();
+            Check(ui.groupPage=="preset" && ui.entries.Count>ui.gridStart,"open presets");
+            ui.Capture(Path.Combine(temp,"game-preset.bmp"));
+            CheckLayout();
             ui.InvokeAsync("back").GetAwaiter().GetResult();
             ui.ShowPage("route");
             ui.RenderRoute(new(){Enabled=true,SelectedCount=4,Start=new(){Valid=true}});
             ui.Capture(Path.Combine(temp,"game-route.bmp"));
+            CheckLayout();
+            Check(ui.height==ui.S(370) && ui.slots[0].Y!=ui.slots[^1].Y && ui.slots[5].W>ui.slots[0].W,
+                "route toolbar wraps by label width");
             Check(ui.entries.Any(e=>e.Key=="generate" && e.Enabled),"preview enabled with start");
             var before=ui.height;
             ui.SetCanvas("lasso");
+            ui.Capture(Path.Combine(temp,"game-canvas.bmp"));
             Check(ui.height<before && ui.entries.Single().Key=="back","canvas contracts with a cancel action");
+            Check(ui.maxScroll==0 && ui.height==ui.S(190),"canvas instructions fit the compact panel");
             ui.SetCanvas("pan");
             ui.ShowPage("routes");
-            ui.RenderRoutes(new(){CurrentCollection="a",Collections=[new(){Id="a",Name="沿岸",Current=true}],
+            ui.RenderRoutes(new(){CurrentCollection="a",Collections=[new(){Id="a",Name="沿岸",Current=true,RouteCount=1}],
                 SavedRoutes=[new(){Id="one",Collection="a",Name="沿岸巡游",SceneName="黯原",StopCount=5},
                     new(){Id="two",Collection="b",Name="其它合集"}]},false,"",0);
             ui.Capture(Path.Combine(temp,"game-routes.bmp"));
+            CheckLayout();
+            Check(ui.height==ui.S(700) && ui.editor.Y>ui.slots[ui.entries.FindIndex(e=>e.Key=="switch:one")].Bottom &&
+                ui.entries.Any(e=>e.Key=="resetDaily" && !e.Enabled),"saved list precedes hand drawing and keeps disabled controls");
             Check(ui.entries.Any(e=>e.Key=="switch:one") && ui.entries.All(e=>e.Key!="switch:two"),"collection scope");
             var choose=ui.ChooseFarmAsync();
+            Check(ui.entries[ui.selected].Key=="yes" && ui.entries[1].Label=="不开启并绘制","original farming choices");
+            ui.Capture(Path.Combine(temp,"game-farm.bmp"));
             ui.HandleHandFarmGamepad(GamepadAction.Right);ui.HandleHandFarmGamepad(GamepadAction.Accept);
             Check(choose.IsCompleted && choose.Result==false,"ordinary hand route choice");
             var reset=ui.ConfirmDailyAsync(new(){Name="路线",RefreshableCount=2});
+            Check(ui.entries[ui.selected].Key=="cancel","reset defaults to cancel");
             ui.HandleHandFarmGamepad(GamepadAction.Back);
             Check(!reset.GetAwaiter().GetResult(),"daily reset cancellation");
+            ui.RenderRoutes(new(){CurrentCollection="a",Collections=[new(){Id="a",Name="沿岸",Current=true,RouteCount=18}],
+                CurrentRoute=new(){Id="0",Name="沿岸巡游",Stops=[new(){NameId=first.Id}]},
+                SavedRoutes=Enumerable.Range(0,18).Select(i=>new SavedAutomaticRoute{Id=i.ToString(),Name="沿岸巡游 "+i,
+                    Collection="a",SceneName="黯原",StopCount=5,Kinds=[new(){Name=first.Name,IconPath=first.Item.IconPath}]}).ToArray()},
+                true,"沿岸巡游",1);
+            ui.Capture(Path.Combine(temp,"game-active-routes.bmp"));
+            CheckLayout();
+            ui.Select(ui.entries.Count-1);
+            Check(ui.scroll>0 && ui.Visible(ui.editor).Bottom<=ui.limit,"long route list scrolls to name entry and creation");
+            CheckLayout();
+            Check(SetWindowPos(fake,0,0,0,530,640,0x14),"narrow game viewport");
+            ui.ShowPage("home");
+            Check(ui.slots[0].Y<ui.slots[1].Y && ui.height==ui.S(320),"narrow home stacks the tools");
+            CheckLayout();
+            ui.ShowPage("filter");
+            ui.Capture(Path.Combine(temp,"game-narrow.bmp"));
+            ui.Select(ui.entries.Count-1);
+            CheckLayout();
+            Check(SetWindowPos(fake,0,0,0,1280,720,0x14),"720p game viewport");
+            ui.ShowPage("route");
+            CheckLayout();
             ui.Close();
             using var process=Process.GetCurrentProcess();
+            // Drain asynchronous text-service initialization before taking
+            // the baseline. Every measured open/close still owns a new EDIT.
+            var ready=Environment.TickCount64+1400;
+            while (Environment.TickCount64<ready)
+            {
+                while (PeekMessageW(out var startup,0,0,0,1)) DispatchMessageW(ref startup);
+                Thread.Sleep(10);
+            }
             int gdi=GetGuiResources(process.Handle,0),user=GetGuiResources(process.Handle,1);
             var watch=Stopwatch.StartNew();
             for(int i=0;i<12;i++){

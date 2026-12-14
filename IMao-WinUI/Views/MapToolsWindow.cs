@@ -165,7 +165,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
     internal async Task<ContentDialogResult> ShowResetDailyDialogAsync(AutomaticRoute current)
     {
         var dialog=new ContentDialog { XamlRoot=root.XamlRoot,Title="重置点位完成状态？",
-            Content=new TextBlock { Text=$"是否重置路线「{current.Name}」中以下点位的完成状态？\n\n范围包含当前路线中的：{string.Join("、", current.ResetGroups.Select(group => $"{group.Count} 个{group.Name}"))}。",
+            Content=new TextBlock { Text=GameToolPages.ResetDescription(current),
                 FontSize=14,TextWrapping=TextWrapping.Wrap,MaxWidth=440 },
             PrimaryButtonText="重置",CloseButtonText="取消",DefaultButton=ContentDialogButton.Close };
         handFarmDialog=dialog;handFarmChoice=1;
@@ -180,7 +180,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         Title = "为此路线开启刷怪采集模式？",
         Content = new TextBlock
         {
-            Text = "导航时，接近当前目标并停留片刻会自动标记完成，然后指引下一个目标；无需逐个手动标记。此模式不会代替游戏内的战斗或拾取操作。",
+            Text = GameToolPages.FarmDescription,
             FontSize = 14, TextWrapping = TextWrapping.Wrap, MaxWidth = 420
         },
         PrimaryButtonText = "开启并绘制", SecondaryButtonText = "不开启并绘制",
@@ -241,13 +241,8 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         Page = page is "route" or "filter" or "routes" ? page : "home";
         CanvasTool = "pan"; buttonSignature = ""; navigation.Reset();
         body.Children.Clear();
-        title.Text = Page switch { "route" => "路径自动规划", "filter" => "点位筛选", "routes" => "路线列表", _ => "地图工具" };
-        notice.Text = Page switch
-        {
-            "filter" => "勾选后即时保存 · 左摇杆选择 · A 确认 · B 返回",
-            "routes" => "选择一条路线应用 · A 确认 · B 返回",
-            _ => "选择一个工具 · 左摇杆选择 · A 确认 · B 返回游戏"
-        };
+        title.Text = GameToolPages.Title(Page);
+        notice.Text = GameToolPages.Hint(Page);
         notice.Text = formatButtons(notice.Text);
         if (Page == "filter") body.Children.Add(filter);
         else body.Children.Add(Page switch { "home" => homeScroll, "routes" => routesScroll, _ => routeScroll });
@@ -261,11 +256,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
     {
         CanvasTool = tool;
         routeButtons.Visibility = tool == "pan" ? Visibility.Visible : Visibility.Collapsed;
-        summary.Text = tool == "pan" ? summary.Text : tool switch
-        { "point" => "单点选择", "box" => "矩形框选", "lasso" => "自由套索", _ => "指定起点" };
-        routeStatus.Text = tool == "pan" ? routeStatus.Text : tool == "point"
-            ? "左摇杆移动光标 · A 切换点位 · B 返回路线工具栏"
-            : "左摇杆移动光标 · 按住 A 绘制，松开提交\n也可直接用鼠标拖动地图选区 · B 取消";
+        if (tool != "pan") (summary.Text, routeStatus.Text) = GameToolPages.Description(state,tool);
         if (tool == "pan") RenderRoute(state);
         routeStatus.Text = formatButtons(routeStatus.Text);
         LayoutForGame();
@@ -300,11 +291,8 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         filter.AdditionalStatus = !next.GapFillModeEnabled ? "" : !next.GapFillCatalogAvailable
             ? "查漏补缺名录不可用，已隐藏普通点位；可关闭此模式恢复显示。"
             : next.GapFillVisibleCount == 0 ? "当前筛选下没有已收录的查漏补缺点位" : "";
-        if (Page != "route" || CanvasTool != "pan") return;        summary.Text = next.Enabled ? $"已选 {next.SelectedCount} 个点 · 视野外 {next.HiddenCount} 个" :
-            next.Active is { } active ? $"{active.Name} · {next.NavigationLabel}" : "选择点位，规划你的探索路线";
-        routeStatus.Text = next.Enabled
-            ? next.Start.Valid ? "起点已确认 · 可框选或套索追加点位" : "起点尚未确认，请指定起点或返回游戏定位"
-            : next.CurrentTarget is { } target ? $"当前目标：{target.DisplayName} · {next.AutoReplanLabel}" : "已有导航与新路线预览会分别保留";
+        if (Page != "route" || CanvasTool != "pan") return;
+        (summary.Text, routeStatus.Text) = GameToolPages.Description(next,"pan");
         var entries = GameToolPages.Route(next);
         string signature = string.Join('|', entries.Select(e => e.Key));
         if (signature != buttonSignature)
@@ -341,10 +329,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         savedRows.Clear();
 
         var current = next.CurrentRoute;
-        routesCurrent.Text = current is { } route
-            ? $"当前路线：{(string.IsNullOrWhiteSpace(route.Name) ? route.Id : route.Name)}" +
-              (next.CurrentRouteIsPreview ? "（尚未开始的预览）" : "")
-            : "当前路线：还没有路线。可以先生成预览，或在大地图上手绘一条。";
+        routesCurrent.Text = GameToolPages.Current(next);
         if (current is not null)
         {
             // A route that is already saved carries type descriptors resolved by the core, so the
@@ -355,19 +340,9 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
             routesCurrentKinds.Text = current.Stops.Length == 0 ? "" :
                 $"{current.Stops.Length} 个点 · {DescribeKinds(kinds)}";
             foreach (var kind in kinds) AddKindBadge(routesCurrentKindsIcons, kind);
-            if (next.CurrentRouteIsPreview) routesHeader.Children.Add(MakeButton("保存这条路线", "saveCurrent"));
-            else routesHeader.Children.Add(MakeButton("删除这条路线", "deleteCurrent"));
         }
-        routesHeader.Children.Add(MakeButton("刷新列表", "list"));
-        routesHeader.Children.Add(MakeButton("返回路线规划", "page:route"));
-        var editable = !next.CurrentRouteIsPreview && current is not null &&
-            next.SavedRoutes.Any(saved => saved.Id == current.Id && saved.HandDrawn && !saved.Corrupt) &&
-            !next.HandDrawnActive && !next.HandDrawnPending;
-        routesHeader.Children.Add(MakeButton("修改路线", "edit:" + (current?.Id ?? ""),
-            "修改当前选中的手绘路线", editable));
-
-        routesHeader.Children.Add(MakeButton("重置完成状态", "resetDaily", "重置当前路线中指定点位的完成状态",
-            current is { RefreshableCount: > 0 } && !next.CurrentRouteIsPreview && !next.HandDrawnActive && !next.HandDrawnPending && !next.Computing));
+        foreach (var button in GameToolPages.RouteHeader(next))
+            routesHeader.Children.Add(MakeButton(button.Label, button.Key, button.Detail.Length==0 ? null : button.Detail, button.Enabled));
 
         routes.Children.Add(routesCurrent);
         if (routeFilterActive)
@@ -430,13 +405,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         // Drawing by hand starts here and continues on the big map: click a spot, or press the key,
         // to record a point.
         routes.Children.Add(new TextBlock { Text = "手绘路线", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        routesHand.Text = next.HandDrawnActive
-            ? $"正在{(next.HandEditingRouteId.Length>0?"修改路线":"手绘")}：画布有 {next.HandDrawnCount} 个点。点击创建或选择点位，按住点位拖到另一点连接；" +
-              "Ctrl+Z 撤销编辑；悬停点位并按两次 Backspace 删除；Esc 结束编辑，保留草稿。"
-            : next.HandDrawnPending
-                ? $"编辑草稿有 {next.HandDrawnCount} 个点：可以继续编辑、保存或放弃。未连接的点会保留，不参与导航。"
-                : $"选择路线类型后回到大地图：点击创建点位，按住点位拖拽产生带方向的连线；也可以按 {HotkeyLabel} 加点。" +
-                  "数字随连接顺序实时更新，非收集物图标在大地图左侧选择。";
+        routesHand.Text = GameToolPages.Drawing(next,HotkeyLabel);
         routesName.IsReadOnly=next.HandEditingRouteId.Length>0;
         if(routesName.IsReadOnly)routesName.Text=next.HandEditingRouteName;
         routes.Children.Add(routesHand);
@@ -648,21 +617,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         if (!ClientToScreen(game, ref origin)) return false;
         double scale = effectiveScale = OverlayUiScale.Effective(GetDpiForWindow(game), rect.Right, rect.Bottom, core.Configuration.ToolsScalePercent);
         scaleHost.SetScale(scale);
-        double availableWidth = Math.Max(1, rect.Right / scale - 32);
-        double width = Math.Min(Page == "home" ? 600 : 1000, availableWidth);
-        double wantedHeight = CanvasTool != "pan" ? 190 : Page switch
-        {
-            "home" => width < 560 ? 320 : 225,
-            "filter" => 520,
-            // The list is the one page that is meant to be big: it holds the collection bar, the
-            // current route, every saved route of the collection and the controls that act on them.
-            "routes" => 700,
-            _ => 370
-        };
-        double height = Math.Min(wantedHeight, Math.Max(1, rect.Bottom / scale - 96));
-        int w = Math.Clamp((int)Math.Round(width * scale), 1, Math.Max(1, rect.Right));
-        int bottomInset = Math.Min((int)Math.Round(24 * scale), Math.Max(0, rect.Bottom / 4));
-        int h = Math.Clamp((int)Math.Round(height * scale), 1, Math.Max(1, rect.Bottom - bottomInset));
+        var (w,h,bottomInset) = GameToolPages.Measure(Page,CanvasTool,rect.Right,rect.Bottom,scale);
         var next = new RectInt32(origin.X + (rect.Right - w) / 2, origin.Y + rect.Bottom - bottomInset - h, w, h);
         bool changed = !next.Equals(finalBounds);
         finalBounds = next;

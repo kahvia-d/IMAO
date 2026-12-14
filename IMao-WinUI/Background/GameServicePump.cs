@@ -15,6 +15,7 @@ internal sealed class GameServicePump(CoreHostService core) : SynchronizationCon
     private FilterSelectionService? filters;
     private long nextTick;
     private bool disposed, closing;
+    internal GamepadButtonLayout DetectedLayout { get; set; } = GamepadButtonLayout.Xbox;
     internal bool Open => tools?.IsOpen == true;
     internal WaitHandle Ready => ready;
     public override void Post(SendOrPostCallback d, object? state) => Enqueue(() => d(state));
