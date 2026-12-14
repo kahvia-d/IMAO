@@ -345,6 +345,21 @@ python Tests/VisualLocalization/verify_darkplain.py "$image" --snapshot "$snapsh
 - 本地 `x64/Release` 和 `out/map-test` 中的五个旧文件各自合计 263,544,064 字节，内容对应相同。用 `scripts/Test-MapTestRuntime.ps1 -LegacyBinaryRoot x64/Release` 验证这批旧输入的筛选差额为 251.34 MiB。另验证同名不同内容文件、`resources.pri`、不完整测试树隔离和模型同步。上次自包含刷新来源已经不含它们，不应把差额算作正式下载包或现有安装缩小。
 - 只读扫描 `299add1` 自包含程序载荷的 303 个 PE 和本分支的核心、坐标测试程序。普通导入及延迟导入均未发现五库依赖。在隔离目录仅放坐标测试工具和 OpenCV，系统搜索路径不含开发目录。标准、云游戏两组工作线程检查通过，均采样到 ONNX Runtime，没采样到五个旧库。两组各用 HUD 和完整坐标识别测试 17 张语料，相比含旧库目录共 68 对输出逐项相同（排除耗时）。这是对坐标链路的动态验证，未穷举其他功能的动态加载。证据见 `out/perf-monitor/viewport-fresh-20261214/native-audit/`。
 
+## 分层包的构建来源核对
+
+用同一轮 `out/feature-origin/joined` 的完整六文件包作为候选，逐区绑定 `pixel-packs` 行账本、`composite` 的 k035 合成图和已验证 v2 运行数据。用下列命令生成核对结果，输出保留在资源目录之外。
+
+```powershell
+. .\scripts\Enter-DevEnvironment.ps1
+$origin = "$PWD/out/feature-origin"
+$report = & .\scripts\Test-LayeredPackSet.ps1 -PackRoot "$origin/joined" -ValidatedPackRoot "$PWD/out/map-test/Assets/FeaturesDatas/KuroTilePacks" -CompositeRoot "$origin/composite" -SourceRowsRoot "$origin/pixel-packs" -Factor k035
+$report | ConvertTo-Json -Depth 12 | Set-Content "$origin/verified-k035.json" -Encoding utf8
+```
+
+- 全部 11 区、98 层、167 个分层瓦片通过，候选中的 IMF、视觉索引及其清单、楼层索引都和测试客户端逐字节一致。另 5 区的其余文件也相同。6 区的旧瓦片记录分别相差黯原 9、fabricatorium 4、lahai 49、下层金库 15、梦枢天罗 8、tethys 7，共 92 条。候选文件与实际合成图、源特征、楼层行序列逐项对应。6 区的 IMF 清单另补足长度和浮点精度，转换到单精度后量化参数相同。
+- 每区执行原有包校验和行账本测试（含四种错误输入）。另在独立副本替换为旧黯原来源清单、篡改地表哈希、修改量化尺度、追加视觉索引字节、移走楼层索引，五种输入均被拒绝。核对结果在 `out/perf-monitor/viewport-fresh-20261214/verified-k035.json`。
+- 候选是构建证据。未改共享 Assets、测试客户端或刷新来源，未生成正式交付。将来正式组包应使用经过上述校验的整组文件，并重新核对交付清单和签名。该检查不替代发布门禁。
+
 ## 接下来的验证顺序
 
 1. 在允许刷新测试树后，先用默认方案同进程连续三轮开关图和启停探索。同步核查 `capture-storage-stopped`、`handles`、私有驻留、提交、文件映射、64 MiB 未知区域和图形设备。独立采集探针没有覆盖应用中的所有读者。750 MiB 的双进程峰值目标仍未验证。
