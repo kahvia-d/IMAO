@@ -1557,8 +1557,16 @@ int wmain(int argumentCount, wchar_t** arguments) {
             const int hintSceneId = sample.value("hintSceneId", 1);
             const Coordinate worldCoordinate{
                 worldHint.at("x").get<double>(), worldHint.at("y").get<double>() };
-            request.ocrHints.push_back({ hintSceneId,
-                MapCoordinate::IdentifyCoorToImgMapCoord(worldCoordinate, hintSceneId) });
+            if (sample.value("projectAllScenes", false)) {
+                // Mirror the live OCR search without telling the matcher which scene is correct.
+                for (int scene : Scene::sceneIds) {
+                    if (Scene::IsRuntimeApproved(scene))
+                        request.ocrHints.push_back({scene, MapCoordinate::IdentifyCoorToImgMapCoord(worldCoordinate, scene)});
+                }
+            } else {
+                request.ocrHints.push_back({ hintSceneId,
+                    MapCoordinate::IdentifyCoorToImgMapCoord(worldCoordinate, hintSceneId) });
+            }
             request.requireOcrHint = true;
         }
         if (sample.value("cancelBeforeSubmit", false)) {

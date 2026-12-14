@@ -8,6 +8,7 @@
 #include "CoarseSearchCoverage.h"
 #include "MinimapTrackingGeometry.h"
 #include "MinimapTerrainEvidence.h"
+#include "MinimapTerrainRefinement.h"
 #include "../../Feature/Match/UniqueMapFeatures.h"
 #include "../../Feature/Match/FeatureRowCache.h"
 #ifdef IMAO_VISUAL_REGRESSION
@@ -348,7 +349,7 @@ class VisualLocalizationEngine {
     struct SearchProgress {
         std::size_t offset = 0, total = 0, verified = 0, next = 0;
         std::vector<uint32_t> rankedRegions;
-        double coarseMilliseconds = 0.0;
+        double coarseMilliseconds = 0.0, windowMilliseconds = 0.0;
         std::chrono::steady_clock::time_point verificationStart{};
     };
     struct MatchedRows {
@@ -358,7 +359,27 @@ class VisualLocalizationEngine {
         std::shared_ptr<const ImageFeatureData> subset;
         ExactMatchScratch scratch;
         std::vector<std::array<cv::DMatch, 2>> forward;
+        std::optional<ImageFeatureData> detail;
     };
+    static void RefineIfWeak(VisualLocalizationCandidate& candidate, const cv::Mat& minimap,
+        const ImageFeatureData& features, int scene, double scale, MatchedRows& matched,
+        const std::function<bool()>& interrupted) {
+        if (minimap.empty() || !matched.subset || matched.forward.size() < 2 ||
+            (candidate.affineEstimated && candidate.quality != VisualLocalizationQuality::Rejected)) return;
+        const auto seed = MinimapTerrainRefinement::Seed(*matched.subset, features, matched.forward,
+            matched.scratch.reverseRows, {minimap.cols * 0.5, minimap.rows * 0.5}, scale);
+        if (!seed) return;
+        if (interrupted && interrupted()) throw SearchInterrupted{};
+        if (!matched.detail) {
+            matched.detail.emplace();
+            ExtractPreparedMinimapFeatures(minimap, *matched.detail, nullptr, nullptr, 15.0);
+        }
+        if (auto refined = MinimapTerrainRefinement::Verify(*matched.subset, *matched.detail,
+                minimap.size(), scene, scale, *seed, interrupted)) {
+            refined->retrievalScore = candidate.retrievalScore;
+            candidate = *refined;
+        }
+    }
 public:
     explicit VisualLocalizationEngine(std::shared_ptr<const RuntimeFeatureResources> resources)
         : resources_(std::move(resources)),
@@ -424,7 +445,7 @@ public:
             // without counting a later rotation retry as first-page work.
             if (progress.verificationStart != std::chrono::steady_clock::time_point{}) {
                 result.coarseMilliseconds = progress.coarseMilliseconds;
-                result.verificationMilliseconds = ElapsedMilliseconds(progress.verificationStart);
+                result.verificationMilliseconds = progress.windowMilliseconds + ElapsedMilliseconds(progress.verificationStart);
             }
             result.quality = VisualLocalizationQuality::Rejected;
             result.candidates.clear();
@@ -437,6 +458,70 @@ public:
         result.verifiedCoarseCandidates = progress.verified;
         result.nextCoarseSearchOffset = progress.next;
         return result;
+    }
+
+    // One OCR observation is projected into every approved scene. Try all
+    // those small windows before paying for vocabulary retrieval and a full
+    // page. A floor scope or multiple competing readings use the normal path.
+    std::optional<VisualLocalizationCandidate> CheckReadoutWindows(
+        const VisualLocalizationRequest& request, MatchedRows& matched,
+        const std::function<bool()>& interrupted) const {
+        const auto& hints = request.ocrHints;
+        if (!request.requireOcrHint || hints.size() < 2 || hints.size() > Scene::sceneIds.size() ||
+            request.minimapFeatures.imgDescriptors.rows < 8) return {};
+        // A partial list could hide a competing scene. Only the complete
+        // single-readout set is eligible for this shortcut.
+        size_t approved = 0;
+        for (const int scene : Scene::sceneIds) {
+            if (!Scene::IsRuntimeApproved(scene)) continue;
+            ++approved;
+            if (std::count_if(hints.begin(), hints.end(),
+                    [&](const auto& h) { return h.sceneId == scene; }) != 1) return {};
+        }
+        if (approved != hints.size()) return {};
+
+        std::optional<VisualLocalizationCandidate> best;
+        std::vector<uint32_t> rows;
+        const auto& tiles = resources_->visualIndex.tiles;
+        for (const auto& hint : hints) {
+            if (interrupted && interrupted()) throw SearchInterrupted{};
+            const double scale = Scene::MinimapScale(hint.sceneId);
+            // Quantize the shortlist only. Adjacent reads can reuse cached
+            // feature rows, and each new image still supplies its own fit.
+            const double x = std::round(hint.mapCoordinate.x / 32) * 32;
+            const double y = std::round(hint.mapCoordinate.y / 32) * 32;
+            const double radius = kMinimapTerrainRadius * scale + 48;
+            rows.clear();
+            for (uint32_t index = 0; index < tiles.size(); ++index) {
+                const auto& tile = tiles[index];
+                if ((index < resources_->baseVisualTileCount ? 1 : tile.sceneId) != hint.sceneId ||
+                    tile.minX > x + radius || tile.maxX < x - radius ||
+                    tile.minY > y + radius || tile.maxY < y - radius) continue;
+                resources_->VisitTileRows(index, [&](uint32_t row) {
+                    const auto& point = resources_->map.imgKeypoints.at(row).pt;
+                    if (std::abs(point.x - x) <= radius && std::abs(point.y - y) <= radius)
+                        rows.push_back(row);
+                });
+            }
+            if (rows.size() < 8) continue;
+            std::sort(rows.begin(), rows.end());
+            rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+            if (rows.size() < 8) continue;
+            auto candidate = VerifyRows(rows, request.minimapFeatures, request.normalizedMinimap.size(),
+                hint.sceneId, 0.0, hints, interrupted, matched);
+            RefineIfWeak(candidate, request.normalizedMinimap, request.minimapFeatures, hint.sceneId,
+                scale, matched, interrupted);
+            if (!HasReacquisitionSupport(candidate.affineEstimated, candidate.inlierCount,
+                    candidate.inlierRatio, candidate.coveredQuadrants)) continue;
+            if (best || candidate.quality == VisualLocalizationQuality::Rejected ||
+                candidate.inlierCount < 8 || candidate.inlierRatio < 0.5 || candidate.coveredQuadrants < 3 ||
+                candidate.medianReprojectionError > 1.5 || Distance(candidate.mapCenter, hint.mapCoordinate) > 24)
+                return {}; // Ambiguous or weak. Compare the whole page instead.
+            candidate.ocrHintMatched = true;
+            best = candidate;
+        }
+        if (interrupted && interrupted()) throw SearchInterrupted{};
+        return best;
     }
 
     VisualLocalizationResult LocateOnce(const VisualLocalizationRequest& request,
@@ -456,6 +541,23 @@ public:
             return result;
         }
 
+        MatchedRows matched;
+        matched.scratch.streamSmallQueries = true;
+        if (progress && request.requireOcrHint) progress->verificationStart = totalStart;
+        if (auto nearby = CheckReadoutWindows(request, matched, interrupted)) {
+            result.quality = nearby->quality;
+            result.candidates.push_back(*nearby);
+            result.bestMutualMatchCount = nearby->mutualMatchCount;
+            result.bestInlierCount = nearby->inlierCount;
+            result.bestObservedScale = nearby->scale;
+            result.bestAffineEstimated = result.bestScaleWithinExpectedRange = true;
+            result.totalMilliseconds = result.verificationMilliseconds = ElapsedMilliseconds(totalStart);
+            Diagnostics::Record("visual-readout-window", "request=" + std::to_string(request.requestId) +
+                " scene=" + std::to_string(nearby->sceneId) + " inliers=" + std::to_string(nearby->inlierCount) +
+                " ms=" + std::to_string(result.totalMilliseconds));
+            return result;
+        }
+        const double windowMilliseconds = request.requireOcrHint ? ElapsedMilliseconds(totalStart) : 0.0;
         const auto coarseStart = std::chrono::steady_clock::now();
         const auto rankedCandidates = RetrieveTiles(request.minimapFeatures.imgDescriptors,
             request.requireOcrHint ? &request.ocrHints : nullptr);
@@ -484,6 +586,7 @@ public:
         const auto verificationStart = std::chrono::steady_clock::now();
         if (progress) {
             progress->coarseMilliseconds = result.coarseMilliseconds;
+            progress->windowMilliseconds = windowMilliseconds;
             progress->verificationStart = verificationStart;
         }
         std::vector<VisualLocalizationCandidate> candidates;
@@ -498,10 +601,6 @@ public:
             result.bestAffineEstimated = candidate.affineEstimated;
             result.bestScaleWithinExpectedRange = candidate.scaleWithinExpectedRange;
         };
-        MatchedRows matched;
-        // Global recovery verifies a page of tiles on a background worker.
-        // Leave foreground tracking's single-window batch parallel.
-        matched.scratch.streamSmallQueries = true;
         for (const auto& [tileIndex, score] : coarseCandidates) {
             if (interrupted && interrupted()) throw SearchInterrupted{};
             const auto& tile = resources_->visualIndex.tiles[tileIndex];
@@ -522,6 +621,9 @@ public:
             }
             VisualLocalizationCandidate candidate = VerifyRows(rows, request.minimapFeatures,
                 request.normalizedMinimap.size(), resultSceneId, score, request.ocrHints, interrupted, matched);
+            if (rows.size() >= 4 && request.minimapFeatures.imgDescriptors.rows >= 4)
+                RefineIfWeak(candidate, request.normalizedMinimap, request.minimapFeatures, resultSceneId,
+                    Scene::MinimapScale(resultSceneId), matched, interrupted);
             if (coverage) coverage->RecordVerified(tileIndex,
                 candidate.quality != VisualLocalizationQuality::Rejected &&
                 HasReacquisitionSupport(candidate.affineEstimated, candidate.inlierCount,
@@ -648,13 +750,13 @@ public:
             }
         }
         result.candidates = std::move(distinct);
-        result.verificationMilliseconds = ElapsedMilliseconds(verificationStart);
+        result.verificationMilliseconds = windowMilliseconds + ElapsedMilliseconds(verificationStart);
         if (progress) progress->verificationStart = {};
         result.totalMilliseconds = ElapsedMilliseconds(totalStart);
         return result;
     }
 
-    bool Track(const cv::Size minimapSize, const ImageFeatureData& minimapFeatures,
+    bool Track(const cv::Mat& minimap, const ImageFeatureData& minimapFeatures,
         int sceneId, const Coordinate& previousCenter, VisualLocalizationCandidate& output,
         double searchRadius = 0.0, const std::function<bool()>& interrupted = {},
         double fixedTerrainScale = 0.0) const {
@@ -680,8 +782,9 @@ public:
         rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
         if (rows.empty()) return false;
         MatchedRows matched;
-        output = VerifyRows(rows, minimapFeatures, minimapSize, sceneId, 0.0, {}, interrupted,
+        output = VerifyRows(rows, minimapFeatures, minimap.size(), sceneId, 0.0, {}, interrupted,
             matched, searchRadius <= 0.0 ? fixedTerrainScale : 0.0);
+        RefineIfWeak(output, minimap, minimapFeatures, sceneId, fixedTerrainScale, matched, interrupted);
         const bool acceptedGeometry = output.inlierCount >= 6 && output.inlierRatio >= 0.20 &&
             output.medianReprojectionError <= 4.0 && output.coveredQuadrants >= 2;
         const bool acceptedTranslation = output.quality == VisualLocalizationQuality::Marginal &&
@@ -995,7 +1098,7 @@ public:
         double fixedTerrainScale = 0.0) {
         std::scoped_lock lock(mutex_);
         if (!ready_ || !engine_) return false;
-        return engine_->Track(minimap.size(), features, sceneId, previous, result, searchRadius,
+        return engine_->Track(minimap, features, sceneId, previous, result, searchRadius,
             {}, fixedTerrainScale);
     }
 
@@ -1030,10 +1133,11 @@ private:
             result.hintVersion = request.hintVersion;
             result.quality = VisualLocalizationQuality::Rejected;
             const auto cancellation = recoveryEpoch_.load();
-            const bool restart = recoverySession_ != request.sessionId || recoveryGeneration_ != request.uiGeneration ||
-                recoveryHintVersion_ != request.hintVersion || recoveryOcrBound_ != request.requireOcrHint ||
-                appliedRecoveryEpoch_ != cancellation;
-            auto coverage = restart ? CoarseSearchCoverage{} : coverage_;
+            const bool newContext = recoverySession_ != request.sessionId ||
+                recoveryGeneration_ != request.uiGeneration || appliedRecoveryEpoch_ != cancellation;
+            const bool restart = newContext || recoveryHintVersion_ != request.hintVersion ||
+                recoveryOcrBound_ != request.requireOcrHint;
+            auto coverage = coverage_;
             auto phase = restart ? std::size_t{0} : recoveryPhase_;
             auto hint = restart ? std::optional<VisualLocalizationCandidate>{} : candidateHint_;
             const auto searchStart = std::chrono::steady_clock::now();
@@ -1050,6 +1154,7 @@ private:
                 deadline = std::chrono::steady_clock::time_point::max();
             }
 #endif
+            coverage.PrepareRequest(newContext, request.requireOcrHint, hintTime);
             try {
                 if (engine != nullptr) {
                     static constexpr double angles[] = {0.0, -45.0, 45.0, -90.0, 90.0, -135.0, 135.0, 180.0};
@@ -1062,7 +1167,7 @@ private:
                     VisualLocalizationCandidate current;
                     if (!request.requireOcrHint && hint && request.frameId > candidateHintFrame_ &&
                         hintTime - candidateHintAt_ <= std::chrono::seconds(2) &&
-                        engine->Track(request.normalizedMinimap.size(), request.minimapFeatures,
+                        engine->Track(request.normalizedMinimap, request.minimapFeatures,
                             hint->sceneId, hint->mapCenter, current, 64.0, interrupted) &&
                         current.quality != VisualLocalizationQuality::Rejected &&
                         HasReacquisitionSupport(current.affineEstimated, current.inlierCount,
@@ -1076,7 +1181,8 @@ private:
                         result.bestAffineEstimated = current.affineEstimated;
                         result.bestScaleWithinExpectedRange = current.scaleWithinExpectedRange;
                     }
-                    else result = engine->Locate(request, angles[phase], interrupted, &coverage);
+                    else result = engine->Locate(request, angles[phase], interrupted,
+                        request.requireOcrHint ? nullptr : &coverage);
 #ifdef IMAO_VISUAL_REGRESSION
                     result.replayCompleted = !result.searchIncomplete;
                     result.recoveryPairs = replayMinimapPairs;
@@ -1095,7 +1201,7 @@ private:
                         phase = 0;
                         // One isolated match must not restart the entire
                         // search if its next-frame validation later fails.
-                        if (result.usedCandidateHint) coverage.Reset();
+                        if (result.usedCandidateHint || request.requireOcrHint) coverage.Reset();
                     }
                     else {
                         hint.reset();
@@ -1239,5 +1345,5 @@ VisualTrackingContext::VisualTrackingContext(std::shared_ptr<const RuntimeFeatur
 VisualTrackingContext::~VisualTrackingContext()=default;
 bool VisualTrackingContext::Track(const cv::Mat& normalized,const ImageFeatureData& features,int scene,
  const Coordinate& center,VisualLocalizationCandidate& result,double radius,double fixedScale){
- return state_->engine.Track(normalized.size(),features,scene,center,result,radius,{},fixedScale);
+ return state_->engine.Track(normalized,features,scene,center,result,radius,{},fixedScale);
 }

@@ -1907,8 +1907,8 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
             ocrResult.capturedAt >= lastPositionCapturedAt &&
             coordinateHandoff.FreshReadout(ocrResult.frameId, ocrResult.capturedAt, consumedAt)) {
 			ocrRequestInFlight.reset();
-            const bool hadOcrHints = !latestOcrHints.empty();
-			latestOcrHints.clear();
+            std::vector<VisualMapHint> nextOcrHints;
+            nextOcrHints.reserve(ocrResult.candidates.size() * Scene::sceneIds.size());
             if (ocrResult.candidates.empty()) { ocrCoordinateGate.Reset(); coordinateHandoff.BreakReadoutStreak(); }
             for (const auto& candidate : ocrResult.candidates) {
 				// The number text is only a coarse search prior.  A score of 0.75
@@ -1917,11 +1917,14 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 				if (!candidate.correction.empty() || candidate.modelScore < 0.75f) continue;
 				for (const int sceneId : Scene::sceneIds) {
                     if (!Scene::IsRuntimeApproved(sceneId)) continue;
-					latestOcrHints.push_back({ sceneId,
+					nextOcrHints.push_back({ sceneId,
 						MapCoordinate::IdentifyCoorToImgMapCoord(candidate.Position(), sceneId) });
 				}
 			}
-            if (hadOcrHints || !latestOcrHints.empty()) ++visualHintVersion;
+            if (!VisualRecoveryHints::SameSearchArea(latestOcrHints, nextOcrHints)) {
+                latestOcrHints = std::move(nextOcrHints);
+                ++visualHintVersion;
+            }
 			Diagnostics::Record("ocr-search-prior", "request=" + std::to_string(ocrResult.requestId) +
 				" candidates=" + std::to_string(ocrResult.candidates.size()) +
 				" mappedHints=" + std::to_string(latestOcrHints.size()) +
@@ -2162,6 +2165,11 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
         visualRecoveryHints.SetEpoch(coordinateSessionId, coordinateUiGeneration);
         auto recordRecoveryOutcome = [&](bool rejected, bool supported) {
             visualRecoveryHints.Complete(result.requestId, result.searchIncomplete, rejected, supported, now);
+            if (rejected && result.hintVersion && visualRecoveryHints.PreserveGlobal(now)) {
+                Diagnostics::Record("visual-recovery-window", "mode=global request=" +
+                    std::to_string(result.requestId) + " hintVersion=" + std::to_string(result.hintVersion) +
+                    " currentHintVersion=" + std::to_string(visualHintVersion));
+            }
         };
 		Diagnostics::Record("visual-localization-result", "quality=" +
 			std::string(GlobalVisualLocalizer::QualityName(result.quality)) +

@@ -19,6 +19,7 @@
 #include "ScreenMotionTrackerTests.h"
 #include "MotionSourceStorageTests.h"
 #include "MinimapTrackingGeometryTests.h"
+#include "MinimapTerrainRefinementTests.h"
 #include "ImageAnchoredOverlayTests.h"
 #include "MinimapHudEvidenceTests.h"
 #include "HudLayoutTests.h"
@@ -1575,6 +1576,7 @@ int main(int argc, char** argv) {
     TestScreenMotionTracker(Expect);
     TestMotionSourceStorage(Expect);
     TestMinimapTrackingGeometry(Expect);
+    TestMinimapTerrainRefinement(Expect);
     TestImageAnchoredOverlay(Expect);
     TestMinimapHudEvidence(Expect);
     TestHudLayout(Expect);

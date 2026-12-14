@@ -31,6 +31,29 @@ inline void TestVisualRecoveryHints(void (*check)(bool, const std::string&)) {
     check(policy.PreserveGlobal(start + 3s) && !policy.PreserveGlobal(start + 4s),
         "global candidate protects the existing two-second confirmation window");
 
+    const std::vector<VisualMapHint> anchor{{1, {200, 450}}, {7, {1753, 926}}};
+    check(VisualRecoveryHints::SameSearchArea(anchor, anchor) &&
+        VisualRecoveryHints::SameSearchArea(anchor, {{1, {202, 454}}, {7, {1753, 930}}}),
+        "repeated and jittering OCR reads share one search revision");
+    check(!VisualRecoveryHints::SameSearchArea(anchor, {{1, {200, 450}}, {7, {1753, 936}}}) &&
+        !VisualRecoveryHints::SameSearchArea(anchor, {{1, {200, 450}}, {5, {1753, 926}}}) &&
+        !VisualRecoveryHints::SameSearchArea(anchor, {}),
+        "motion from the original anchor, scene change and empty OCR invalidate the revision");
+    policy.SetEpoch(1, 6);
+    policy.Submitted(10, {}, true);
+    policy.Complete(10, true, true, false, start);
+    check(policy.PreserveGlobal(start + 1200ms) && !policy.PreserveGlobal(start + 2s),
+        "a timed-out OCR search gives new global pages a finite uninterrupted window");
+    policy.Submitted(11, {}, false);
+    policy.Complete(11, true, true, false, start + 400ms);
+    check(policy.PreserveGlobal(start + 1200ms) && !policy.PreserveGlobal(start + 1600ms),
+        "incomplete global pages neither shorten nor renew the OCR cooldown");
+    policy.Submitted(12, {}, true);
+    policy.Complete(12, false, true, false, start + 2s);
+    check(policy.PreserveGlobal(start + 3s), "a rejected OCR geometry cannot immediately starve global search");
+    policy.SetEpoch(1, 7);
+    check(!policy.PreserveGlobal(start + 3s), "a HUD change resets OCR cooldown");
+
     // Reproduce the observed empty-hint requests 2,4,7: each interrupted
     // request must retain the coverage the actual worker keeps by version.
     CoarseSearchCoverage coverage;
@@ -57,4 +80,25 @@ inline void TestVisualRecoveryHints(void (*check)(bool, const std::string&)) {
     bounded.ocrHints.clear();
     bounded.NormalizeHints();
     check(!bounded.requireOcrHint && bounded.hintVersion == 0, "cleared hint changes back to global identity");
+
+    CoarseSearchCoverage interrupted;
+    interrupted.PrepareRequest(true, false, start);
+    interrupted.BeginPage(4, ranks, 2);
+    interrupted.RecordVerified(0, false);
+    interrupted.RecordVerified(1, true);
+    interrupted.InterruptPage();
+    interrupted.PrepareRequest(false, true, start + 400ms);
+    interrupted.PrepareRequest(false, true, start + 800ms);
+    interrupted.PrepareRequest(false, false, start + 1300ms);
+    check(interrupted.NextRank(ranks) == 1,
+        "a brief failed OCR retry retains global progress but retries discarded candidates");
+    interrupted.PrepareRequest(false, true, start + 1600ms);
+    interrupted.PrepareRequest(false, false, start + 4s);
+    check(interrupted.NextRank(ranks) == 0, "a long detour discards stale global coverage");
+    interrupted.BeginPage(4, ranks, 1);
+    interrupted.RecordVerified(0, false);
+    interrupted.CompletePage();
+    interrupted.PrepareRequest(false, true, start + 4200ms);
+    interrupted.PrepareRequest(true, false, start + 4300ms);
+    check(interrupted.NextRank(ranks) == 0, "cancellation or a HUD change clears paused global coverage");
 }

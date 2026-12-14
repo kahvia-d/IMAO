@@ -1,0 +1,43 @@
+{
+  "provenance": {
+    "independentGroundTruth": false,
+    "source": "20260907-cross-area.json, first two distinct captures. World readout derived from their logged reference, rounded to integers. Consistency and publication policy only."
+  },
+  "samples": [
+    {
+      "id": "all-scenes-first",
+      "session": "all-scenes",
+      "image": "Tests/VisualLocalization/20260907-cross-area/1_minimap-feature-source.png",
+      "projectAllScenes": true,
+      "worldHint": { "x": 8673, "y": 5491 },
+      "expected": { "sceneId": 1, "mapX": 12924.8, "mapY": 8574.18, "tolerance": 12 },
+      "mustReject": true
+    },
+    {
+      "id": "all-scenes-confirm",
+      "session": "all-scenes",
+      "image": "Tests/VisualLocalization/20260907-cross-area/5_minimap-feature-source.png",
+      "projectAllScenes": true,
+      "worldHint": { "x": 8673, "y": 5491 },
+      "expected": { "sceneId": 1, "mapX": 12924.93, "mapY": 8574.06, "tolerance": 12 },
+      "requiresOcrHintVerification": true,
+      "mustPublish": true
+    },
+    {
+      "id": "wrong-sign-first",
+      "session": "wrong-sign",
+      "image": "Tests/VisualLocalization/20260907-cross-area/1_minimap-feature-source.png",
+      "projectAllScenes": true,
+      "worldHint": { "x": -8673, "y": 5491 },
+      "mustReject": true
+    },
+    {
+      "id": "wrong-sign-repeat",
+      "session": "wrong-sign",
+      "image": "Tests/VisualLocalization/20260907-cross-area/5_minimap-feature-source.png",
+      "projectAllScenes": true,
+      "worldHint": { "x": -8673, "y": 5491 },
+      "mustReject": true
+    }
+  ]
+}

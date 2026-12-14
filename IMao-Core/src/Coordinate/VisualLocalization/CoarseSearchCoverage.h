@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -21,6 +22,16 @@ public:
     void Reset() {
         visited_.clear();
         candidateRegions_.clear();
+        paused_ = false;
+    }
+
+    // OCR and floor windows do not search the ranked global page. A brief
+    // failed detour must not put the same twelve regions back at its head.
+    // Never carry a pose, rotation phase or confirmation through this pause.
+    void PrepareRequest(bool newContext, bool bounded, std::chrono::steady_clock::time_point now) {
+        if (newContext || (paused_ && now - lastGlobal_ > std::chrono::seconds(2))) Reset();
+        paused_ = bounded;
+        if (!bounded) lastGlobal_ = now;
     }
 
     bool WasVisited(std::uint32_t region) const {
@@ -74,6 +85,8 @@ public:
     }
 
 private:
+    bool paused_ = false;
+    std::chrono::steady_clock::time_point lastGlobal_{};
     std::vector<std::uint8_t> visited_;
     std::vector<std::uint32_t> candidateRegions_;
 };
