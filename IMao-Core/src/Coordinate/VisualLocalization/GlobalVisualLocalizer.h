@@ -42,6 +42,10 @@ struct VisualLocalizationCandidate {
     VisualLocalizationQuality quality = VisualLocalizationQuality::Rejected;
 };
 
+#ifdef IMAO_VISUAL_REGRESSION
+// The tracking thread and the recovery thread account for their own work.
+inline thread_local std::uint64_t replayMinimapPairs = 0;
+#endif
 struct VisualLocalizationRequest {
     std::uint64_t sessionId = 0;
     std::uint64_t uiGeneration = 0;
@@ -54,6 +58,9 @@ struct VisualLocalizationRequest {
     ImageFeatureData minimapFeatures;
     std::vector<VisualMapHint> ocrHints;
     bool requireOcrHint = false;
+#ifdef IMAO_VISUAL_REGRESSION
+    std::optional<std::chrono::steady_clock::time_point> completePageAt;
+#endif
     void NormalizeHints() {
         if (ocrHints.empty()) requireOcrHint = false;
         if (!requireOcrHint) hintVersion = 0;
@@ -89,6 +96,11 @@ struct VisualLocalizationResult {
     double coarseMilliseconds = 0.0;
     double verificationMilliseconds = 0.0;
     double totalMilliseconds = 0.0;
+#ifdef IMAO_VISUAL_REGRESSION
+    std::uint64_t recoveryPairs = 0;
+    std::optional<std::uint64_t> recoveryCycles;
+    bool replayCompleted = false;
+#endif
 };
 
 struct MinimapFeatureDiagnostics {

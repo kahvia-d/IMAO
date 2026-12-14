@@ -185,6 +185,73 @@ class ViewportBudgetTests(unittest.TestCase):
                                     accepted=i == 1, scene=1, x=2, y=3, keypoints=91)
             self.report['samples'].append(row)
 
+    def test_minimap_work_is_compared_per_frame(self):
+        a = self.report
+        a['settings']['completeMinimapSearch'] = True
+        for sample in a['samples']:
+            sample['match'] = dict(kind='minimap', accepted=False, tracked=False, prepared=True,
+                                   trackingPairs=71, recoveryPairs=105, verified=4, attemptedAngle=0)
+        b = copy.deepcopy(a)
+        self.assertTrue(replay.compare(a, b, 0)['performanceComparable'])
+        b['samples'][0]['match']['recoveryPairs'] -= 1
+        b['samples'][1]['match']['recoveryPairs'] += 1
+        result = replay.compare(a, b, 0)
+        self.assertFalse(result['performanceComparable'])
+        self.assertEqual(len(result['changes']), 2)
+        self.assertFalse(result['delta'])
+        del b['settings']['completeMinimapSearch']
+        with self.assertRaisesRegex(ValueError, 'Minimap search budgets'):
+            replay.check_plan(a, b['settings'])
+        with self.assertRaisesRegex(ValueError, 'Minimap search budgets'):
+            replay.compare(a, b, 0)
+
+    def test_live_pages_with_different_cutoffs_are_not_comparable(self):
+        a = self.report
+        for sample in a['samples']:
+            sample['match'] = dict(kind='minimap', accepted=False, prepared=True, tracked=False,
+                                   verified=7, searchIncomplete=True)
+        b = copy.deepcopy(a)
+        b['samples'][0]['match']['verified'] = 6
+        result = replay.compare(a, b, 0)
+        self.assertFalse(result['performanceComparable'])
+        self.assertEqual(result['changes'][0]['fields'], ['verified'])
+        self.assertFalse(result['delta'])
+
+    def test_complete_pages_require_native_ack_and_valid_measurements(self):
+        cfg = dict(completeMinimapSearch=True, profile='mixed', count=1, speed=0, fps=1, start=0, duration=1)
+        memory = dict(cpuSeconds=1, matAllocatedBytes=0, peakWsBytes=1, peakCommitBytes=1, matPeakBytes=1,
+                      privateBytes=1)
+        match = dict(kind='minimap', accepted=True, globalMs=1, ms=2, trackingPairs=3, recoveryPairs=4)
+        events = [dict(event='ready', threads=1, snapshot='map', memory=memory),
+                  dict(event='sample', index=0, uiMs=1, recognitionMs=2, match=match),
+                  dict(event='end', memory=memory, seconds=1), dict(event='released', memory=memory)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'events.jsonl'
+
+            def run():
+                path.write_text(''.join(json.dumps(event) + '\n' for event in events), encoding='utf-8')
+                return replay.summarize(cfg, path, 1)['metrics']
+
+            with self.assertRaisesRegex(ValueError, 'minimap search budget'):
+                run()
+            events[0]['completeMinimapSearch'] = True
+            self.assertTrue(run()['recoveryCyclesUnavailable'])
+            match['recoveryCycles'] = 123
+            self.assertEqual(run()['recoveryCycles'], 123)
+            self.assertEqual(run()['trackingPairs'], 3)
+            self.assertEqual(run()['recoveryPairs'], 4)
+            match['searchIncomplete'] = True
+            with self.assertRaisesRegex(ValueError, 'minimap work'):
+                run()
+            match['searchIncomplete'] = False
+            del match['recoveryPairs']
+            with self.assertRaisesRegex(ValueError, 'minimap work'):
+                run()
+            del match['globalMs']
+            match.update(prepared=True, tracked=False)
+            with self.assertRaisesRegex(ValueError, 'global minimap work'):
+                run()
+
     def test_only_record_timeouts_never_supply_positions(self):
         self.assertEqual(replay.viewport_limits(self.report), [0, 0, 5])
         for bad in (0, -1, 1.5, True, 2**31):
@@ -268,6 +335,11 @@ class VideoReplayTests(unittest.TestCase):
         self.invoke('overrun', '--start', 2, '--duration', 2, code=1)
         self.invoke('bad-speed', '--full', '--speed', 'nan', code=1)
         self.invoke('missing-range', '--index', self.index, '--segment', 2, code=1)
+
+    def test_complete_minimap_requires_full_speed_mixed(self):
+        self.invoke('wrong-mode', '--full', '--complete-minimap-search', code=1)
+        self.invoke('paced-minimap', '--full', '--profile', 'mixed', '--speed', 1,
+                    '--complete-minimap-search', code=1)
 
     def test_partial_interval_and_incompatible_baseline(self):
         result = self.invoke('partial', '--start', .5, '--duration', .6, '--speed', 1)

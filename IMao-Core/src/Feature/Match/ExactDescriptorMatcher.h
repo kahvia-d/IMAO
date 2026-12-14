@@ -1,4 +1,5 @@
 #pragma once
+#include "SurfDistances.h"
 #include <opencv2/features2d.hpp>
 #include <opencv2/core/hal/hal.hpp>
 #include <algorithm>
@@ -15,6 +16,7 @@ struct SearchInterrupted : std::exception {
 // by that invocation, never by the engine shared with the tracking thread.
 struct ExactMatchScratch {
     bool streamSmallQueries = false;
+    bool allowGrouped = true;
     cv::Mat decoded, distances;
     std::vector<float> reverseDistances;
     std::vector<int> reverseRows;
@@ -35,8 +37,11 @@ inline void VisitDescriptorBatchesExactly(int mapRows, const cv::Mat& query, Row
     // as OpenCV batchDistance directly, without scheduling workers per tile.
     const bool stream = scratch.streamSmallQueries && query.type() == CV_32FC1 &&
         query.cols == 128 && query.rows <= 128;
+    const int grouped = stream && scratch.allowGrouped && SurfDistances::Enabled() ? query.rows / 4 * 4 : 0;
     constexpr size_t distanceBufferBytes = 2 * 1024 * 1024;
-    const int batchRows = static_cast<int>(std::max<size_t>(1, std::min<size_t>(4096,
+    // A streamed match only needs one distance row. Keep decoded data
+    // close to the kernel, with the same 512-row cancellation interval.
+    const int batchRows = grouped ? 512 : static_cast<int>(std::max<size_t>(1, std::min<size_t>(4096,
         distanceBufferBytes / (static_cast<size_t>(query.rows) * sizeof(float)))));
     for (int begin = 0; begin < mapRows; begin += batchRows) {
         if (interrupted && interrupted()) throw SearchInterrupted{};
@@ -54,7 +59,11 @@ inline void VisitDescriptorBatchesExactly(int mapRows, const cv::Mat& query, Row
                 if (row != begin && (row - begin) % 512 == 0 && interrupted && interrupted())
                     throw SearchInterrupted{};
                 const auto* descriptor = rows.ptr<float>(row - begin);
-                for (int column = 0; column < query.rows; ++column)
+#if defined(_MSC_VER) && defined(_M_X64)
+                if (grouped)
+                    SurfDistances::FourAtATime(descriptor, query.ptr<float>(), query.step1(), grouped, values);
+#endif
+                for (int column = grouped; column < query.rows; ++column)
                     values[column] = std::sqrt(cv::hal::normL2Sqr_(descriptor, query.ptr<float>(column), query.cols));
             }
             int first = -1, second = -1;

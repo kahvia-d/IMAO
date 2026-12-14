@@ -361,6 +361,7 @@ class Probes {
     std::optional<VisualLocalizationCandidate> previous_;
     std::vector<int> viewportLimits_;
     bool mixed_ = false;
+    bool completeMinimap_ = false;
     bool layers_ = false, reuseLayerMatches_ = false;
     std::unique_ptr<CtcCoordinateRecognizer> layerOcr_;
     CoordinateHandoff layerHandoff_;
@@ -480,6 +481,7 @@ class Probes {
     }
 
     Json Minimap(const CapturePixels& image, RECT rect, uint64_t id) {
+        replayMinimapPairs = 0;
         Coordinate bottom;
         auto crop = ImageProcessing::CropToMinMapAreaImg(image, rect, bottom);
         cv::Mat normalized;
@@ -502,12 +504,20 @@ class Probes {
         }
         if (prepared && !accepted && !resume_.AwaitingConfirmation()) {
             VisualLocalizationRequest request;
+            if (completeMinimap_) request.completePageAt = ReplayTime(double(id-1) / fps_);
             request.sessionId = request.uiGeneration = 1;
             request.frameId = request.requestId = id;
             request.normalizedMinimap = normalized;
             request.minimapFeatures = features;
             VisualLocalizationResult result;
             Match<GlobalVisualLocalizer>(std::move(request), result);
+            if (completeMinimap_) {
+                if (!result.replayCompleted) throw std::runtime_error("incomplete minimap recovery page");
+                probe["recoveryPairs"] = result.recoveryPairs;
+                if (result.recoveryCycles) probe["recoveryCycles"] = *result.recoveryCycles;
+                else probe["recoveryCyclesUnavailable"] = true;
+                probe["attemptedAngle"] = result.attemptedRecoveryAngle;
+            }
             probe.update(Json{{"searchIncomplete", result.searchIncomplete}, {"ambiguous", result.ambiguous},
                 {"globalMs", result.totalMilliseconds}, {"usedCandidateHint", result.usedCandidateHint},
                 {"coarseMs", result.coarseMilliseconds}, {"verificationMs", result.verificationMilliseconds},
@@ -524,6 +534,7 @@ class Probes {
             resume_.Reset();
         }
         else previous_.reset();
+        if (completeMinimap_) probe["trackingPairs"] = replayMinimapPairs;
         if (layers_) ProbeLayers(probe, image, id, features, normalized, candidate, accepted);
         if (reuseLayerMatches_) probe["reuse"] = {{"savedRows",reuse.savedRows},
             {"capturedRows",reuse.capturedRows},{"bytes",reuse.peakBytes}};
@@ -583,6 +594,9 @@ public:
     Json RunLayerTrials() { return trials_.Run(fps_,resources_); }
     void Start(const Path& root, const Json& config) {
         const auto profile = config.at("profile").get<std::string>();
+        completeMinimap_ = config.value("completeMinimapSearch", false);
+        if (completeMinimap_ && (profile != "mixed" || config.at("speed").get<double>() != 0))
+            throw std::runtime_error("complete minimap search requires full-speed mixed replay");
         if (config.contains("viewportLimits")) {
             viewportLimits_ = config.at("viewportLimits").get<std::vector<int>>();
             if (viewportLimits_.size() != config.at("count").get<size_t>())
@@ -720,6 +734,7 @@ int RunVideoReplay(const Path& root, const Path& configPath, const Path& events)
             const auto baseline = Counters();
             output << Json{{"event", "ready"}, {"memory", baseline}, {"threads", cv::getNumThreads()},
                 {"fixedViewportWork", config.contains("viewportLimits")},
+                {"completeMinimapSearch", config.value("completeMinimapSearch", false)},
                 {"reuseLayerMatches",config.value("reuseLayerMatches",false)},
                 {"snapshot", ResourceSnapshotContext::Id()}}.dump() << '\n';
             cv::Mat frame(height, width, CV_8UC3);

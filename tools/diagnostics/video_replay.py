@@ -77,6 +77,10 @@ def settings(args, width, height, total):
         raise ValueError(f'Range outside video ({total:g}s)')
     config = dict(width=width, height=height, fps=args.fps, speed=speed, start=start, duration=duration,
                   count=math.ceil(duration * args.fps - 1e-8), matchEvery=args.match_every, profile=args.profile)
+    if getattr(args, 'complete_minimap_search', False):
+        if args.profile != 'mixed' or speed:
+            raise ValueError('--complete-minimap-search requires --profile mixed --speed max')
+        config['completeMinimapSearch'] = True
     if args.predecode_mib is not None:
         required = width * height * 3 * config['count']
         if args.predecode_mib < 1 or required > args.predecode_mib * MIB:
@@ -262,6 +266,8 @@ def summarize(config, events, elapsed):
         raise ValueError('Native worker did not agree to layer distance reuse')
     if records[0].get('fixedViewportWork', False) != ('viewportLimits' in config):
         raise ValueError('Native replay does not support the requested viewport budget')
+    if records[0].get('completeMinimapSearch', False) != config.get('completeMinimapSearch', False):
+        raise ValueError('Native replay did not agree to the minimap search budget')
     samples = records[1:-2]
     for i, row in enumerate(samples):
         if row.pop('event') != 'sample' or row.pop('index') != i:
@@ -292,6 +298,26 @@ def summarize(config, events, elapsed):
             metrics.update(study_metrics(config['profile'], matches))
         if matches:
             metrics[kind + 'P95Ms'] = p95([m['ms'] for m in matches])
+        if kind == 'minimap' and config.get('completeMinimapSearch'):
+            if not matches:
+                raise ValueError('No minimap probes in complete-page replay')
+            for match in matches:
+                fields = ['trackingPairs']
+                if match.get('prepared') and not match.get('tracked') and 'globalMs' not in match:
+                    raise ValueError('Missing global minimap work after failed tracking')
+                if 'globalMs' in match:
+                    fields.append('recoveryPairs')
+                if match.get('searchIncomplete') or any(
+                        type(match.get(k)) is not int or match[k] < 0 for k in fields):
+                    raise ValueError('Missing or incomplete minimap work counters')
+            metrics['trackingPairs'] = sum(m['trackingPairs'] for m in matches)
+            metrics['recoveryPairs'] = sum(m.get('recoveryPairs', 0) for m in matches)
+            global_matches = [m for m in matches if 'globalMs' in m]
+            if global_matches:
+                if all(type(m.get('recoveryCycles')) is int and m['recoveryCycles'] >= 0 for m in global_matches):
+                    metrics['recoveryCycles'] = sum(m['recoveryCycles'] for m in global_matches)
+                else:
+                    metrics['recoveryCyclesUnavailable'] = True
         if kind == 'viewport' and matches and all('describeMs' in m for m in matches):
             for stage in ('transform', 'detect', 'describe', 'rank', 'candidates', 'build', 'search', 'geometry'):
                 metrics['viewport' + stage.capitalize() + 'Ms'] = sum(m[stage + 'Ms'] for m in matches)
@@ -407,6 +433,8 @@ def layer_report(samples, labels=None):
 
 
 def check_plan(old, config):
+    if old['settings'].get('completeMinimapSearch', False) != config.get('completeMinimapSearch', False):
+        raise ValueError('Minimap search budgets differ')
     if old['settings'].get('layerTrials') != config.get('layerTrials'):
         raise ValueError('Layer trial plans differ')
     keys = ('profile', 'width', 'height', 'start', 'duration', 'fps', 'count', 'matchEvery')
@@ -416,6 +444,9 @@ def check_plan(old, config):
 
 
 def compare(old, new, tolerance):
+    complete = new['settings'].get('completeMinimapSearch', False)
+    if old['settings'].get('completeMinimapSearch', False) != complete:
+        raise ValueError('Minimap search budgets differ')
     changes = []
     for a, b in zip(old['samples'], new['samples'], strict=True):
         if a['second'] != b['second'] or a['digest'] != b['digest']:
@@ -440,6 +471,13 @@ def compare(old, new, tolerance):
         for k in ('kind', 'accepted', 'tracked', 'prepared'):
             if x.get(k) != y.get(k):
                 fields.append(k)
+        if x.get('kind') == y.get('kind') == 'minimap':
+            # A wall-clock timeout can cut two pages at different candidates
+            # even when the accepted coordinates and timeout count agree.
+            for k in ('trackingPairs', 'recoveryPairs', 'attemptedAngle', 'verified', 'offset',
+                      'total', 'ambiguous', 'usedCandidateHint', 'quality', 'inliers', 'searchIncomplete'):
+                if x.get(k) != y.get(k):
+                    fields.append(k)
         if 'features' in x or 'features' in y:
             def outcomes(match):
                 return [(r['method'], r['factor'], r['accepted'], r['accurate'], r.get('crossSceneAccepted'))
@@ -467,7 +505,8 @@ def compare(old, new, tolerance):
     comparable = (not changes and same_work and same_decoder and old['settings']['speed'] == new['settings']['speed'] and
                   old['threads'] == new['threads'] and old['snapshot'] == new['snapshot'])
     delta = {key: value - old['metrics'][key] for key, value in new['metrics'].items()
-             if comparable and key in old['metrics']}
+             if comparable and key in old['metrics'] and type(value) in (int, float)
+             and type(old['metrics'][key]) in (int, float)}
     return dict(performanceComparable=comparable, delta=delta, changes=changes, positionTolerance=tolerance)
 
 
@@ -483,6 +522,13 @@ def summary(report):
         f"实际 {values['effectiveSpeed']:.2f} 倍。设置为{speed}，每秒 {cfg['fps']} 张，共 {cfg['count']} 张。",
         '',
     ]
+    if cfg.get('completeMinimapSearch'):
+        lines.extend(['小地图按录像时间判断提示新鲜度，完整验证每次恢复请求，未套用实机 350 毫秒时限。'
+                      f"跟踪与恢复分别比较 {values['trackingPairs']} 和 {values['recoveryPairs']} 对描述符。", ''])
+        if 'recoveryCycles' in values:
+            lines.extend([f"恢复工作线程累计 {values['recoveryCycles']:,} 个 CPU 周期，仅供同机对照。", ''])
+        elif values.get('recoveryCyclesUnavailable'):
+            lines.extend(['恢复工作线程周期计数不完整。', ''])
     if 'predecodeBytes' in cfg:
         lines.extend([f"预解码占用 {cfg['predecodeBytes']/MIB:.2f} MiB 帧缓冲，计入回放脚本进程。"
                       "解码器退出后才启动识别，总用时包含预解码。", ''])
@@ -612,6 +658,8 @@ def main():
     parser.add_argument('--match-every', type=int, default=4, help='Probe one of every N samples, starting at 0')
     parser.add_argument('--profile', choices=['ui', 'map', 'mixed', 'session', 'layers', 'partitions', 'features'], default='mixed')
     parser.add_argument('--snapshot', type=Path)
+    parser.add_argument('--complete-minimap-search', action='store_true',
+                        help='Finish each recovery page without its live time limit (mixed, max speed only)')
     parser.add_argument('--reuse-layer-matches', action='store_true',
                         help='Use tracker distances from the same frame for layers (experiment)')
     parser.add_argument('--layer-labels', type=Path, help='Ordered JSON array of {second, floor} for --profile layers')

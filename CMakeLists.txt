@@ -698,6 +698,15 @@ target_link_libraries(IMaoRuntimeIndexStorageTests PRIVATE ${OpenCV_LIBS})
 set_target_properties(IMaoRuntimeIndexStorageTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
 add_test(NAME IMaoRuntimeIndexStorageTests COMMAND IMaoRuntimeIndexStorageTests)
 
+# Keep CPU dispatch and the rest of the program on the baseline ISA.
+# Only this leaf function may emit AVX2 instructions. CoreHost globs it.
+set(_surf_avx IMao-Core/src/Feature/Match/SurfDistancesAvx2.cpp)
+if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
+    set_source_files_properties(${_surf_avx} PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
+endif()
+target_sources(IMaoOptimizationTests PRIVATE ${_surf_avx})
+target_sources(IMaoVisualRegression PRIVATE ${_surf_avx})
+
 # These tools compile production diagnostics/recognition sources directly.
 foreach(_floor_target IN ITEMS IMaoOptimizationTests IMaoLayeredMapTests IMaoVisualRegression)
     target_sources(${_floor_target} PRIVATE IMao-Core/src/Feature/FloorDescriptorStorage.cpp

@@ -2,6 +2,8 @@
 #include "Feature/Match/EncodedExactMatcher.h"
 #include "Feature/Match/FeatureRowCache.h"
 #include "Runtime/FrameStorageAccounting.h"
+#include <Windows.h>
+#include <bit>
 #include <numeric>
 #include <cstring>
 #include <chrono>
@@ -68,6 +70,32 @@ template<class Check> void TestEncodedCandidates(Check check) {
         check(scratch.decoded.u == decoded && scratch.distances.u == distances,
             "smaller tiles reuse both decoded rows and distance storage");
         compareNeighbors(plain, query.rowRange(0, 7));
+        // Values beyond the two nearest rows also feed reverse minima and
+        // optional floor replay. Use non-power-of-two scales to catch a
+        // change in rounding, including on strided rows and in scalar tails.
+        std::cout << "minimap grouped distances=" << SurfDistances::Enabled() << '\n';
+        cv::Mat candidates(257, 131, CV_32F), observations(128, 137, CV_32F);
+        cv::RNG random(817);
+        random.fill(candidates, cv::RNG::UNIFORM, -0.23f, 0.43f);
+        random.fill(observations, cv::RNG::UNIFORM, -0.42f, 0.13f);
+        ImageFeatureData arbitrary;
+        arbitrary.imgDescriptors = candidates.colRange(1, 129);
+        const auto inputs = observations.colRange(3, 131);
+        inputs.row(2).copyTo(inputs.row(7));
+        inputs.row(2).copyTo(arbitrary.imgDescriptors.row(0));
+        inputs.row(2).copyTo(arbitrary.imgDescriptors.row(256));
+        for (int count : {3, 4, 5, 14, 35, 36, 53, 127, 128}) {
+            const auto obs = inputs.rowRange(0, count);
+            compareNeighbors(arbitrary, obs);
+            cv::Mat reference;
+            cv::batchDistance(arbitrary.imgDescriptors, obs, reference, CV_32F, cv::noArray(), cv::NORM_L2);
+            bool identical = true;
+            VisitExactNeighbors(arbitrary, obs, scratch,
+                [&](int row, int, int, const float* values) {
+                    identical &= !std::memcmp(reference.ptr(row), values, count * sizeof(float));
+                });
+            check(identical, "all 128-component L2 values match OpenCV bit for bit");
+        }
         cv::Mat paddedQuery(129, 131, CV_32F);
         auto stridedQuery = paddedQuery.colRange(2, 130);
         plain.imgDescriptors.rowRange(0, 129).copyTo(stridedQuery);
@@ -117,6 +145,68 @@ template<class Check> void TestEncodedCandidates(Check check) {
 }
 
 // Alternating order limits drift from CPU frequency and background load.
+// Alternate within one process. Includes encoded-row decoding, distance
+// computation, both directions of neighbour selection and a result checksum.
+inline int BenchmarkMinimapMatches() {
+    if (!SurfDistances::Enabled()) {
+        std::cerr << "Grouped minimap kernel is unavailable or disabled\n";
+        return 2;
+    }
+    cv::RNG random(518);
+    for (int count : {1024, 8192, 32768}) {
+        ImageFeatureData map;
+        map.imgDescriptors.create(count, 128, CV_8U);
+        random.fill(map.imgDescriptors, cv::RNG::UNIFORM, 0, 256);
+        map.descriptorEncoding = {{count / 2, 0.0017f, -128}, {count, 0.0013f, -100}};
+        for (int queries : {36, 53, 128}) {
+            cv::Mat obs(queries, 128, CV_32F);
+            random.fill(obs, cv::RNG::UNIFORM, -0.13f, 0.21f);
+            ExactMatchScratch scratch[2];
+            scratch[0].streamSmallQueries = scratch[1].streamSmallQueries = true;
+            scratch[0].allowGrouped = false;
+            std::vector<double> elapsed[2];
+            std::vector<ULONG64> cycles[2];
+            uint64_t checksum[2]{};
+            for (int pass = 0; pass < 11; ++pass) {
+                for (int order = 0; order < 2; ++order) {
+                    const int mode = (order + pass) % 2;
+                    auto& state = scratch[mode];
+                    ULONG64 before, after;
+                    if (!QueryThreadCycleTime(GetCurrentThread(), &before)) {
+                        std::cerr << "Cannot read initial thread cycles\n"; return 3;
+                    }
+                    const auto start = std::chrono::steady_clock::now();
+                    uint64_t hash = 0;
+                    VisitExactNeighbors(map, obs, state, [&](int, int first, int second, const float* values) {
+                        hash = hash * 1099511628211ULL + first * 131 + second + std::bit_cast<uint32_t>(values[first]);
+                    });
+                    const auto ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - start).count();
+                    if (!QueryThreadCycleTime(GetCurrentThread(), &after) || after < before) {
+                        std::cerr << "Cannot read final thread cycles\n"; return 3;
+                    }
+                    checksum[mode] = hash;
+                    if (pass >= 2) {
+                        elapsed[mode].push_back(ms);
+                        cycles[mode].push_back(after - before);
+                    }
+                }
+                if (checksum[0] != checksum[1] || scratch[0].reverseDistances != scratch[1].reverseDistances ||
+                    scratch[0].reverseRows != scratch[1].reverseRows) {
+                    std::cerr << "Minimap benchmark results differ\n"; return 1;
+                }
+            }
+            const auto median = [](auto& v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
+            std::cout << "minimap rows=" << count << " queries=" << queries
+                << " refMs=" << median(elapsed[0]) << " groupedMs=" << median(elapsed[1])
+                << " refCycles=" << median(cycles[0]) << " groupedCycles=" << median(cycles[1])
+                << " refDecoded=" << scratch[0].decoded.total() * sizeof(float)
+                << " groupedDecoded=" << scratch[1].decoded.total() * sizeof(float) << '\n';
+        }
+    }
+    return 0;
+}
+
 inline int BenchmarkEncodedCandidates() {
     cv::setNumThreads(4);
     for (int count : {1024, 8192, 32768}) {

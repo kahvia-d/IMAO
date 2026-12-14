@@ -15,6 +15,7 @@
 #endif
 #include "../../Feature/Match/EncodedExactMatcher.h"
 #include "../../Feature/VisualIndex/VisualIndexRetrieval.h"
+#include "../../Feature/VisualIndex/MinimapTileGroups.h"
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/features2d.hpp>
@@ -27,12 +28,10 @@
 #include <cmath>
 #include <condition_variable>
 #include <limits>
-#include <map>
 #include <mutex>
 #include <numeric>
 #include <span>
 #include <thread>
-#include <tuple>
 #include <unordered_map>
 
 namespace {
@@ -362,7 +361,9 @@ class VisualLocalizationEngine {
     };
 public:
     explicit VisualLocalizationEngine(std::shared_ptr<const RuntimeFeatureResources> resources)
-        : resources_(std::move(resources)), rowCache_(resources_->map, 64 * 1024 * 1024, EncodedMinimapCacheEnabled()), vocabularyIndex_([&] {
+        : resources_(std::move(resources)),
+          tileGroups_(resources_->visualIndex.tiles, resources_->baseVisualTileCount, Scene::SceneNameToId("World")),
+          rowCache_(resources_->map, 64 * 1024 * 1024, EncodedMinimapCacheEnabled()), vocabularyIndex_([&] {
             FrameStorage::Scope owner(FrameStorage::Origin::MinimapVocabulary);
             return cv::flann::Index(resources_->visualIndex.vocabulary, cv::flann::KDTreeIndexParams(4));
         }()) {
@@ -506,13 +507,9 @@ public:
             const auto& tile = resources_->visualIndex.tiles[tileIndex];
             std::vector<std::uint32_t> rows;
             const int resultSceneId = tileIndex < resources_->baseVisualTileCount ? 1 : tile.sceneId;
-            for (std::size_t compatibleIndex = 0; compatibleIndex < resources_->visualIndex.tiles.size(); ++compatibleIndex) {
-                const auto& compatible = resources_->visualIndex.tiles[compatibleIndex];
-                const int compatibleSceneId = compatibleIndex < resources_->baseVisualTileCount ? 1 : compatible.sceneId;
-                if (compatibleSceneId != resultSceneId || compatible.gridX != tile.gridX ||
-                    compatible.gridY != tile.gridY) continue;
+            tileGroups_.Copies(tileIndex, [&](std::uint32_t compatibleIndex) {
                 resources_->AppendTileRows(compatibleIndex, rows);
-            }
+            });
             std::sort(rows.begin(), rows.end());
             rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
             // Unattributed legacy atlas rows retain the historical World fallback.
@@ -702,32 +699,11 @@ private:
         // hint (VisualIndexRetrieval). Only the grouping below is this path's own policy.
         std::vector<double> scores;
         if (!VisualIndexRetrieval::ScoreTiles(*resources_, vocabularyIndex_, descriptors, scores)) return {};
-        std::map<std::tuple<int, int, int>, std::pair<std::uint32_t, double>> groupedScores;
-        for (std::uint32_t tileIndex = 0; tileIndex < scores.size(); ++tileIndex) {
+        return tileGroups_.Rank(scores, [&](std::uint32_t tileIndex) {
+            if (!hints) return true;
             const auto& tile = resources_->visualIndex.tiles[tileIndex];
-            const bool baseTile = resources_->baseVisualTileCount > 0 &&
-                tileIndex < resources_->baseVisualTileCount;
-            const int resultSceneId = baseTile ? Scene::SceneNameToId("World") : tile.sceneId;
-            if (hints != nullptr && !TileMatchesHint(tile, resultSceneId, *hints)) continue;
-            // Include zero-score copies when choosing the representative so
-            // its identity stays stable as query scores change across frames.
-            auto [entry, inserted] = groupedScores.try_emplace(
-                std::tuple{resultSceneId, tile.gridY, tile.gridX}, std::pair{tileIndex, 0.0});
-            auto& group = entry->second;
-            group.first = std::min(group.first, tileIndex);
-            // Copies of the same region are alternate observations, not
-            // independent evidence. Summing makes overlapping packs crowd out
-            // the base map before geometric verification can even inspect it.
-            group.second = std::max(group.second, scores[tileIndex]);
-        }
-        std::vector<std::pair<std::uint32_t, double>> grouped;
-        grouped.reserve(groupedScores.size());
-        for (const auto& [key, value] : groupedScores) if (value.second > 0.0) grouped.push_back(value);
-        std::sort(grouped.begin(), grouped.end(), [](const auto& left, const auto& right) {
-            if (left.second != right.second) return left.second > right.second;
-            return left.first < right.first;
+            return TileMatchesHint(tile, tileIndex < resources_->baseVisualTileCount ? 1 : tile.sceneId, *hints);
         });
-        return grouped;
     }
 
     void MatchRows(std::span<const uint32_t> rows, const ImageFeatureData& query,
@@ -752,6 +728,7 @@ private:
             kTranslationVoteDistanceThreshold <= kDescriptorDistanceThreshold);
 #ifdef IMAO_VISUAL_REGRESSION
         auto* reuse = LayerMatchReuse::current;
+        replayMinimapPairs += std::uint64_t(matches.subset->imgDescriptors.rows) * query.imgDescriptors.rows;
         if (reuse) reuse->Begin(resources_->map, query, rows, matches.subset->imgDescriptors.rows);
 #endif
         VisitExactNeighbors(*matches.subset, query.imgDescriptors, matches.scratch,
@@ -929,6 +906,7 @@ private:
     }
 
     std::shared_ptr<const RuntimeFeatureResources> resources_;
+    MinimapTileGroups tileGroups_;
     FeatureRowCache rowCache_;
     mutable cv::flann::Index vocabularyIndex_;
 };
@@ -1059,10 +1037,22 @@ private:
             auto phase = restart ? std::size_t{0} : recoveryPhase_;
             auto hint = restart ? std::optional<VisualLocalizationCandidate>{} : candidateHint_;
             const auto searchStart = std::chrono::steady_clock::now();
+            auto hintTime = searchStart;
+            auto deadline = searchStart + std::chrono::milliseconds(350);
+#ifdef IMAO_VISUAL_REGRESSION
+            replayMinimapPairs = 0;
+            ULONG64 startCycles = 0;
+            const bool measured = request.completePageAt && QueryThreadCycleTime(GetCurrentThread(), &startCycles);
+            if (request.completePageAt) {
+                // Offline work comparison only. No wall-clock page cuts.
+                // The outer replay timeout and cancellation still apply.
+                hintTime = *request.completePageAt;
+                deadline = std::chrono::steady_clock::time_point::max();
+            }
+#endif
             try {
                 if (engine != nullptr) {
                     static constexpr double angles[] = {0.0, -45.0, 45.0, -90.0, 90.0, -135.0, 135.0, 180.0};
-                    const auto deadline = searchStart + std::chrono::milliseconds(350);
                     const auto interrupted = [&] {
                         return token.stop_requested() || epoch_.load() != epoch || std::chrono::steady_clock::now() >= deadline;
                     };
@@ -1071,7 +1061,7 @@ private:
                     // remaining high enough on the next capture.
                     VisualLocalizationCandidate current;
                     if (!request.requireOcrHint && hint && request.frameId > candidateHintFrame_ &&
-                        searchStart - candidateHintAt_ <= std::chrono::seconds(2) &&
+                        hintTime - candidateHintAt_ <= std::chrono::seconds(2) &&
                         engine->Track(request.normalizedMinimap.size(), request.minimapFeatures,
                             hint->sceneId, hint->mapCenter, current, 64.0, interrupted) &&
                         current.quality != VisualLocalizationQuality::Rejected &&
@@ -1087,6 +1077,13 @@ private:
                         result.bestScaleWithinExpectedRange = current.scaleWithinExpectedRange;
                     }
                     else result = engine->Locate(request, angles[phase], interrupted, &coverage);
+#ifdef IMAO_VISUAL_REGRESSION
+                    result.replayCompleted = !result.searchIncomplete;
+                    result.recoveryPairs = replayMinimapPairs;
+                    ULONG64 endCycles = 0;
+                    if (measured && QueryThreadCycleTime(GetCurrentThread(), &endCycles) && endCycles >= startCycles)
+                        result.recoveryCycles = endCycles - startCycles;
+#endif
                     const bool supported = !result.searchIncomplete && !result.ambiguous &&
                         result.quality != VisualLocalizationQuality::Rejected && !result.candidates.empty() &&
                         HasReacquisitionSupport(result.candidates.front().affineEstimated,
@@ -1136,7 +1133,7 @@ private:
                     recoveryHintVersion_ = request.hintVersion; recoveryOcrBound_ = request.requireOcrHint;
                     appliedRecoveryEpoch_ = cancellation;
                     candidateHint_ = std::move(hint);
-                    if (candidateHint_) { candidateHintAt_ = searchStart; candidateHintFrame_ = request.frameId; }
+                    if (candidateHint_) { candidateHintAt_ = hintTime; candidateHintFrame_ = request.frameId; }
                     result.totalMilliseconds = ElapsedMilliseconds(searchStart);
                     result_ = std::move(result);
                 }

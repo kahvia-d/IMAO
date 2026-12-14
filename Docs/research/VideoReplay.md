@@ -115,3 +115,21 @@ python $tool @plan --baseline out/perf-monitor/replay/before/report.json
 - 大地图表格累计各次请求的缩放、检测、描述、排序、准备候选、建索引、搜索和几何验证时间。每个数值统计实际经过的时间。多个线程同时工作时，进程 CPU 时间可能更长。逐帧的 `groups`、`builds`、`cacheHits`、`keypoints`、`queryRows` 分别表示搜索组数、建索引次数、索引命中次数、提取的特征点数和参加匹配的查询行数。两轮搜索组数不同会跳过性能差值。
 - 排查大地图限时造成的波动时，在第二次命令加 `--match-viewport-work`，必须配合包含搜索组数的 `--baseline` 和 `map` 或 `mixed`。只对大地图用基线的暂停组数代替两秒预算，未暂停的帧正常搜索至成功、歧义或所有候选用完。工具只传入每帧的暂停组数，重新计算所有匹配和坐标，还会对比查询量、索引和内点数。这个模式仅编译进回放程序，不能用来判断实际超时。评估实际限时表现时再去掉该参数重跑。
 - 小地图检索的 `coarseMs` 表示初筛时间，`verificationMs` 表示候选核验时间。首轮核验中断时也保留已用时间。全局工作线程还可能尝试旋转恢复或使用之前的候选，因此两项之和可能小于 `globalMs`。相邻样本的 `memory.cpuSeconds` 和 `memory.pageFaults` 差值分别是整个测试进程的 CPU 时间和缺页次数。缺页包含软缺页，无法据此断定发生了磁盘读取。
+
+### 小地图等量对照
+
+在 `--profile mixed --speed max` 下，两次都加 `--complete-minimap-search`。每个小地图请求完成当前页及适用的恢复分支，保留每页候选数、几何核验和跨帧确认。候选提示有效期按录像时间判断，跳过后台搜索的 350 毫秒墙钟截止。回放进程仍有等待超时，未完成的恢复不计作完整数据。客户端及默认回放的截止条件保持不变。
+
+```powershell
+$fixed = @($video, '--start', '332', '--duration', '18', '--fps', '6', '--match-every', '3',
+           '--profile', 'mixed', '--speed', 'max', '--complete-minimap-search', '--snapshot', $snapshot)
+try {
+    $env:IMAO_REFERENCE_MINIMAP_MATCH = '1'
+    python -B $tool @fixed --output out/perf-monitor/replay/mini-ref
+} finally {
+    $env:IMAO_REFERENCE_MINIMAP_MATCH = $null
+}
+python -B $tool @fixed --baseline out/perf-monitor/replay/mini-ref/report.json --output out/perf-monitor/replay/mini-new
+```
+
+`$snapshot` 指向同一份激活的资源快照。包含大地图探测时可在第二次另加 `--match-viewport-work`。逐帧比较前台跟踪和后台恢复的描述符对数、候选页位置、旋转角度、核验数及识别结果。工作量有变化就跳过性能差值。后台线程周期数 `recoveryCycles` 只用于同机观察，采样失败会标注缺失。不能直接折算毫秒。实际限时模式另跑，两组不可混比。

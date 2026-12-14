@@ -55,6 +55,7 @@
 #include "Feature/Processing/FeatureBinaryCodec.h"
 #include "Feature/VisualIndex/MapVisualIndex.h"
 #include "Feature/VisualIndex/VisualIndexRetrieval.h"
+#include "Feature/VisualIndex/MinimapTileGroups.h"
 #include "Feature/Match/UniqueMapFeatures.h"
 
 #include <Windows.h>
@@ -1318,6 +1319,31 @@ void TestFramePublication() {
 // compared against one, so what has to hold is that it ranks the tile the query actually describes,
 // and that "ranked nothing" stays a distinct answer a caller can fall back from rather than being
 // indistinguishable from "nowhere matches".
+void TestMinimapTileGroups() {
+    const std::vector<MapVisualTile> tiles{
+        {9, -4, 7}, {1, 2, 9}, {9, -4, 7}, {1, -4, 7}, {1, 2, 9}, {1, -4, 7}, {1, 7, -4}
+    };
+    // Legacy atlas tile 0 is World despite its scene field. Later tile 2
+    // is an actual scene-9 copy at the same grid coordinate.
+    const MinimapTileGroups groups(tiles, 1, 1);
+    const std::vector<double> scores{0, 4, 5, 4, 5, 5, 0};
+    using Ranked = MinimapTileGroups::Ranked;
+    Expect(groups.Rank(scores, [](auto) { return true; }) == Ranked{{0,5},{1,5},{2,5}},
+        "minimap ranks cells by maximum with stable representatives and equal-score order");
+    Expect(groups.Rank(scores, [](auto i) { return i != 0 && i != 4; }) == Ranked{{2,5},{3,5},{1,4}},
+        "hinted ranking uses only included copies, even if the first is outside the hint");
+    std::vector<uint32_t> copies;
+    groups.Copies(3, [&](auto i) { copies.push_back(i); });
+    Expect(copies == std::vector<uint32_t>{0,3,5},
+        "verification expands every copy of the winning cell in original tile order");
+    Expect(groups.Rank(scores, [](auto) { return false; }).empty(),
+        "empty hint coverage cannot invent a representative");
+    bool rejected = false;
+    try { groups.Rank(std::span(scores).first(3), [](auto) { return true; }); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    Expect(rejected, "a mismatched score table is rejected before lookup");
+}
+
 void TestVisualIndexRetrieval() {
     RuntimeFeatureResources resources;
     resources.visualIndexReady = true;
@@ -1388,6 +1414,7 @@ void TestVisualIndexRetrieval() {
 int main(int argc, char** argv) {
     if (argc == 1) TestStructuredLogger(Expect);
     if (argc == 2 && std::string(argv[1]) == "--encoded-benchmark") return BenchmarkEncodedCandidates();
+    if (argc == 2 && std::string(argv[1]) == "--minimap-benchmark") return BenchmarkMinimapMatches();
     if (argc == 3 && std::string(argv[1]) == "--descriptor-storage") return CompareDescriptorStorage(argv[2]);
     if (argc == 5 && std::string(argv[1]) == "--map-minimap") {
         auto map = cv::imread(argv[2]);
@@ -1570,6 +1597,7 @@ int main(int argc, char** argv) {
     TestPackedRuntimeIndex();
     TestMapVisualIndexCodec();
     TestVisualIndexRetrieval();
+    TestMinimapTileGroups();
     TestManifestShardLineEndings();
     TestSharedVocabularyShard();
     if (failures != 0) {
