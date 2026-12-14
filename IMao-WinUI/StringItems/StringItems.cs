@@ -79,7 +79,7 @@ class StringItem
             itemsDatas.Clear();
             var knownIds = new HashSet<string>(StringComparer.Ordinal);
 
-            bool updatedSnapshot = IMao_WinUI.Helpers.ResourceSessionPaths.Snapshots?.Current.Bundled == false;
+            bool updatedSnapshot = IMao_WinUI.Helpers.ResourceSessionPaths.Updated;
             if (!updatedSnapshot && jsonData != null)
             {
                 AppendItems(jsonData.RootElement, specifiedlLanguage, knownIds, false);

@@ -1,4 +1,6 @@
+#if !GAME_SERVICES
 using Microsoft.UI.Xaml;
+#endif
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -23,6 +25,7 @@ public readonly record struct GamepadWindowVisibilitySnapshot(bool Exists, bool 
 // These geometry/hit-test observations are recorded at activation, not used to fight other applications' z-order.
 public static class GamepadWindowVisibility
 {
+#if !GAME_SERVICES
     public static GamepadWindowVisibilitySnapshot Inspect(Window window)
     {
         try
@@ -36,6 +39,7 @@ public static class GamepadWindowVisibility
         { return Inspect(IntPtr.Zero); }
     }
 
+#endif
     public static GamepadWindowVisibilitySnapshot Inspect(IntPtr window)
     {
         bool exists = window != IntPtr.Zero && IsWindow(window);

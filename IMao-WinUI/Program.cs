@@ -19,30 +19,7 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        if (args.FirstOrDefault() == "--background-services")
-        {
-            try { Services.BackgroundServices.Run(args); }
-            catch (Exception error)
-            {
-                StartupLog.Write("background-services-failed " + error.GetType().Name);
-                Environment.ExitCode = 1;
-            }
-            return;
-        }
-        if (args.FirstOrDefault() == "--session-recorder")
-        {
-            try
-            {
-                Services.PerformanceRecorder.RunAsync(args, Path.Combine(UserDataPaths.Root, "Performance"),
-                    typeof(Program).Assembly.GetName().Version?.ToString() ?? "未知").GetAwaiter().GetResult();
-            }
-            catch (Exception ex)
-            {
-                StartupLog.Write("recorder-failed " + ex.GetType().Name);
-                Environment.ExitCode = 1;
-            }
-            return;
-        }
+        if (args.FirstOrDefault() is "--background-services" or "--session-recorder") return;
         StartupLog.Write("entry-start");
         try
         {

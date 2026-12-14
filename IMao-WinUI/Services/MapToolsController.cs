@@ -1,6 +1,8 @@
 using IMao_WinUI.Models;
+#if !GAME_SERVICES
 using IMao_WinUI.Views;
 using Microsoft.UI.Dispatching;
+#endif
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -11,13 +13,17 @@ namespace IMao_WinUI.Services;
 public sealed class MapToolsController : IMapToolsController, IDisposable
 {
     private readonly CoreHostService core;
+#if !GAME_SERVICES
     private readonly MarkerGuideCoordinator guides;
+#endif
     private readonly FilterSelectionService filters;
-    private readonly DispatcherQueueTimer timer;
+#if !GAME_SERVICES
+    private readonly DispatcherQueueTimer? timer;
+#endif
     private readonly GamepadInputInterpreter navigation = new();
     private readonly LinkedList<(GamepadSample Sample, long At)> samples = new();
     private readonly SemaphoreSlim transport = new(1, 1);
-    private MapToolsWindow? window;
+    private IMapToolsSurface? window;
     private CancellationTokenSource? sessionCancellation;
     private GamepadWindowIdentity gameIdentity;
     private JsonElement runtime;
@@ -45,7 +51,7 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     /// is exactly the annoyance this avoids. The canvas tool is deliberately not remembered.
     /// </summary>
     private string lastPage = "home";
-    internal bool NeedsShell => opening || closing || window is not null || handoff || RouteFilterActive;
+    internal bool NeedsShell => opening || closing || window is not null || handoff;
     public bool IsOpen => window is not null;
     public bool IsReturning => closing;
     public bool ReturnFailed => returnFailed;
@@ -53,9 +59,15 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     public event Action<string>? StatusChanged;
     public event Action? Ended;
 
+#if GAME_SERVICES
+    internal MapToolsController(CoreHostService core, FilterSelectionService filters)
+    {
+        this.core = core; this.filters = filters;
+#else
     public MapToolsController(CoreHostService core, MarkerGuideCoordinator guides, FilterSelectionService filters)
     {
         this.core = core; this.guides = guides; this.filters = filters;
+#endif
         // A loan can outlive the process that took it: the narrowed filter was saved. Re-adopting it
         // means the route restored from disk gives its map back when that navigation ends, instead of
         // leaving the player with a filtered map they never chose.
@@ -69,12 +81,30 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
         core.RoutePlanningChanged += OnRouteChanged;
         core.PropertyChanged += OnCoreChanged;
         filters.SelectionChanged += OnFilterChanged;
+#if GAME_SERVICES
+    }
+    private IMapToolsSurface CreateSurface() => new GameToolsWindow(filters,core,CommandAsync,lastPage);
+#else
         timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         timer.Interval = TimeSpan.FromMilliseconds(50);
         timer.Tick += OnTimer;
         timer.Start();
     }
 
+    private IMapToolsSurface CreateSurface()
+    {
+        return CreateDesktopSurface(guides);
+    }
+    private IMapToolsSurface CreateDesktopSurface(MarkerGuideCoordinator coordinator)
+    {
+        var view = new MapToolsWindow(filters, core, CommandAsync, lastPage, coordinator.FormatGamepadButtons);
+        view.DirectionDiagnostic = detail => core.ReportGamepadDiagnostic("map-tools-direction", detail);
+        view.KindDiagnostic = detail => core.ReportGamepadDiagnostic("map-tools-route-kind", detail);
+        view.Closed += (_, _) => { if (ReferenceEquals(window, view)) _ = RetireAsync(); };
+        return view;
+    }
+
+#endif
     private void Report(string message)
     { StatusChanged?.Invoke(message); window?.SetNotice(message); }
 
@@ -106,25 +136,37 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     private string appliedFilterSignature = "";
     private void SynchronizeRouteFilter(RoutePlanningState value)
     {
-        if(filterProfile.Length>0&&filterProfile!=value.ProfileId){EndRouteFilterLoan("档案已变化，恢复点位筛选");appliedFilterSignature="";}
-        filterProfile=value.ProfileId;
-        var active=value.Active;
-        if(active is null||value.NavigationStatus=="finished"){
-            EndRouteFilterLoan("路线导航已结束，恢复了导航前的点位筛选");appliedFilterSignature="";return;
+        if (filterProfile.Length > 0 && filterProfile != value.ProfileId)
+        {
+            if (!EndRouteFilterLoan("档案已变化，恢复点位筛选")) return;
+            appliedFilterSignature = "";
         }
-        if(value.NavigationStatus=="paused")return;
-        var kinds=active.FilterByRoute?active.Stops.Where(p=>p.StopKind!="free"&&!string.IsNullOrWhiteSpace(p.NameId)).Select(p=>p.NameId).Distinct().ToArray():[];
-        var signature=active.Id+"|"+string.Join("|",kinds);
-        if(signature==appliedFilterSignature)return;
-        if(kinds.Length==0){
-            // Keep the first loan across a free-only route; show the original map until the next route.
-            if(RouteFilterSnapshot.Load() is { } loan){
-                var current=filters.Rows.ToDictionary(r=>r.Id,r=>r.IsEnabled,StringComparer.Ordinal);
-                foreach(var (id,enabled) in RouteFilterPlan.Restore(loan.Enabled,current))filters.SetEnabled([id],enabled);
-                RouteFilterSnapshot.Begin(active.Id,loan.Enabled);loanedRouteId=active.Id;FilteredRouteName="";FilteredKindCount=0;
+        filterProfile = value.ProfileId;
+        var active = value.Active;
+        if (active is null || value.NavigationStatus == "finished")
+        {
+            EndRouteFilterLoan("路线导航已结束，恢复了导航前的点位筛选");
+            appliedFilterSignature = "";
+            return;
+        }
+        if (value.NavigationStatus == "paused") return;
+        var kinds = active.FilterByRoute ? active.Stops
+            .Where(p => p.StopKind != "free" && !string.IsNullOrWhiteSpace(p.NameId))
+            .Select(p => p.NameId).Distinct().ToArray() : [];
+        var signature = active.Id + "|" + string.Join("|", kinds);
+        if (signature == appliedFilterSignature) return;
+        if (kinds.Length == 0)
+        {
+            // A free-only route keeps the first loan but shows the original map.
+            if (RouteFilterSnapshot.Load() is { } loan)
+            {
+                if (!RestoreFilter(loan.Enabled) || !BorrowFilter(active.Id, loan.Enabled)) return;
+                FilteredRouteName = "";
+                FilteredKindCount = 0;
             }
-        }else _=ApplyRouteFilterAsync(active.Id,active.Name,kinds);
-        appliedFilterSignature=signature;
+        }
+        else if (!ApplyRouteFilter(active.Id, active.Name, kinds)) return;
+        appliedFilterSignature = signature;
     }
     private void OnCoreChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -177,16 +219,8 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
         var cancellation = new CancellationTokenSource(); sessionCancellation = cancellation;
         try
         {
-            window = new MapToolsWindow(filters, core, CommandAsync, lastPage, guides.FormatGamepadButtons);
-            var created = window;
-            // 方向导航的几何候选写进 gamepad 日志：实机报告"左右换不了选项"时，这是唯一能区分
-            // "那个方向本来没有相邻按钮"和"方向没被识别"的证据。
-            created.DirectionDiagnostic = detail => core.ReportGamepadDiagnostic("map-tools-direction", detail);
-            // Why a route-list badge showed text instead of an icon is otherwise invisible: the
-            // image loader fails silently, so the reason goes to the gamepad log beside the rest.
-            created.KindDiagnostic = detail => core.ReportGamepadDiagnostic("map-tools-route-kind", detail);
+            var created = window = CreateSurface();
             created.GeometryChanged += () => { ++layoutRevision; geometryDirty = true; };
-            created.Closed += (_, _) => { if (ReferenceEquals(window, created)) _ = RetireAsync(); };
             created.Prepare(game);
             var prepared = await core.ExecuteConnectedMarkerAsync("markerMapToolsRegister", new
             {
@@ -202,7 +236,7 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
             if (sessionId == 0) throw new InvalidOperationException("工具台窗口登记失败");
             // Register the real occlusion rectangle before any activation/animation.
             await UpdateAsync(interactive: false);
-            var activated = await GamepadWindowActivation.TryActivateAsync(created, game, cancellation.Token);
+            var activated = await created.ActivateAsync(game, cancellation.Token);
             core.ReportGamepadDiagnostic("map-tools-open", activated.ToString());
             if (!activated.Success) throw new InvalidOperationException("工具台未取得焦点：" + activated.Reason);
             await created.AnimateAsync(true, cancellation.Token);
@@ -235,7 +269,10 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
         }
     }
 
-    private async void OnTimer(DispatcherQueueTimer sender, object args)
+#if !GAME_SERVICES
+    private void OnTimer(DispatcherQueueTimer sender, object args) => Tick();
+#endif
+    internal async void Tick()
     {
         if (disposed || window is null || opening || querying || closing) return;
         // The coordinator owns the lease and cancels its own request on timeout.
@@ -338,7 +375,7 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
         if (!window.CanInteract || commandBusy) { navigation.Reset(); return; }
         if (window.CanvasTool == "pan")
         {
-            var update = navigation.Update(sample, new(GamepadInputMode.Menu, $"tools:{generation}:{window.Page}:{returnFailed}"), now);
+            var update = navigation.Update(sample, new(GamepadInputMode.Menu, $"tools:{generation}:{window.Page}:{returnFailed}:{window.SelectionVersion}"), now);
             if (update.Action is { } action) _ = window.HandleGamepadAsync(action);
             return;
         }
@@ -540,10 +577,10 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
                 if(action=="handStart"&&handCategory=="daily"&&!core.RoutePlanning.HandDrawnActive&&!core.RoutePlanning.HandDrawnPending) {
                     var owner=window;
                     var context=core.RoutePlanning;
-                    var choice=await owner.ShowHandFarmDialogAsync();
+                    var choice=await owner.ChooseFarmAsync();
                     if(operation!=generation||!ReferenceEquals(window,owner)||closing||handoff||
-                        choice==Microsoft.UI.Xaml.Controls.ContentDialogResult.None)return;
-                    handArguments["farmMode"]=choice==Microsoft.UI.Xaml.Controls.ContentDialogResult.Primary;
+                        choice is null)return;
+                    handArguments["farmMode"]=choice.Value;
                     handArguments["expectedSceneId"]=context.SceneId;
                     handArguments["expectedGeneration"]=context.Generation;
                 }
@@ -557,15 +594,31 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
             if (action == "guide")
             {
                 await UpdateAsync(false);
+#if !GAME_SERVICES
                 await guides.OpenRouteGuideFromToolsAsync(profile, gameIdentity.Handle, window.Handle);
+#else
+                {
+                    var target = core.RoutePlanning;
+                    if (!target.Guiding || target.CurrentTarget is null || target.Active is null)
+                    { Report("当前没有正在导航的路线目标"); return; }
+                    var game = unchecked((ulong)gameIdentity.Handle.ToInt64());
+                    await CloseAsync("查看目标攻略", true);
+                    if (window is null && gameIdentity.IsCurrent && GetForegroundWindow() == gameIdentity.Handle)
+                        await core.SendServiceCommandAsync("serviceRouteGuide", new()
+                        {
+                            ["gameHwnd"] = game, ["profileId"] = target.ProfileId, ["routeId"] = target.Active.Id,
+                            ["revision"] = target.Revision, ["key"] = target.CurrentTarget.Key
+                        }, CancellationToken.None);
+                }
+#endif
                 return;
             }
             if (action == "resetDaily")
             {
                 var owner=window;var context=core.RoutePlanning;var current=context.CurrentRoute;
                 if(current is null||context.CurrentRouteIsPreview||current.RefreshableCount<=0)return;
-                var choice=await owner.ShowResetDailyDialogAsync(current);
-                if(choice!=Microsoft.UI.Xaml.Controls.ContentDialogResult.Primary||operation!=generation||!ReferenceEquals(window,owner)||closing||handoff)return;
+                var choice=await owner.ConfirmDailyAsync(current);
+                if(!choice||operation!=generation||!ReferenceEquals(window,owner)||closing||handoff)return;
                 await core.ExecuteRoutePlanningAsync("resetDaily",new Dictionary<string,object?> {
                     ["profileId"]=profile,["routeId"]=current.Id,["expectedGeneration"]=context.Generation,["confirmed"]=true
                 },sessionCancellation?.Token??default);
@@ -663,27 +716,50 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     /// change, which is why the loan is written to disk — closing the app mid-route must not leave the
     /// narrowed filter saved as if the player had chosen it.
     /// </summary>
-    private Task ApplyRouteFilterAsync(string routeId, string routeName, string[] kinds)
+    private bool BorrowFilter(string id, IReadOnlyDictionary<string, bool> current)
     {
-        if (kinds.Length == 0)
+        if (File.Exists(RouteFilterSnapshot.Path) && RouteFilterSnapshot.Load() is null)
         {
-            Report("这条路线没有可筛选的点位类型（手绘的自由点没有类型）");
-            return Task.CompletedTask;
+            Report("无法读取筛选备份，已保留当前设置");
+            return false;
         }
+        RouteFilterSnapshot.Begin(id, current);
+        if (RouteFilterSnapshot.Load() is not { } saved || saved.RouteId != id)
+        {
+            Report("未能备份原有筛选，已保留当前设置");
+            return false;
+        }
+        loanedRouteId = id;
+        return true;
+    }
+
+    private bool RestoreFilter(IReadOnlyDictionary<string, bool> previous)
+    {
+        var now = filters.Rows.ToDictionary(row => row.Id, row => row.IsEnabled, StringComparer.Ordinal);
+        // At most two atomic file replacements and syncs, even for hundreds of types.
+        foreach (var group in RouteFilterPlan.Restore(previous, now).GroupBy(change => change.Enabled))
+            if (!filters.SetEnabled(group.Select(change => change.Id), group.Key))
+            {
+                Report("筛选恢复未完成，已保留备份。" + filters.Message);
+                return false;
+            }
+        return true;
+    }
+
+    private bool ApplyRouteFilter(string routeId, string routeName, string[] kinds)
+    {
         var current = filters.Rows.ToDictionary(row => row.Id, row => row.IsEnabled, StringComparer.Ordinal);
-        // The first route of a session remembers the player's map; later ones reuse that memory, so
-        // switching routes can never promote a route's filter into the player's own setting.
-        RouteFilterSnapshot.Begin(routeId, current);
+        if (!BorrowFilter(routeId, current)) return false;
         var plan = RouteFilterPlan.Narrow(current, kinds);
-        // Only the difference is sent: the native filter registry appends what it is given, so a
-        // full re-push every time would grow it without bound.
-        if (plan.Disable.Count > 0) filters.SetEnabled(plan.Disable, false);
-        if (plan.Enable.Count > 0) filters.SetEnabled(plan.Enable, true);
-        loanedRouteId = routeId;
+        if (!filters.SetEnabled(plan.Disable, false) || !filters.SetEnabled(plan.Enable, true))
+        {
+            Report("路线筛选未完成，已保留备份。" + filters.Message);
+            return false;
+        }
         FilteredRouteName = routeName;
         FilteredKindCount = plan.Kept;
         Report($"已按路线筛选：导航期间只显示这条路线用到的 {plan.Kept} 种点位，退出导航后自动恢复");
-        return Task.CompletedTask;
+        return true;
     }
 
     /// <summary>
@@ -692,13 +768,24 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     /// </summary>
     private bool EndRouteFilterLoan(string reason)
     {
-        var loan = RouteFilterSnapshot.Load();
-        if (loan is null) { loanedRouteId = ""; FilteredRouteName = ""; FilteredKindCount = 0; return false; }
+        if (RouteFilterSnapshot.Load() is not { } loan)
+        {
+            if (File.Exists(RouteFilterSnapshot.Path))
+            {
+                Report("无法读取筛选备份，已保留现有文件");
+                return false;
+            }
+            loanedRouteId = ""; FilteredRouteName = ""; FilteredKindCount = 0;
+            return true;
+        }
+        if (!RestoreFilter(loan.Enabled)) return false;
         RouteFilterSnapshot.End();
+        if (File.Exists(RouteFilterSnapshot.Path))
+        {
+            Report("原有筛选已恢复，备份暂未能清理");
+            return false;
+        }
         loanedRouteId = ""; FilteredRouteName = ""; FilteredKindCount = 0;
-        var now = filters.Rows.ToDictionary(row => row.Id, row => row.IsEnabled, StringComparer.Ordinal);
-        foreach (var (id, enabled) in RouteFilterPlan.Restore(loan.Value.Enabled, now))
-            filters.SetEnabled([id], enabled);
         Report(reason);
         return true;
     }
@@ -801,7 +888,9 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     public void Dispose()
     {
         if (disposed) return; disposed = true;
-        timer.Stop(); timer.Tick -= OnTimer;
+#if !GAME_SERVICES
+        if (timer is not null) { timer.Stop(); timer.Tick -= OnTimer; }
+#endif
         core.MarkerEvent -= OnMarkerEvent; core.RoutePlanningChanged -= OnRouteChanged; core.PropertyChanged -= OnCoreChanged;
         filters.SelectionChanged -= OnFilterChanged;
         _ = CloseAsync("工具台已关闭", true);

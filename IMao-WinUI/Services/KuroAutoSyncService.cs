@@ -1,7 +1,9 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using IMao_WinUI.Contracts.Services;
 using IMao_WinUI.Core.KuroSync;
+#if !GAME_SERVICES
 using Microsoft.UI.Dispatching;
+#endif
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Text.Json;
@@ -39,7 +41,9 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
     // The timer runs on a thread-pool thread, but every subscriber is a page that
     // touches its controls from this notification, so it has to arrive on the UI
     // thread the same way the other services raise theirs.
+#if !GAME_SERVICES
     private readonly DispatcherQueue? dispatcherQueue = DispatcherQueue.GetForCurrentThread();
+#endif
     private bool disposed;
 
     [ObservableProperty] private bool isEnabled;
@@ -294,8 +298,12 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
 
     protected override void OnPropertyChanged(PropertyChangedEventArgs e)
     {
+#if GAME_SERVICES
+        base.OnPropertyChanged(e);
+#else
         if (dispatcherQueue is null || dispatcherQueue.HasThreadAccess) base.OnPropertyChanged(e);
         else dispatcherQueue.TryEnqueue(() => base.OnPropertyChanged(e));
+#endif
     }
 
     private async Task RunScheduledAsync()

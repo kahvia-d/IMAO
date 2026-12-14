@@ -148,6 +148,11 @@ int wmain(int argc, wchar_t** argv) try {
     pump(40);
     Check(WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT && requests.Take().empty(),
         "diagnostic notice must not wake the shell or replay later");
+    Check(native.Enqueue({{"type","markerGuideShortcut"},{"profileId",DrawItemBase::MarkerProfile()}}),
+        "guide shortcut during localization");
+    pump(50);
+    Check(WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT && requests.Take().empty() &&
+        DrawItemBase::VisibleGuideWindow().empty(),"an unavailable fix must not invoke WinUI or open a route");
     // Synthetic window and cursor feed on an isolated desktop. All other
     // registration, lookup guards, gallery and dispatch paths are production.
     auto game=CreateWindowExW(0,L"STATIC",L"Map",WS_POPUP|WS_VISIBLE,20,20,1280,720,nullptr,nullptr,nullptr,nullptr);

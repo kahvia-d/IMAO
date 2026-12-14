@@ -95,6 +95,9 @@ $noticeRoot = Join-Path $package 'Licenses'
 $runtimeConfig = Get-Content -LiteralPath (Join-Path $PublishRoot 'IMao-WinUI.runtimeconfig.json') -Raw | ConvertFrom-Json
 $runtimeVersion = @($runtimeConfig.runtimeOptions.includedFrameworks | Where-Object name -EQ 'Microsoft.NETCore.App')[0].version
 if (-not $runtimeVersion) { throw 'Cannot determine the packaged .NET runtime license version.' }
+$services = Get-Content -LiteralPath (Join-Path $PublishRoot 'IMao-GameServices.runtimeconfig.json') -Raw | ConvertFrom-Json
+$sharedVersions = @($services.runtimeOptions.includedFrameworks | Where-Object name -EQ 'Microsoft.NETCore.App' | ForEach-Object version)
+if ($sharedVersions.Count -ne 1 -or $sharedVersions[0] -ne $runtimeVersion) { throw 'Game services must use the same self-contained runtime as the desktop.' }
 $notices = @{
     'DotNet-LICENSE.txt'=(Join-Path $env:NUGET_PACKAGES "microsoft.netcore.app.runtime.win-x64/$runtimeVersion/LICENSE.TXT");
     'DotNet-THIRD-PARTY-NOTICES.txt'=(Join-Path $env:NUGET_PACKAGES "microsoft.netcore.app.runtime.win-x64/$runtimeVersion/THIRD-PARTY-NOTICES.TXT");
@@ -112,7 +115,7 @@ $unwanted = @(Get-ChildItem -LiteralPath $package -Recurse -File | Where-Object 
     $_.FullName -match '(?i)[\\/](SavedPoints|SavedRoutes|Logs|diagnostics|obj|\.git|ResourceUpdates|ProgramUpdates)[\\/]|\.pdb$|\.log$|\.user$|[\\/]Map_features\.yml$|[\\/]imgui\.ini$|[\\/]IMao.*Tests\.exe$|private.*key|signing-key|\.pfx$|\.pem$'
 })
 if ($unwanted.Count) { throw ('Private/development files in program package: ' + ($unwanted.Name -join ', ')) }
-foreach ($relative in @('IMao-WinUI.exe','IMao-WinUI.dll','IMao-WinUI.Core.dll','IMao-CoreHost.exe','KuroSyncBridge.exe','coreclr.dll','hostfxr.dll','hostpolicy.dll','Microsoft.ui.xaml.dll','Microsoft.WindowsAppRuntime.dll','resources.pri','vcomp140.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','Assets/Updates/bundled-snapshot.json','build-info.json')) {
+foreach ($relative in @('IMao-WinUI.exe','IMao-WinUI.dll','IMao-WinUI.Core.dll','IMao-CoreHost.exe','IMao-GameServices.exe','IMao-GameServices.dll','IMao-GameServices.deps.json','IMao-GameServices.runtimeconfig.json','KuroSyncBridge.exe','coreclr.dll','hostfxr.dll','hostpolicy.dll','Microsoft.ui.xaml.dll','Microsoft.WindowsAppRuntime.dll','resources.pri','vcomp140.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','Assets/Updates/bundled-snapshot.json','build-info.json')) {
     if (-not (Test-Path -LiteralPath (Join-Path $package $relative) -PathType Leaf)) { throw "Missing runtime file: $relative" }
 }
 # The base map features are retired when they are not in the source tree; the pack simply leaves without them.

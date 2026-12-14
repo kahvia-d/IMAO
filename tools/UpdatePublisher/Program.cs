@@ -598,6 +598,10 @@ static partial class Publisher
         var envelopeFile = Path.Combine(root, "update.json"); WriteNew(envelopeFile, Sign(catalog, key, "fixture"));
         VerifyEnvelope(envelopeFile, keys, false);
         var passed = new List<string> { "deterministic resource package and file hashes", "P-256 signed envelope round-trip" };
+        foreach (string suffix in new[] { ".exe", ".dll", ".runtimeconfig.json", ".deps.json" })
+            if (ShardMap.IdFor("IMao-GameServices" + suffix) != ShardMap.Ui)
+                throw new InvalidDataException("Game service missing from UI program shard: " + suffix);
+        passed.Add("complete game service ships with the controller");
         void Reject(string name, Action action) { try { action(); } catch { passed.Add(name); return; } throw new Exception("Expected rejection: " + name); }
         Reject("test signing key rejected for production", () => VerifyEnvelope(envelopeFile, keys, true));
         var altered = Read<SignedUpdateEnvelope>(envelopeFile) with { Payload = Convert.ToBase64String("{}"u8.ToArray()) };

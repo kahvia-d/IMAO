@@ -91,6 +91,10 @@ public:
         }
         return state_;
     }
+    bool HasSession() {
+        std::scoped_lock lock(mutex_);
+        return state_.registered;
+    }
     bool FocusedHost(HWND game, const std::string& profile) {
         const auto state = Read(profile);
         if (!state.registered || state.gameHwnd != reinterpret_cast<std::uintptr_t>(game)) return false;

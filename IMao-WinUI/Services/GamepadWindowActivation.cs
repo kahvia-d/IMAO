@@ -1,4 +1,6 @@
+#if !GAME_SERVICES
 using Microsoft.UI.Xaml;
+#endif
 using System.Runtime.InteropServices;
 
 namespace IMao_WinUI.Services;
@@ -19,6 +21,7 @@ public static class GamepadWindowActivation
     private const int ConfirmationAttempts = 10;
     private const int RequestLifetimeMilliseconds = 500;
 
+#if !GAME_SERVICES
     public static Task<GamepadWindowActivationResult> TryActivateAsync(Window target,
         IntPtr expectedSource, CancellationToken cancellationToken = default)
     {
@@ -27,6 +30,7 @@ public static class GamepadWindowActivation
             target.Activate, () => GamepadWindowVisibility.Inspect(target), true, cancellationToken);
     }
 
+#endif
     // The HWND overload also lets the cross-process window harness exercise the
     // real activation path without substituting a same-process "game" window.
     public static Task<GamepadWindowActivationResult> TryActivateAsync(IntPtr target,

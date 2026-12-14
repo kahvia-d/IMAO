@@ -43,6 +43,8 @@
 #include <condition_variable>
 #include <deque>
 #include <exception>
+#include <future>
+#include <string_view>
 #include <iostream>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -361,7 +363,7 @@ public:
         const auto owner = std::to_wstring(GetCurrentProcessId());
         BackgroundSession::Listener listener(L"IMao.Recorder." + owner + L"." + id);
         const auto root = ResourceSnapshotContext::ExecutableDirectory();
-        const auto exe = (root / L"IMao-WinUI.exe").wstring();
+        const auto exe = (root / L"IMao-GameServices.exe").wstring();
         auto args = L"\"" + exe + L"\" --session-recorder " + owner + L" " + id;
         STARTUPINFOW si{sizeof(si)};
         PROCESS_INFORMATION info{};
@@ -665,7 +667,7 @@ bool ApplyConfigure(const json& command) {
     return true;
 }
 
-bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shouldExit) {
+bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shouldExit, DWORD toolsOwner=controllerProcessId) {
     if (command.value("version", 0) != kProtocolVersion) {
         SendAck(events, command, false, "不支持的协议版本");
         return true;
@@ -730,8 +732,21 @@ bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shoul
                     const auto gameIdentity = MapToolsBridge::Inspect(gameValue, visible);
                     if (!current.data.at("available").get<bool>() || profile != current.view.profileId ||
                         generation != current.view.generation || gameValue != current.view.gameHwnd ||
-                        !host.Valid() || !controllerProcessId || host.process != controllerProcessId)
+                        !host.Valid() || !toolsOwner || host.process != toolsOwner) {
+                        const char* reason=!current.data.at("available").get<bool>() ? "map-unavailable" :
+                            profile!=current.view.profileId ? "profile" : generation!=current.view.generation ? "generation" :
+                            gameValue!=current.view.gameHwnd ? "game" : !host.Valid() ? "window" : "owner";
+                        StructuredLogger::Record("info","gamepad","map-tools-register-rejected",
+                            std::string(reason)+" running="+std::to_string(current.view.running)+
+                            " observable="+std::to_string(current.view.observable)+
+                            " state="+RuntimeStatus::Snapshot().coreState+
+                            " visible="+std::to_string(IsWindowVisible(reinterpret_cast<HWND>(gameValue)))+
+                            " iconic="+std::to_string(IsIconic(reinterpret_cast<HWND>(gameValue)))+
+                            " gameValid="+std::to_string(gameIdentity.Valid())+
+                            " matches="+std::to_string(gameIdentity.process==current.view.gameProcessId)+
+                            " hostValid="+std::to_string(host.Valid()));
                         throw std::invalid_argument("工具台窗口或当前游戏地图已变化");
+                    }
                     RouteGamepadBridge::Shared().End(0, "已切换至地图工具台");
                     result = {{"accepted", true}, {"data", MapToolsBridge::Json(MapToolsBridge::Shared().Register(
                         current.view, host, gameIdentity, reinterpret_cast<std::uintptr_t>(GetForegroundWindow())))}};
@@ -953,6 +968,51 @@ bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shoul
     return true;
 }
 
+// Only the tray thread brings up a lazy tools service. Render/route callbacks
+// hold neither the service process nor its pipe and never wait for startup.
+class GameToolInbox {
+    HWND tray;
+    std::mutex mutex;
+    std::deque<json> pending;
+    bool tracking;
+public:
+    GameToolInbox(HWND owner,bool loan):tray(owner),tracking(loan) {}
+    bool Receive(const json& event) {
+        const auto type=event.value("type","");
+        if (type!="markerMapToolsRequested" && type!="markerMapToolsCanvasChanged" &&
+            type!="markerMapToolsDismissRequested" && type!="markerAutoReplanRequested" &&
+            type!="markerGapFillRequested" && type!="routePlanningChanged") return false;
+        std::scoped_lock lock(mutex);
+        if (type=="routePlanningChanged") {
+            const auto& data=event.at("data");
+            const bool active=data.contains("active") && data.at("active").is_object() &&
+                data.value("navigationStatus","")!="finished";
+            // Always deliver the transition that gives the player's filter back.
+            if (!tracking && !active && !MapToolsBridge::Shared().HasSession()) return true;
+            tracking=active;
+        }
+        const bool empty=pending.empty();
+        std::erase_if(pending,[&](auto& e){return e.at("type")==type;});
+        pending.push_back(event);
+        if (empty) PostMessageW(tray,WM_NULL,0,0);
+        return true;
+    }
+    bool Pending() { std::scoped_lock lock(mutex); return !pending.empty(); }
+    bool Idle() { std::scoped_lock lock(mutex); return !tracking && pending.empty(); }
+    std::deque<json> Take() {
+        std::scoped_lock lock(mutex);
+        return std::exchange(pending,{});
+    }
+};
+
+bool ToolRouteCommand(const json& command) {
+    static constexpr std::string_view actions[]={"state","list","new","tool","generate","activate","end","addVisible",
+        "undo","clear","pause","resume","skip","undoSkip","stop","replan","farm","save","delete","switch",
+        "collectionAutoRotate","collectionCurrent","handEdit","handStart","handUndo","handCancel","handCommit",
+        "handFinish","handDiscard","resetDaily"};
+    return std::ranges::find(actions,command.value("action",""))!=std::end(actions);
+}
+
 // An optional non-XAML companion. The foreground pipe remains in charge until
 // the child is authenticated and ready. Its narrow protocol never configures,
 // shuts down or replaces the recognition host.
@@ -965,6 +1025,8 @@ class BackgroundWorker {
     std::unique_ptr<PipeEventDispatcher> events;
     std::atomic<bool> started{false}, stopping{false}, failed{false};
     bool pad = false, synced = false;
+    std::atomic<ULONGLONG> lastActivity{0};
+    DWORD workerPid=0;
     json sync;
     ULONGLONG nextContext = 0;
     std::jthread reader;
@@ -984,6 +1046,7 @@ class BackgroundWorker {
                     continue;
                 }
                 if (!armed || !started) break;
+                lastActivity=GetTickCount64();
                 if (stopping && type == "serviceFinished") {
                     if (!command.at("sync").is_null()) sync = command.at("sync");
                     pipe->Send({{"version", kProtocolVersion}, {"type", "ack"}, {"accepted", true},
@@ -1006,10 +1069,35 @@ class BackgroundWorker {
                         current.at("contextGeneration") == command.at("contextGeneration") &&
                         current.at("profileId") == command.at("profileId") && current.at("gameHwnd") == command.at("gameHwnd");
                     if (valid && action=="OpenAssistant") valid=native->Enqueue(command);
-                    else if (valid) requests->Capture({{"type", "markerBackgroundGamepad"}, {"action", action},
+                    else if (valid) Tool({{"type", "markerMapToolsRequested"}, {"action", action},
                         {"gameHwnd", current.at("gameHwnd")}, {"contextGeneration", current.at("contextGeneration")},
                         {"profileId", current.at("profileId")}});
                     SendAck(*events, command, valid, valid ? "已请求界面" : "地图状态已变化");
+                } else if (type=="serviceToggles") {
+                    const bool current=!stopping && command.value("profileId","")==DrawItemBase::MarkerProfile();
+                    if (current) {
+                        json values=json::object();
+                        for (auto key:{"autoReplanEnabled","gapFillModeEnabled"})
+                            if (command.contains(key)) values[key]=command.at(key).get<bool>();
+                        ApplyConfigure(values);
+                    }
+                    SendAck(*events,command,current,current?"已更新":"记录本已切换");
+                } else if (type=="serviceRouteGuide") {
+                    const auto current=ReadGamepadContext().data;
+                    auto request=command;
+                    request["gamepad"]=pad;
+                    const bool valid=!stopping && current.value("bigMap",false) && current.value("gameFocused",false) &&
+                        current.at("gameHwnd")==command.at("gameHwnd") && current.at("profileId")==command.at("profileId") &&
+                        native->Enqueue(request);
+                    SendAck(*events,command,valid,valid?"已请求攻略":"当前地图已变化");
+                } else if (type=="setItems" || type=="markerMapToolsRegister" || type=="markerMapToolsUpdate" ||
+                    type=="markerMapToolsInput" || type=="markerMapToolsUnregister" || type=="routePlanning") {
+                    bool unused=false;
+                    if (type=="routePlanning" && (!ToolRouteCommand(command) ||
+                        command.value("profileId","")!=DrawItemBase::MarkerProfile() ||
+                        !MapToolsBridge::Shared().FocusedHost(reinterpret_cast<HWND>(ReadGamepadContext().view.gameHwnd),DrawItemBase::MarkerProfile())))
+                        SendAck(*events,command,false,"路线或工具台状态已变化");
+                    else HandleCommand(*events,command,unused,workerPid);
                 } else if ((pad && type == "markerGamepadWorldAction") ||
                     (synced && (type == "markerPreviewSync" || type == "markerGetSnapshot" ||
                         type == "markerApplyRemote" || type == "markerInitializeSync" ||
@@ -1030,18 +1118,22 @@ public:
         : tray(owner), requests(std::move(queue)) {}
     ~BackgroundWorker() { Stop(); }
     bool UsesPad() const { return pad; }
+    bool CanRetire(ULONGLONG now) const {
+        return !pad && !synced && started && !failed && !stopping &&
+            now>=lastActivity.load()+8000 && !MapToolsBridge::Shared().HasSession();
+    }
     bool Prepare(const json& options, SessionRecorder& recorder) {
         pad = options.at("gamepad").get<bool>();
         sync = options.at("sync");
         synced = !sync.is_null();
-        if ((!pad && !synced) || !ready) return false;
+        if ((!pad && !synced && !options.value("tools",false)) || !ready) return false;
         GUID guid{};
         wchar_t id[40]{};
         if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, id, 40)) return false;
         const auto owner = std::to_wstring(GetCurrentProcessId());
         BackgroundSession::Listener listener(L"IMao.Services." + owner + L"." + id);
         const auto root = ResourceSnapshotContext::ExecutableDirectory();
-        const auto exe = (root / L"IMao-WinUI.exe").wstring();
+        const auto exe = (root / L"IMao-GameServices.exe").wstring();
         auto args = L"\"" + exe + L"\" --background-services " + owner + L" " + id;
         STARTUPINFOW si{sizeof(si)};
         PROCESS_INFORMATION info{};
@@ -1049,14 +1141,21 @@ public:
             CREATE_NO_WINDOW, nullptr, root.c_str(), &si, &info)) return false;
         CloseHandle(info.hThread);
         child.reset(info.hProcess);
-        recorder.SetServices(info.dwProcessId);
+        workerPid=info.dwProcessId;
+        recorder.SetServices(workerPid);
         const auto until = GetTickCount64() + 5500;
         HANDLE wait[] = {listener.Ready(), child.get()};
         if (WaitForMultipleObjects(2, wait, FALSE, 5500) != WAIT_OBJECT_0) return false;
         auto handle = listener.Accept(info.dwProcessId);
         if (handle == INVALID_HANDLE_VALUE) return false;
         pipe = std::make_unique<PipeConnection>(handle);
-        if (!pipe->Send({{"version", kProtocolVersion}, {"type", "serviceSetup"}, {"options", options}})) return false;
+        auto settings=options;
+        auto utf8=[](const auto& root){ const auto u=root.u8string();return std::string(u.begin(),u.end()); };
+        settings["mapDataRoot"]=utf8(ResourceSnapshotContext::MapDataRoot());
+        settings["mapIconRoot"]=utf8(ResourceSnapshotContext::MapIconRoot());
+        settings["strict"]=ResourceSnapshotContext::Strict();
+        settings["profileId"]=DrawItemBase::MarkerProfile();
+        if (!pipe->Send({{"version", kProtocolVersion}, {"type", "serviceSetup"}, {"options", settings}})) return false;
         events = std::make_unique<PipeEventDispatcher>(*pipe);
         reader = std::jthread([this] { Listen(); });
         wait[0] = ready.get();
@@ -1065,17 +1164,39 @@ public:
     }
     void Begin(std::shared_ptr<guide::NativeGuide> window) {
         native = std::move(window);
+        lastActivity=GetTickCount64();
         started = true;
         if (failed || !pipe->Send({{"version", kProtocolVersion}, {"type", "serviceBegin"}})) {
             failed = true;
             requests->Capture({{"type", "markerServiceFailure"}});
         }
     }
+    void Tool(json event) {
+        if (stopping || failed || !started) return;
+        lastActivity=GetTickCount64();
+        auto type=event.value("type","");
+        event["version"]=kProtocolVersion;
+        if (type=="markerMapToolsRequested") {
+            const auto current=ReadGamepadContext().data;
+            if (!current.value("bigMap",false) || !current.value("gameFocused",false) ||
+                current.at("gameHwnd")!=event.at("gameHwnd") || current.at("profileId")!=event.at("profileId") ||
+                current.at("contextGeneration")!=event.at("contextGeneration")) {
+                StructuredLogger::Record("info","gamepad","game-tools-context-expired");
+                return;
+            }
+            events->PublishEvent(StatusEvent());
+            auto state=RoutePlanningService::Command({{"action","state"}});
+            if (state.value("accepted",false))
+                events->PublishEvent({{"version",kProtocolVersion},{"type","routePlanningChanged"},{"data",state.at("data")}});
+        }
+        if (type=="routePlanningChanged") events->PublishRoutePlanning(std::move(event));
+        else events->PublishEvent(std::move(event));
+    }
     void Input() {
         if (!pad || failed || GetTickCount64() < nextContext) return;
-        nextContext = GetTickCount64() + 200;
         auto context = ReadGamepadContext().data;
         native->AppendPadContext(context);
+        nextContext = GetTickCount64() + (context.contains("nativeGuide") ? 50 : 200);
         events->PublishStatus({{"version", kProtocolVersion}, {"type", "serviceInput"},
             {"context", std::move(context)}});
     }
@@ -1273,6 +1394,7 @@ int wmain(int argc, wchar_t** wideArgv) {
     auto recorder = std::make_shared<SessionRecorder>();
     while (handle != INVALID_HANDLE_VALUE) {
         std::unique_ptr<BackgroundSession::Tray> tray;
+        bool routeLoan=false;
         std::shared_ptr<BackgroundWorker> services;
         PipeConnection connection(handle);
         GetNamedPipeClientProcessId(handle, &controllerProcessId);
@@ -1364,6 +1486,7 @@ int wmain(int argc, wchar_t** wideArgv) {
                     {
                         tray = std::move(candidate);
                         services = std::move(pending);
+                        routeLoan=command.value("routeLoan",false);
                     }
                     break;
                 }
@@ -1417,16 +1540,66 @@ int wmain(int argc, wchar_t** wideArgv) {
             [](const json& value) { return value.value("type","")=="resolve" ?
                 ResolveGamepadCursorCandidate(value,true) : GamepadTargets(value); });
         if (services) services->Begin(native);
+        auto inbox=std::make_shared<GameToolInbox>(tray->Window(),routeLoan);
+        RoutePlanningService::SetEventCallback([inbox](const json& value) { inbox->Receive(value); });
+        if (routeLoan) {
+            const auto state=RoutePlanningService::Command({{"action","state"}});
+            if (state.value("accepted",false))
+                inbox->Receive({{"type","routePlanningChanged"},{"data",state.at("data")}});
+            else requests->Capture({{"type","markerServiceFailure"}});
+        }
+        std::future<bool> preparing;
+        std::future<void> retiring;
         auto tick = [&] {
             native->Pump();
+            if (retiring.valid()) {
+                if (retiring.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) return;
+                retiring.get();
+            }
+            if (preparing.valid()) {
+                if (preparing.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) return;
+                bool ready=false;
+                try { ready=preparing.get(); } catch (...) { StructuredLogger::Record("warning","host","tool-owner-start-failed"); }
+                if (!ready) {
+                    services.reset();
+                    recorder->SetServices(0);
+                    for (auto& value:inbox->Take()) requests->Capture(value);
+                    requests->Capture({{"type","markerServiceFailure"}});
+                    return;
+                }
+                services->Begin(native);
+            }
             if (services && services->UsesPad()) services->Input();
+            if (!services && inbox->Pending()) {
+                services=std::make_shared<BackgroundWorker>(*tray,requests);
+                preparing=std::async(std::launch::async,[services,recorder] {
+                    return services->Prepare({{"tools",true},{"gamepad",false},{"sync",nullptr}},*recorder);
+                });
+                return;
+            }
+            if (services) for (auto& value:inbox->Take()) services->Tool(std::move(value));
+            if (services && inbox->Idle() && services->CanRetire(GetTickCount64())) {
+                // Serialize the old owner's final writes with any new owner.
+                // The tray and native guide still pump while the pipe drains.
+                retiring=std::async(std::launch::async,[owner=std::move(services),recorder,requests] {
+                    owner->Stop();
+                    recorder->SetServices(0);
+                    if (owner->Result().value("failed",false)) requests->Capture({{"type","markerServiceFailure"}});
+                    else StructuredLogger::Record("info","host","background-tools-idle-exit");
+                });
+            }
         };
         auto retire = wil::scope_exit([&] {
             markers->Switch();
+            RoutePlanningService::SetEventCallback({});
+            if (preparing.valid()) preparing.wait();
+            if (retiring.valid()) retiring.wait();
             if (services) services->Stop();
+            MapToolsBridge::Shared().Unregister(0);
         });
-        markers->Switch([requests, services, native](const json& value) {
-            if (!native->Enqueue(value)) requests->Capture(value);
+        markers->Switch([requests, services, native, inbox](const json& value) {
+            if (!native->Enqueue(value) && !inbox->Receive(value)) requests->Capture(value);
+            // The optional sync owner always starts before the handoff.
             if (services) services->Forward(value);
         });
         StructuredLogger::Record("info", "host", "background-enter");

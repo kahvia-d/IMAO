@@ -1,0 +1,60 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../Version.props" />
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>$(IMaoVersion)</Version>
+    <DefineConstants>$(DefineConstants);GAME_SERVICES</DefineConstants>
+    <RootNamespace>IMao_WinUI</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Shared>../IMao-WinUI</Shared>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../IMao-WinUI.Core/IMao-WinUI.Core.csproj" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.1.0" />
+    <Compile Include="$(Shared)/Background/*.cs" />
+    <Compile Include="$(Shared)/Services/GameToolPages.cs" />
+    <Compile Include="$(Shared)/Contracts/Services/ILocalSettingsService.cs" />
+    <EmbeddedResource Include="$(Shared)/StringItems/StringItems.json" LogicalName="IMao_WinUI.StringItems.StringItems.json" />
+    <Compile Include="$(Shared)/StringItems/StringItems.cs" />
+    <Compile Include="$(Shared)/Helpers/GameWindow.cs" />
+    <Compile Include="$(Shared)/Helpers/UserDataPaths.cs" />
+    <Compile Include="$(Shared)/Helpers/StartupLog.cs" />
+    <Compile Include="$(Shared)/Helpers/ResourceSessionPaths.cs" />
+    <Compile Include="$(Shared)/Helpers/LocalItemFilter.cs" />
+    <Compile Include="$(Shared)/Models/GamepadDevices.cs" />
+    <Compile Include="$(Shared)/Models/GamepadInput.cs" />
+    <Compile Include="$(Shared)/Models/MapFilterCatalog.cs" />
+    <Compile Include="$(Shared)/Models/RuntimeConfiguration.cs" />
+    <Compile Include="$(Shared)/Models/CoreRuntimeStatus.cs" />
+    <Compile Include="$(Shared)/Models/CoreLogEntry.cs" />
+    <Compile Include="$(Shared)/Models/OverlayUiScale.cs" />
+    <Compile Include="$(Shared)/Models/BrowserCaptureSelection.cs" />
+    <Compile Include="$(Shared)/Models/RoutePlanningState.cs" />
+    <Compile Include="$(Shared)/Services/CoreHostService.cs" />
+    <Compile Include="$(Shared)/Services/FilterSelectionService.cs" />
+    <Compile Include="$(Shared)/Services/ControllerDeviceSource.cs" />
+    <Compile Include="$(Shared)/Services/XInputControllerReader.cs" />
+    <Compile Include="$(Shared)/Services/RuntimeConfigurationStore.cs" />
+    <Compile Include="$(Shared)/Services/RouteFilterPlan.cs" />
+    <Compile Include="$(Shared)/Services/RouteFilterSnapshot.cs" />
+    <Compile Include="$(Shared)/Services/GamepadHandoffLease.cs" />
+    <Compile Include="$(Shared)/Services/GamepadWindowReturn.cs" />
+    <Compile Include="$(Shared)/Services/GamepadWindowVisibility.cs" />
+    <Compile Include="$(Shared)/Services/GamepadWindowActivation.cs" />
+    <Compile Include="$(Shared)/Services/MapToolsController.cs" />
+    <Compile Include="$(Shared)/Services/IMapToolsController.cs" />
+    <Compile Include="$(Shared)/Services/IMapToolsSurface.cs" />
+    <Compile Include="$(Shared)/Services/GamepadDiagnosticLog.cs" />
+    <Compile Include="$(Shared)/Services/LocalAccountCatalog.cs" />
+    <Compile Include="$(Shared)/Services/LocalMarkerProfileSelection.cs" />
+    <Compile Include="$(Shared)/Services/LegacyPointRecovery.cs" />
+    <Compile Include="$(Shared)/Services/KuroSyncSettings.cs" />
+    <Compile Include="$(Shared)/Services/KuroAutoSyncService.cs" />
+    <Compile Include="$(Shared)/Services/KuroProgressSyncService.cs" />
+    <Compile Include="$(Shared)/Services/KuroWebDavCredentialSyncService.cs" />
+    <Compile Include="$(Shared)/Services/Performance*.cs" />
+  </ItemGroup>
+</Project>

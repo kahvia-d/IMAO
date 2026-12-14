@@ -34,6 +34,24 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
+  <!-- Only the apphost, entry assembly and its two manifests are distinct.
+       The self-contained .NET runtime and all other assemblies ship once. -->
+  <ItemGroup>
+    <Compile Remove="Background\*.cs" />
+  </ItemGroup>
+  <Target Name="StageGameServices" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(DesignTimeBuild)'!='true'">
+    <PropertyGroup>
+      <GameServiceDir>$(MSBuildProjectDirectory)\obj\GameServices\$(Configuration)\$(Platform)</GameServiceDir>
+    </PropertyGroup>
+    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; publish &quot;$(MSBuildProjectDirectory)\..\IMao-GameServices\IMao-GameServices.csproj&quot; -c $(Configuration) -r win-$(Platform) --self-contained true -p:Platform=$(Platform) -p:NuGetAudit=false -o &quot;$(GameServiceDir)&quot;" />
+    <ItemGroup>
+      <GameServiceFiles Include="$(GameServiceDir)\IMao-GameServices.exe;$(GameServiceDir)\IMao-GameServices.dll;$(GameServiceDir)\IMao-GameServices.runtimeconfig.json;$(GameServiceDir)\IMao-GameServices.deps.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(GameServiceFiles)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishGameServices" AfterTargets="Publish" DependsOnTargets="StageGameServices">
+    <Copy SourceFiles="@(GameServiceFiles)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
   <Target Name="StageResourceUpdateSnapshot" AfterTargets="CopyFilesToOutputDirectory">
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\scripts\Stage-UpdateResources.ps1&quot; -Destination &quot;$(TargetDir).&quot; -Version &quot;$(IMaoVersion)&quot; -BaselineId &quot;$(IMaoBaselineId)&quot;" />
   </Target>

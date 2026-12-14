@@ -7,7 +7,7 @@ using System.Text.Json;
 namespace IMao_WinUI.Services;
 
 // Runs before App construction. Only CoreHost starts this process, and only
-// while the user's controller or sync needs a managed owner. No XAML dispatcher,
+// while controller, sync or map tools need a managed owner. No XAML dispatcher,
 // updater, account selection, browser registration or second core.
 internal sealed class BackgroundServices
 {
@@ -50,6 +50,13 @@ internal sealed class BackgroundServices
         {
             core.AttachServicesAsync(pid, ticket, startup.Token).GetAwaiter().GetResult();
             var options = setup.Task.WaitAsync(startup.Token).GetAwaiter().GetResult();
+            ResourceSessionPaths.UseServiceRoots(options.GetProperty("mapDataRoot").GetString()!,
+                options.GetProperty("mapIconRoot").GetString()!, options.GetProperty("strict").GetBoolean());
+            if ((core.ActiveLocalAccount?.Id ?? "local") != options.GetProperty("profileId").GetString())
+                throw new IOException("后台记录本已变化");
+            using var pump = new GameServicePump(core);
+            core.ServiceDispatch = pump.Enqueue;
+            core.EnsureGameTools = pump.EnsureTools;
             var continuation = options.GetProperty("sync").Deserialize<KuroAutoSyncService.Handoff>();
             if (continuation != null)
             {
@@ -71,8 +78,7 @@ internal sealed class BackgroundServices
             begin.Task.WaitAsync(startup.Token).GetAwaiter().GetResult();
             if (sync != null) sync.ResumeHandoff(continuation!);
             StartupLog.Write($"background-services-started gamepad={devices != null} automatic={sync != null}");
-            if (devices != null) Poll(devices, selection);
-            else stop.Token.WaitHandle.WaitOne();
+            Poll(devices, selection, pump);
 
             if (!core.IsConnected) return;
             // Let an in-flight push finish before the restored shell takes over.
@@ -115,33 +121,45 @@ internal sealed class BackgroundServices
     [DllImport("user32.dll")] private static extern nint DispatchMessageW(ref Message msg);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
 
-    private void Poll(IGamepadDeviceSource devices, GamepadDeviceSelection selection)
+    [DllImport("user32.dll")] private static extern bool TranslateMessage(ref Message msg);
+    private static void Messages()
+    {
+        while (PeekMessageW(out var msg, 0, 0, 0, 1))
+        {
+            if (GameToolsWindow.LeaveEditor(msg.Window,msg.Id,msg.W)) continue;
+            TranslateMessage(ref msg);
+            DispatchMessageW(ref msg);
+        }
+    }
+
+    private void Poll(IGamepadDeviceSource? devices, GamepadDeviceSelection selection, GameServicePump pump)
     {
         var input = new BackgroundPad();
         Task dispatch = Task.CompletedTask;
         long nextScan = 0;
+        WaitHandle[] signals = [stop.Token.WaitHandle,pump.Ready];
         while (!stop.IsCancellationRequested)
         {
-            while (PeekMessageW(out var msg, 0, 0, 0, 1)) DispatchMessageW(ref msg);
+            pump.Run(Messages);
             long now = Environment.TickCount64;
-            if (now >= nextScan)
+            if (devices != null && now >= nextScan)
             {
                 var sample = selection.Read(devices);
                 nextScan = now + (selection.Handle < 0 ? 1500 : 16);
                 var snapshot = state;
                 var context = snapshot != null && now - snapshot.At < 1200 ? snapshot.Context : default;
                 var active = unchecked((ulong)GetForegroundWindow().ToInt64());
-                var result = input.Observe(sample, context, active, now);
+                if (pump.Open) pump.Run(sample:sample);
+                var result = input.Observe(sample, pump.Open ? default : context, active, now);
                 if (result.Toggle)
                 {
                     core.ReportGamepadDiagnostic("background-input-toggle-chord");
-                    core.SendServiceCommandAsync("serviceToggle", new() { ["canStart"] = GameWindow.CheckGameWindowSize() },
-                        CancellationToken.None).GetAwaiter().GetResult();
+                    dispatch = ToggleAsync(GameWindow.CheckGameWindowSize());
                 }
                 else if (result.Action is { } action)
                 {
                     if (dispatch.IsCompleted || action is GamepadAction.Complete or GamepadAction.SkipGuideStop
-                        or GamepadAction.CloseGuide or GamepadAction.ToggleGuideFocus)
+                        or GamepadAction.CompleteAll or GamepadAction.CloseGuide or GamepadAction.ToggleGuideFocus)
                         dispatch = DispatchAsync(action, context);
                 }
                 else if (context.ValueKind == JsonValueKind.Object && context.TryGetProperty("nativeGuide", out _) &&
@@ -152,9 +170,16 @@ internal sealed class BackgroundServices
                     dispatch = DispatchAsync(null, context);
                 }
             }
-            stop.Token.WaitHandle.WaitOne((int)Math.Clamp(nextScan - Environment.TickCount64, 1, 50));
+            var sleep = devices == null ? 200 : (int)Math.Clamp(nextScan-Environment.TickCount64,1,50);
+            WaitHandle.WaitAny(signals,pump.Open ? Math.Min(sleep,10) : sleep);
         }
-        dispatch.GetAwaiter().GetResult();
+        pump.Finish(dispatch,Messages);
+    }
+    private async Task ToggleAsync(bool canStart)
+    {
+        try { await core.SendServiceCommandAsync("serviceToggle",new() { ["canStart"]=canStart },stop.Token); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Exception ex) { core.ReportGamepadDiagnostic("background-toggle-failed", ex.GetType().Name); }
     }
 
     private double sentProgress;

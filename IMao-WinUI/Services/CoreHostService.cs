@@ -1,7 +1,9 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using IMao_WinUI.Models;
 using IMao_WinUI.Helpers;
+#if !GAME_SERVICES
 using Microsoft.UI.Dispatching;
+#endif
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
@@ -22,7 +24,9 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
 {
     private const int ProtocolVersion = 1;
     private readonly SemaphoreSlim lifecycleLock = new(1, 1);
+#if !GAME_SERVICES
     private readonly DispatcherQueue? dispatcherQueue = DispatcherQueue.GetForCurrentThread();
+#endif
     private readonly JsonSerializerOptions jsonOptions = new() { PropertyNameCaseInsensitive = true };
     private volatile Session? active;
     private volatile int performancePid;
@@ -34,6 +38,8 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
     internal KuroAutoSyncService.Handoff? ResumedSync { get; private set; }
     internal bool ServicesFailed { get; private set; }
     private bool serviceClient;
+    internal Action<Action>? ServiceDispatch { get; set; }
+    internal Action? EnsureGameTools { get; set; }
     private bool disposed;
     private readonly string hostDirectory;
     private readonly ResourceSnapshotService? resourceSnapshots;
@@ -205,7 +211,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         finally { lifecycleLock.Release(); }
     }
 
-    internal async Task<bool> EnterBackgroundAsync(object? services = null)
+    internal async Task<bool> EnterBackgroundAsync(object? services = null, bool routeLoan = false)
     {
         await lifecycleLock.WaitAsync();
         try
@@ -214,6 +220,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                 session.ReaderTask?.IsCompleted != false) return false;
             Dictionary<string, object?> payload = new() { ["key"] = Configuration.ToggleEnabledKey };
             if (services != null) payload["services"] = services;
+            if (routeLoan) payload["routeLoan"] = true;
             if (SelectedCaptureTarget is { } target) payload["captureTarget"] = target.ToPayload();
             session.Parking = true;
             try
@@ -520,6 +527,15 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                 return false;
             }
             var session = await EnsureStartedLockedAsync(cancellationToken);
+            if (serviceClient)
+            {
+                // A background click cannot replay stale desktop settings.
+                Dictionary<string,object?> switches = new() { ["profileId"] = desiredMarkerProfile };
+                if (gapFillModeEnabled.HasValue) switches["gapFillModeEnabled"] = next.GapFillModeEnabled;
+                if (autoReplanEnabled.HasValue) switches["autoReplanEnabled"] = next.AutoReplanEnabled;
+                return session != null && switches.Count > 1 &&
+                    await SendLockedAsync(session,"serviceToggles",switches,cancellationToken);
+            }
             return session is not null && await SendLockedAsync(session, "configure", next.ToPayload(), cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -781,7 +797,11 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                 else if (type.StartsWith("marker", StringComparison.Ordinal))
                 {
                     var value = root.Clone();
-                    OnSessionUi(session, () => MarkerEvent?.Invoke(this, value));
+                    OnSessionUi(session, () =>
+                    {
+                        if (type == "markerMapToolsRequested") EnsureGameTools?.Invoke();
+                        MarkerEvent?.Invoke(this, value);
+                    });
                 }
                 else if (type == "ack")
                 {
@@ -809,7 +829,11 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                 else if (type == "routePlanningChanged")
                 {
                     var next = RoutePlanningState.FromJson(root.GetProperty("data"));
-                    OnSessionUi(session, () => ApplyRoutePlanning(next));
+                    OnSessionUi(session, () =>
+                    {
+                        EnsureGameTools?.Invoke();
+                        ApplyRoutePlanning(next);
+                    });
                 }
                 else if (type == "status")
                 {
@@ -1019,8 +1043,13 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
     });
     private void OnUi(Action action)
     {
-        if (dispatcherQueue is null || dispatcherQueue.HasThreadAccess) action();
+        if (ServiceDispatch is { } post) post(action);
+#if GAME_SERVICES
+        else action();
+#else
+        else if (dispatcherQueue is null || dispatcherQueue.HasThreadAccess) action();
         else dispatcherQueue.TryEnqueue(() => action());
+#endif
     }
     public async ValueTask DisposeAsync()
     {

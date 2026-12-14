@@ -373,15 +373,29 @@ struct NativeGuide::State {
             auto reply=DrawItemOnMinMap::HandlePlayerNearbyAction(true,false,0,false);
             if (reply.contains("selection") && Text(reply,"profileId")==Text(event,"profileId")) {
                 if (type=="markerCandidates" && !Same(reply.at("selection"),event.at("candidates").front())) {
-                    fallback(event);
+                    DrawItemBase::NotifyNearby("附近点位或位置已变化，请重新操作。","guide-single-changed");
                     return;
                 }
                 Open(reply.at("selection"),pad);
                 return;
             }
-            if (type=="markerCandidates") { fallback(event); return; }
-            if (reply.contains("candidates")) { if (IsChoice(reply)) Choices(reply); else fallback(reply); return; }
-            if (Text(reply,"outcome")!="guide-empty") { fallback(event); return; }
+            // A miss is a normal result, including the first seconds after a
+            // teleport. A stale single choice must never reopen in another UI
+            // as a different point, nor silently become a route target.
+            if (Text(reply,"outcome")=="position-unavailable") {
+                DrawItemBase::NotifyNearby("当前位置暂不可用，请等小地图定位恢复后重试。","position-unavailable");
+                return;
+            }
+            if (reply.empty()) return; // ResolveNearbyGuide already notified a rejected single.
+            if (type=="markerCandidates") {
+                DrawItemBase::NotifyNearby("附近点位或位置已变化，请重新操作。","guide-single-changed");
+                return;
+            }
+            if (IsChoice(reply)) { Choices(reply); return; }
+            if (Text(reply,"outcome")!="guide-empty") {
+                DrawItemBase::NotifyNearby("附近点位暂不可用，请重新操作。","guide-unavailable");
+                return;
+            }
         }
         auto target=Target(event);
         if (Guiding(target) && Text(target,"profileId")==Text(event,"profileId"))
@@ -392,7 +406,10 @@ struct NativeGuide::State {
             // shortcut comes from the core's empty-range route fallback.
             Notification::AddError(NotificationDatas("附近没有未完成点位，也没有正在导航的路线目标。",4));
             StructuredLogger::Record("info","guide","native-empty-route",pad?"gamepad":"desktop");
-        } else fallback(event);
+        } else {
+            Note("native-route-unavailable");
+            Notification::AddError(NotificationDatas("暂时无法确认路线目标，请稍后重试。",4));
+        }
     }
     void Save(bool value) {
         if (!Current() || card->expanded || card->completed==value) return;
@@ -497,6 +514,21 @@ struct NativeGuide::State {
         else if (op=="Right" || op=="ScrollRight") card->Scroll(48,0);
     }
     void Event(const Json& event) {
+        if (Text(event,"type")=="serviceRouteGuide") {
+            const auto target=Target(event);
+            const auto current=context();
+            if (!Guiding(target) || Text(target,"profileId")!=Text(event,"profileId") ||
+                Text(target,"routeId")!=Text(event,"routeId") || target.at("revision")!=event.at("revision") ||
+                current.at("gameHwnd")!=event.at("gameHwnd") || Handle(focus.current())!=event.at("gameHwnd")) {
+                Notification::AddError(NotificationDatas("路线目标已变化，请重新选择。",4));
+                return;
+            }
+            const auto& p=target.at("selection");
+            const auto key=Text(p,"stateId")+":"+(Text(p,"stopKind")=="free"?"free-route:"+Text(p,"routeId")+":" : "")+Text(p,"pointId");
+            if (key!=Text(event,"key")) { Note("route-target-changed"); return; }
+            Open(p,event.value("gamepad",false));
+            return;
+        }
         if (IsChoice(event)) { Choices(event); return; }
         if (list) {
             const auto kind=Text(event,"type");
@@ -589,7 +621,7 @@ NativeGuide::NativeGuide(HWND owner,Fallback f,std::function<Json()> context,std
 NativeGuide::~NativeGuide() { state->Close(false); }
 bool NativeGuide::Enqueue(const Json& event) {
     const auto type=Text(event,"type");
-    if (!IsGuideRequest(event) && !IsChoice(event) && !type.starts_with("markerGuide") && type!="serviceGuide" &&
+    if (!IsGuideRequest(event) && !IsChoice(event) && type!="serviceRouteGuide" && !type.starts_with("markerGuide") && type!="serviceGuide" &&
         type!="markerProfileChanged" && type!="markerSelectionCleared" && !type.ends_with("CompletionChanged")) return false;
     std::scoped_lock lock(state->mutex);
     if (state->suspended || state->queue.size()>=128) return false;

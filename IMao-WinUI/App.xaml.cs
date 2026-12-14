@@ -420,7 +420,7 @@ public partial class App : Application
                 !programHealthy || updates.Busy || !GetService<ResourceSnapshotService>().CanResume ? "等待更新完成" :
                 core.ServicesFailed ? "后台服务中断，已由界面接管" :
                 pad.NeedsShell || hotkey.Busy ? "正在处理输入" : sync.Busy ? "正在同步点位" :
-                tools.NeedsShell || guides.NeedsShell ? "辅助窗口或路线筛选正在使用" : "";
+                tools.NeedsShell || guides.NeedsShell ? "辅助窗口正在使用" : "";
             while (true)
             {
                 await Task.Delay(TimeSpan.FromSeconds(3), startupCancellation.Token);
@@ -459,7 +459,7 @@ public partial class App : Application
                         gamepad = config.GamepadEnabled, device = pad.SelectedId,
                         index = config.GamepadControllerIndex, sync = continuation
                     } : null;
-                    parked = await core.EnterBackgroundAsync(services);
+                    parked = await core.EnterBackgroundAsync(services, tools.RouteFilterActive || core.RoutePlanning.Active is not null);
                 }
                 finally
                 {

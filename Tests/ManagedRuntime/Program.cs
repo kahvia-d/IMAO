@@ -113,6 +113,7 @@ try
     PlayStationInputTests.Run(Check);
     GamepadInputTests.Run(root, Check);
     BackgroundPadTests.Run(Check);
+    GameToolPagesTests.Run(Check);
     GuideSkipHoldGestureTests.Run(Check);
     GuideFocusLatchTests.Run(Check);
     GuideFocusHandoffTests.Run(Check);

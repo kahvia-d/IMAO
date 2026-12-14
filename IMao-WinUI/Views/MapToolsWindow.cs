@@ -17,8 +17,21 @@ using Windows.UI.ViewManagement;
 namespace IMao_WinUI.Views;
 
 // One visible focus owner for both tools. The game overlay owns only the canvas.
-internal sealed class MapToolsWindow : Window
+internal sealed class MapToolsWindow : Window, IMapToolsSurface
 {
+    Task<GamepadWindowActivationResult> IMapToolsSurface.ActivateAsync(nint game, CancellationToken token) =>
+        GamepadWindowActivation.TryActivateAsync(this, game, token);
+    bool IMapToolsSurface.HandFarmDialogOpen => HandFarmDialogOpen;
+    void IMapToolsSurface.HandleHandFarmGamepad(GamepadAction action) => HandleHandFarmGamepad(action);
+    async Task<bool?> IMapToolsSurface.ChooseFarmAsync() => (await ShowHandFarmDialogAsync()) switch
+    {
+        ContentDialogResult.Primary => true,
+        ContentDialogResult.Secondary => false,
+        _ => null
+    };
+    async Task<bool> IMapToolsSurface.ConfirmDailyAsync(AutomaticRoute route) =>
+        await ShowResetDailyDialogAsync(route) == ContentDialogResult.Primary;
+
     private readonly Grid root = new() { Padding = new Thickness(18), RowSpacing = 10 };
     private const string GapFillDescription = "仅显示当前筛选中已确认无法被探测仪发现的点位。查漏补缺点位取自B站up主：又肝又氪ya，欢迎大家关注催更。";
     private readonly Button gapFillButton;
@@ -292,37 +305,7 @@ internal sealed class MapToolsWindow : Window
         routeStatus.Text = next.Enabled
             ? next.Start.Valid ? "起点已确认 · 可框选或套索追加点位" : "起点尚未确认，请指定起点或返回游戏定位"
             : next.CurrentTarget is { } target ? $"当前目标：{target.DisplayName} · {next.AutoReplanLabel}" : "已有导航与新路线预览会分别保留";
-        var entries = new List<(string Key, string Label, bool Enabled, bool Primary)>();
-        void Add(string key, string label, bool enabled = true, bool primary = false) => entries.Add((key, label, enabled, primary));
-        if (next.Enabled)
-        {
-            Add("tool:pan", "移动地图"); Add("tool:point", "单点选择"); Add("tool:box", "矩形框选"); Add("tool:lasso", "自由套索"); Add("tool:start", "指定起点");
-            Add("addVisible", "加入当前视野"); Add("undo", "撤销"); Add("clear", "清空", next.SelectedCount > 0);
-            Add("generate", "生成预览", !next.Computing && next.Start.Valid && next.SelectedCount > 0, true);
-            Add("activate", "开始指引", !next.Computing && next.Preview is not null, true); Add("end", "退出选点");
-        }
-        else
-        {
-            Add(next.SelectedCount > 0 ? "tool:edit" : "new", next.SelectedCount > 0 ? "继续选点" : "开始选点", true, next.Active is null);
-            if (next.SelectedCount > 0 || next.Active is not null) Add("new", "新建路线");
-        }
-        if (next.Active is not null)
-        {
-            Add(next.NavigationStatus is "navigating" or "waitingForLocation" ? "pause" : "resume",
-                next.NavigationStatus is "navigating" or "waitingForLocation" ? "暂停导航" : "继续指引", next.CurrentTarget is not null);
-            // 「当前目标攻略」的门槛必须与它背后的行为**同源**：打开路线目标的攻略要求路线正在指引
-            // （见 MarkerGuideCoordinator 的 RouteIsGuiding）。以前这里只看"有没有当前目标"，于是
-            // 路线暂停时按钮是亮的，按下去只换来一句"没有正在导航的路线目标"——按钮亮着却什么都不干。
-            Add("guide", "当前目标攻略", next.Guiding && next.CurrentTarget is not null);
-            Add("skip", "跳过目标", next.CurrentTarget is not null); Add("undoSkip", "撤销跳过", next.Active.Stops.Any(s => s.Skipped));
-            Add("replan", "重新规划", !next.Computing); Add("stop", "退出导航");
-        }
-        // 刷怪采集 is a property of the route being followed, so it can only be switched while
-        // there is one. It stays visible without a route (greyed out) so the player can see the
-        // control exists before starting one.
-        Add("farm", next.FarmMode ? "刷怪采集：开" : "刷怪采集：关", next.Active is not null, next.FarmMode);
-        Add("autoReplan", next.AutoReplanEnabled ? "实时规划：开" : "实时规划：关", true, next.AutoReplanEnabled);
-        Add("routes", "路线列表", true, false);
+        var entries = GameToolPages.Route(next);
         string signature = string.Join('|', entries.Select(e => e.Key));
         if (signature != buttonSignature)
         {
@@ -334,8 +317,8 @@ internal sealed class MapToolsWindow : Window
         {
             var button = (Button)routeButtons.Children[i]; var entry = entries[i];
             button.Content = entry.Label; button.IsEnabled = entry.Enabled;
-            button.Background = GamepadWindowChrome.Brush(entry.Primary ? "IMaoAccentBrush" : "IMaoSurfaceBrush", entry.Primary ? 0x63D8E8u : 0x19222Eu);
-            button.Foreground = GamepadWindowChrome.Brush(entry.Primary ? "IMaoCanvasBrush" : "IMaoTextBrush", entry.Primary ? 0x10151Du : 0xE7F0F7u);
+            button.Background = GamepadWindowChrome.Brush(entry.Active ? "IMaoAccentBrush" : "IMaoSurfaceBrush", entry.Active ? 0x63D8E8u : 0x19222Eu);
+            button.Foreground = GamepadWindowChrome.Brush(entry.Active ? "IMaoCanvasBrush" : "IMaoTextBrush", entry.Active ? 0x10151Du : 0xE7F0F7u);
         }
         if (!failedReturn) notice.Text = next.Computing ? "正在计算路线，请稍候…" :
             !string.IsNullOrWhiteSpace(next.Message) ? next.Message : "左摇杆选择 · A 确认 · B 返回上一级";

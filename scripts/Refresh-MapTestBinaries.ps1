@@ -64,8 +64,14 @@ if (-not ($runtimeOptions.PSObject.Properties.Name -contains 'includedFrameworks
         "dotnet build IMao-WinUI\IMao-WinUI.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -t:Rebuild")
 }
 
+foreach ($file in 'IMao-GameServices.exe','IMao-GameServices.dll','IMao-GameServices.deps.json','IMao-GameServices.runtimeconfig.json','resources.pri') {
+    if (-not (Test-Path -LiteralPath (Join-Path $binaryRoot $file) -PathType Leaf)) { throw "missing $file in $binaryRoot" }
+}
+$serviceRuntime = (Get-Content -LiteralPath (Join-Path $binaryRoot 'IMao-GameServices.runtimeconfig.json') -Raw -Encoding UTF8 | ConvertFrom-Json).runtimeOptions
+if (-not ($serviceRuntime.PSObject.Properties.Name -contains 'includedFrameworks')) { throw 'Game services must be self-contained' }
+
 $runPrefix = [IO.Path]::GetFullPath($RunRoot).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
-$running = @(Get-Process -Name 'IMao-CoreHost', 'IMao-WinUI' -ErrorAction SilentlyContinue | Where-Object {
+$running = @(Get-Process -Name 'IMao-CoreHost', 'IMao-GameServices', 'IMao-WinUI' -ErrorAction SilentlyContinue | Where-Object {
     # An inaccessible process might own this tree. An independently installed player client does not.
     -not $_.Path -or $_.Path.StartsWith($runPrefix, [StringComparison]::OrdinalIgnoreCase)
 })

@@ -22,6 +22,7 @@ bin/
 *.aps
 IMao-WinUI/obj
 IMao-WinUI.Core/obj
+IMao-GameServices/obj/
 Tests/ProgramUpdates/obj/
 Tests/PerformanceMonitoring/obj/
 Tests/ControllerRuntime/obj/

@@ -23,6 +23,7 @@ static class ShardMap
     // would drag a multi-hundred-megabyte shard into every release and defeat the whole scheme.
     static readonly string[] UiFiles = [
         "IMao-WinUI.exe", "IMao-WinUI.dll", "IMao-WinUI.Core.dll", "IMao-WinUI.deps.json",
+        "IMao-GameServices.exe", "IMao-GameServices.dll", "IMao-GameServices.deps.json", "IMao-GameServices.runtimeconfig.json",
         "IMao-WinUI.runtimeconfig.json", "KuroSyncBridge.exe", "IMao-Launcher.exe",
         "launcher-build-info.json", "build-info.json", "appsettings.json", "resources.pri",
         "LICENSE", "ProgramUpdates.md", "README-Updates.md"];

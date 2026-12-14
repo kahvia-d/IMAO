@@ -3,7 +3,9 @@ using System.Globalization;
 using IMao_WinUI.Helpers;
 using IMao_WinUI.Models;
 using IMao_WinUI.StringItems;
+#if !GAME_SERVICES
 using Microsoft.UI.Dispatching;
+#endif
 
 namespace IMao_WinUI.Services;
 
@@ -34,7 +36,9 @@ public sealed class FilterSelectionRow : INotifyPropertyChanged
 public sealed class FilterSelectionService : IDisposable
 {
     private readonly object gate = new();
+#if !GAME_SERVICES
     private readonly DispatcherQueue? dispatcher = DispatcherQueue.GetForCurrentThread();
+#endif
     private readonly Func<string[], bool, (bool Success, string Error)> persist;
     private readonly Func<IReadOnlyDictionary<string, bool>, CancellationToken, Task<bool>> synchronize;
     private readonly CancellationTokenSource lifetime = new();
@@ -212,8 +216,12 @@ public sealed class FilterSelectionService : IDisposable
     private void PublishChanged() => OnUi(() => { if (!disposed) Changed?.Invoke(this, EventArgs.Empty); });
     private void OnUi(Action action)
     {
+#if GAME_SERVICES
+        action();
+#else
         if (dispatcher is null || dispatcher.HasThreadAccess) action();
         else dispatcher.TryEnqueue(() => action());
+#endif
     }
     public void Dispose()
     {
