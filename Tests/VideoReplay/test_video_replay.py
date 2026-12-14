@@ -376,6 +376,18 @@ class VideoReplayTests(unittest.TestCase):
         self.assertTrue(result['comparison']['performanceComparable'])
         self.assertIn('peakWorkingSetMiB', result['comparison']['delta'])
 
+    def test_decoder_threads_keep_pixels_and_separate_timings(self):
+        self.invoke('invalid-limit', '--full', '--decoder-threads', 0, code=1)
+        self.invoke('auto-threads', '--full')
+        single = self.invoke('single-thread', '--full', '--decoder-threads', 1,
+                             '--baseline', self.base / 'auto-threads/report.json')
+        self.assertEqual(single['settings']['decoderThreads'], 1)
+        self.assertEqual(single['comparison']['changes'], [])
+        self.assertFalse(single['comparison']['performanceComparable'])
+        repeat = self.invoke('single-again', '--full', '--decoder-threads', 1,
+                             '--baseline', self.base / 'single-thread/report.json')
+        self.assertTrue(repeat['comparison']['performanceComparable'])
+
     def test_predecode_bounds_frame_memory_and_separates_timings(self):
         # 960x540 BGR x 12 frames just fits in 18 MiB.
         self.invoke('over-budget', '--full', '--predecode-mib', 17, code=1)

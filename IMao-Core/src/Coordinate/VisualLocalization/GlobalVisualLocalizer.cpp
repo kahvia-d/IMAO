@@ -15,6 +15,7 @@
 #include "../../Feature/Match/LayerMatchReuse.h"
 #endif
 #include "../../Feature/Match/EncodedExactMatcher.h"
+#include "../../Feature/Match/PackedViewportIndex.h"
 #include "../../Feature/VisualIndex/VisualIndexRetrieval.h"
 #include "../../Feature/VisualIndex/MinimapTileGroups.h"
 
@@ -36,6 +37,10 @@
 #include <unordered_map>
 
 namespace {
+#ifdef IMAO_VISUAL_REGRESSION
+thread_local double replayScoringMs = 0.0, replayGroupingMs = 0.0;
+#endif
+
 bool EncodedMinimapCacheEnabled() {
     static const bool enabled = [] {
         char value[16]{}; size_t length = 0;
@@ -386,7 +391,10 @@ public:
           tileGroups_(resources_->visualIndex.tiles, resources_->baseVisualTileCount, Scene::SceneNameToId("World")),
           rowCache_(resources_->map, 64 * 1024 * 1024, EncodedMinimapCacheEnabled()), vocabularyIndex_([&] {
             FrameStorage::Scope owner(FrameStorage::Origin::MinimapVocabulary);
-            return cv::flann::Index(resources_->visualIndex.vocabulary, cv::flann::KDTreeIndexParams(4));
+            // Immutable snapshot, float vocabulary and four trees. Keep the
+            // original single-worker lookup and avoid miniflann's 2 MiB clone.
+            const auto& words = resources_->visualIndex.vocabulary;
+            return ViewportFlann::WordIndex(words.isContinuous() ? words : words.clone(), {}, {});
         }()) {
         if (Diagnostics::MemoryTraceEnabled()) Diagnostics::Record("minimap-candidate-storage",
             std::string("mode=") + (EncodedMinimapCacheEnabled() ? "encoded" : "float") + " budgetCharge=float-equivalent");
@@ -492,10 +500,9 @@ public:
             const double y = std::round(hint.mapCoordinate.y / 32) * 32;
             const double radius = kMinimapTerrainRadius * scale + 48;
             rows.clear();
-            for (uint32_t index = 0; index < tiles.size(); ++index) {
+            for (const auto index : tileGroups_.InScene(hint.sceneId)) {
                 const auto& tile = tiles[index];
-                if ((index < resources_->baseVisualTileCount ? 1 : tile.sceneId) != hint.sceneId ||
-                    tile.minX > x + radius || tile.maxX < x - radius ||
+                if (tile.minX > x + radius || tile.maxX < x - radius ||
                     tile.minY > y + radius || tile.maxY < y - radius) continue;
                 resources_->VisitTileRows(index, [&](uint32_t row) {
                     const auto& point = resources_->map.imgKeypoints.at(row).pt;
@@ -767,10 +774,8 @@ public:
             fixedTerrainScale < expectedScale * (1.0 - kMaximumScaleDeviation) ||
             fixedTerrainScale > expectedScale * (1.0 + kMaximumScaleDeviation))) return false;
         std::vector<std::uint32_t> rows;
-        for (std::uint32_t tileIndex = 0; tileIndex < resources_->visualIndex.tiles.size(); ++tileIndex) {
+        for (const auto tileIndex : tileGroups_.InScene(sceneId)) {
             const auto& tile = resources_->visualIndex.tiles[tileIndex];
-            const int tileSceneId = tileIndex < resources_->baseVisualTileCount ? 1 : tile.sceneId;
-            if (tileSceneId != sceneId) continue;
             const double nearestX = std::clamp(previousCenter.x, static_cast<double>(tile.minX), static_cast<double>(tile.maxX));
             const double nearestY = std::clamp(previousCenter.y, static_cast<double>(tile.minY), static_cast<double>(tile.maxY));
             const bool overlapsPreviousTile = previousCenter.x >= tile.minX && previousCenter.x < tile.maxX &&
@@ -802,12 +807,27 @@ private:
         // Scoring the query against the index is shared with the full-screen map's cold-start
         // hint (VisualIndexRetrieval). Only the grouping below is this path's own policy.
         std::vector<double> scores;
-        if (!VisualIndexRetrieval::ScoreTiles(*resources_, vocabularyIndex_, descriptors, scores)) return {};
-        return tileGroups_.Rank(scores, [&](std::uint32_t tileIndex) {
+#ifdef IMAO_VISUAL_REGRESSION
+        const auto scoring = std::chrono::steady_clock::now();
+#endif
+        const bool scored = VisualIndexRetrieval::ScoreTilesWithLookup(*resources_,
+            [&](const cv::Mat& query, cv::Mat& ids, cv::Mat& distances, int checks) {
+                vocabularyIndex_.Search(query, ids, distances, 0, query.rows, 1, checks);
+            }, descriptors, scores);
+#ifdef IMAO_VISUAL_REGRESSION
+        replayScoringMs += ElapsedMilliseconds(scoring);
+        const auto grouping = std::chrono::steady_clock::now();
+#endif
+        if (!scored) return {};
+        auto ranked = tileGroups_.Rank(scores, [&](std::uint32_t tileIndex) {
             if (!hints) return true;
             const auto& tile = resources_->visualIndex.tiles[tileIndex];
             return TileMatchesHint(tile, tileIndex < resources_->baseVisualTileCount ? 1 : tile.sceneId, *hints);
         });
+#ifdef IMAO_VISUAL_REGRESSION
+        replayGroupingMs += ElapsedMilliseconds(grouping);
+#endif
+        return ranked;
     }
 
     void MatchRows(std::span<const uint32_t> rows, const ImageFeatureData& query,
@@ -1012,7 +1032,7 @@ private:
     std::shared_ptr<const RuntimeFeatureResources> resources_;
     MinimapTileGroups tileGroups_;
     FeatureRowCache rowCache_;
-    mutable cv::flann::Index vocabularyIndex_;
+    ViewportFlann::WordIndex vocabularyIndex_;
 };
 
 class VisualRuntime {
@@ -1026,7 +1046,7 @@ public:
         }
         try {
             resources_ = std::move(resources);
-            engine_ = std::make_unique<VisualLocalizationEngine>(resources_);
+            engine_ = std::make_shared<VisualLocalizationEngine>(resources_);
             worker_ = std::jthread([this](std::stop_token token) { Worker(token); });
             ThreadPriority::MakeBackground(worker_);
             ready_ = true;
@@ -1094,6 +1114,17 @@ public:
         return true;
     }
 
+    std::shared_ptr<const VisualLocalizationEngine> TrackingEngine(
+        const std::shared_ptr<const RuntimeFeatureResources>& resources) const {
+        {
+            std::scoped_lock lock(mutex_);
+            if (ready_ && resources_ == resources) return engine_;
+        }
+        // A standalone caller or a new snapshot must never reuse another
+        // generation's row numbers. No runtime lock during construction.
+        return std::make_shared<VisualLocalizationEngine>(resources);
+    }
+
     bool Track(const cv::Mat& minimap, const ImageFeatureData& features, int sceneId,
         const Coordinate& previous, VisualLocalizationCandidate& result, double searchRadius = 0.0,
         double fixedTerrainScale = 0.0) {
@@ -1146,8 +1177,9 @@ private:
             auto deadline = searchStart + std::chrono::milliseconds(350);
 #ifdef IMAO_VISUAL_REGRESSION
             replayMinimapPairs = 0;
+            replayScoringMs = replayGroupingMs = 0.0;
             ULONG64 startCycles = 0;
-            const bool measured = request.completePageAt && QueryThreadCycleTime(GetCurrentThread(), &startCycles);
+            const bool measured = QueryThreadCycleTime(GetCurrentThread(), &startCycles);
             if (request.completePageAt) {
                 // Offline work comparison only. No wall-clock page cuts.
                 // The outer replay timeout and cancellation still apply.
@@ -1187,6 +1219,8 @@ private:
 #ifdef IMAO_VISUAL_REGRESSION
                     result.replayCompleted = !result.searchIncomplete;
                     result.recoveryPairs = replayMinimapPairs;
+                    result.replayScoringMs = replayScoringMs;
+                    result.replayGroupingMs = replayGroupingMs;
                     ULONG64 endCycles = 0;
                     if (measured && QueryThreadCycleTime(GetCurrentThread(), &endCycles) && endCycles >= startCycles)
                         result.recoveryCycles = endCycles - startCycles;
@@ -1263,7 +1297,7 @@ private:
     size_t recoveryPhase_ = 0;
     uint64_t recoverySession_ = 0, recoveryGeneration_ = 0;
     std::shared_ptr<const RuntimeFeatureResources> resources_;
-    std::unique_ptr<VisualLocalizationEngine> engine_;
+    std::shared_ptr<VisualLocalizationEngine> engine_;
     std::optional<VisualLocalizationRequest> request_;
     std::optional<VisualLocalizationResult> result_;
 };
@@ -1338,13 +1372,14 @@ std::string_view GlobalVisualLocalizer::QualityName(VisualLocalizationQuality qu
 void GlobalVisualLocalizer::CancelPending() { Runtime().CancelPending(); }
 
 struct VisualTrackingContext::State {
- explicit State(std::shared_ptr<const RuntimeFeatureResources> resources):engine(std::move(resources)){}
- VisualLocalizationEngine engine;
+ explicit State(const std::shared_ptr<const RuntimeFeatureResources>& resources)
+     : engine(Runtime().TrackingEngine(resources)) {}
+ std::shared_ptr<const VisualLocalizationEngine> engine;
 };
 VisualTrackingContext::VisualTrackingContext(std::shared_ptr<const RuntimeFeatureResources> resources)
  :state_(std::make_unique<State>(std::move(resources))){}
 VisualTrackingContext::~VisualTrackingContext()=default;
 bool VisualTrackingContext::Track(const cv::Mat& normalized,const ImageFeatureData& features,int scene,
  const Coordinate& center,VisualLocalizationCandidate& result,double radius,double fixedScale){
- return state_->engine.Track(normalized,features,scene,center,result,radius,{},fixedScale);
+ return state_->engine->Track(normalized,features,scene,center,result,radius,{},fixedScale);
 }

@@ -522,13 +522,13 @@ class Probes {
             request.minimapFeatures = features;
             VisualLocalizationResult result;
             Match<GlobalVisualLocalizer>(std::move(request), result);
-            if (completeMinimap_) {
-                if (!result.replayCompleted) throw std::runtime_error("incomplete minimap recovery page");
-                probe["recoveryPairs"] = result.recoveryPairs;
-                if (result.recoveryCycles) probe["recoveryCycles"] = *result.recoveryCycles;
-                else probe["recoveryCyclesUnavailable"] = true;
-                probe["attemptedAngle"] = result.attemptedRecoveryAngle;
-            }
+            if (completeMinimap_ && !result.replayCompleted) throw std::runtime_error("incomplete minimap recovery page");
+            probe["recoveryPairs"] = result.recoveryPairs;
+            if (result.recoveryCycles) probe["recoveryCycles"] = *result.recoveryCycles;
+            else probe["recoveryCyclesUnavailable"] = true;
+            probe["scoreMs"] = result.replayScoringMs;
+            probe["groupMs"] = result.replayGroupingMs;
+            probe["attemptedAngle"] = result.attemptedRecoveryAngle;
             probe.update(Json{{"searchIncomplete", result.searchIncomplete}, {"ambiguous", result.ambiguous},
                 {"globalMs", result.totalMilliseconds}, {"usedCandidateHint", result.usedCandidateHint},
                 {"coarseMs", result.coarseMilliseconds}, {"verificationMs", result.verificationMilliseconds},

@@ -97,6 +97,14 @@ python $tool $video --profile features --start 134 --duration 27 --fps 1 --match
 
 连续 `session` 的 `viewport.freshness` 区分仍能衔接的 `retained`、运动衔接失败的 `bridge-lost` 和开图时地形逐渐显现的 `terrain-appeared`。该字段记录单次检查，实际换帧另看取消事件。
 
+### 小地图恢复与解码干扰
+
+`--decoder-threads 2` 分别限制 FFmpeg 输入、视频滤镜和原始帧输出的线程数。默认沿用 FFmpeg 自动设置。两轮限制不同时仍核对画面摘要及识别差异，但不计算性能差值。短片可用 `--predecode-mib` 隔离解码，长片建议先比较相同片段和相同输入摘要。
+
+有小地图全局请求的帧会记录 `scoreMs`（词典查找与打分）、`groupMs`（按场景与网格合并排序）、`recoveryCycles`（工作线程周期，查询失败标记 unavailable）、`recoveryPairs` 和 `attemptedAngle`。前两项含对旋转图的重复检索，可能与 `coarseMs`、`verificationMs` 重叠。周期数不可直接换算等待时长。默认保留 350 毫秒截止时间，比较完整工作量需显式选择 `--complete-minimap-search`。
+
+另有 `IMaoVisualRegression --tracking-memory <快照> <完整截图> <场景编号> <地图X> <地图Y>` 在同一进程初始化、并发跟踪、关闭三轮。以每轮局部与后台复核是否一致、缓存回到初值为判据。截图和参考区域由调用者指定，不验证坐标本身的真值，也不启动 WGC、OCR 引擎或界面。
+
 ## 看报告和对照
 
 默认让 FFmpeg 与识别程序同时运行。排查特定画面的长时间等待时，可加 `--predecode-mib 128`，先将这段的所有采样帧读进回放脚本的内存，等 FFmpeg 退出再启动识别进程。参数只限制 BGR 像素缓冲，所需字节数为宽 × 高 × 3 × 采样张数。超过上限时，在启动回放前报错，不会自动减少样本或写入图片。2560 × 1440 录像每秒取两张，6 秒需要约 126.56 MiB。总用时仍含解码，报告中的进程 CPU 时间与工作集只统计识别程序。预解码和流式运行可以比对结果，计算性能差值要求两轮使用相同模式。

@@ -1327,6 +1327,10 @@ void TestMinimapTileGroups() {
     // Legacy atlas tile 0 is World despite its scene field. Later tile 2
     // is an actual scene-9 copy at the same grid coordinate.
     const MinimapTileGroups groups(tiles, 1, 1);
+    const auto world = groups.InScene(1), region = groups.InScene(9);
+    Expect(std::vector<uint32_t>(world.begin(), world.end()) == std::vector<uint32_t>{0,1,3,4,5,6} &&
+        region.size() == 1 && region.front() == 2 && groups.InScene(0).empty(),
+        "per-scene tracking retains all copies in order and assigns the legacy atlas to World");
     const std::vector<double> scores{0, 4, 5, 4, 5, 5, 0};
     using Ranked = MinimapTileGroups::Ranked;
     Expect(groups.Rank(scores, [](auto) { return true; }) == Ranked{{0,5},{1,5},{2,5}},

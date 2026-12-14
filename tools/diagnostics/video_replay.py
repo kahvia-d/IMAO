@@ -86,6 +86,10 @@ def settings(args, width, height, total):
         if args.profile != 'mixed' or speed:
             raise ValueError('--complete-minimap-search requires --profile mixed --speed max')
         config['completeMinimapSearch'] = True
+    if getattr(args, 'decoder_threads', None) is not None:
+        if args.decoder_threads < 1:
+            raise ValueError('--decoder-threads must be positive')
+        config['decoderThreads'] = args.decoder_threads
     if args.predecode_mib is not None:
         required = width * height * 3 * config['count']
         if args.predecode_mib < 1 or required > args.predecode_mib * MIB:
@@ -140,6 +144,12 @@ def pipeline(args, config, ffmpeg, output):
                '-noautorotate', '-i', str(args.movie.resolve()), '-map', '0:v:0', '-an',
                '-vf', f"fps={config['fps']}:start_time=0:round=up",
                '-frames:v', str(config['count']), '-pix_fmt', 'bgr24', '-f', 'rawvideo', 'pipe:1']
+    if 'decoderThreads' in config:
+        # Scope the limit to the input codec, simple video filter chain and
+        # rawvideo encoder. Never alter OpenCV or the native worker priority.
+        limit = str(config['decoderThreads'])
+        decoder[1:1] = ['-filter_threads', limit, '-threads', limit]
+        decoder[-1:-1] = ['-threads', limit]
     worker = [str(args.native.resolve(strict=True)), '--video-replay', str(ROOT), str(settings_path), str(events)]
     started = time.monotonic()
     timeout = 90 + config['count'] * 31 + config['duration'] / (config['speed'] or 1)
@@ -517,7 +527,8 @@ def compare(old, new, tolerance):
             changes.append(dict(second=b['second'], fields=fields))
     same_work = all(a.get('match', {}).get('groups') == b.get('match', {}).get('groups')
                     for a, b in zip(old['samples'], new['samples'], strict=True))
-    same_decoder = old['settings'].get('predecodeBytes') == new['settings'].get('predecodeBytes')
+    same_decoder = all(old['settings'].get(k) == new['settings'].get(k)
+                       for k in ('predecodeBytes', 'decoderThreads'))
     comparable = (not changes and same_work and same_decoder and old['settings']['speed'] == new['settings']['speed'] and
                   old['threads'] == new['threads'] and old['snapshot'] == new['snapshot'])
     delta = {key: value - old['metrics'][key] for key, value in new['metrics'].items()
@@ -545,6 +556,8 @@ def summary(report):
             lines.extend([f"恢复工作线程累计 {values['recoveryCycles']:,} 个 CPU 周期，仅供同机对照。", ''])
         elif values.get('recoveryCyclesUnavailable'):
             lines.extend(['恢复工作线程周期计数不完整。', ''])
+    if 'decoderThreads' in cfg:
+        lines.extend([f"解码、滤镜和原始帧输出分别限制为 {cfg['decoderThreads']} 个线程。", ''])
     if 'predecodeBytes' in cfg:
         lines.extend([f"预解码占用 {cfg['predecodeBytes']/MIB:.2f} MiB 帧缓冲，计入回放脚本进程。"
                       "解码器退出后才启动识别，总用时包含预解码。", ''])
@@ -691,6 +704,8 @@ def main():
     parser.add_argument('--output', type=Path, help='New directory for this run')
     parser.add_argument('--ffmpeg')
     parser.add_argument('--native', type=Path, default=ROOT / 'x64/Release/IMaoVisualRegression.exe')
+    parser.add_argument('--decoder-threads', type=int, metavar='N',
+                        help='Limit FFmpeg input, filter and output threads separately during streamed replay')
     parser.add_argument('--predecode-mib', type=int, metavar='LIMIT',
                         help='Decode all sampled frames before recognition, using at most LIMIT MiB for pixels')
     args = parser.parse_args()

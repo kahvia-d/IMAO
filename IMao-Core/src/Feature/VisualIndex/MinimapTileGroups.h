@@ -11,7 +11,7 @@
 #include <vector>
 
 // Copies from different packs can cover the same grid cell. Store two
-// indices per tile, never its descriptors or a duplicate list of rows.
+// cell links and one scene index per tile, never its descriptors or a duplicate list of rows.
 // This table has exactly the lifetime of the immutable visual index.
 class MinimapTileGroups {
 public:
@@ -23,7 +23,9 @@ public:
         std::map<std::tuple<int, int, int>, std::uint32_t> tails;
         for (std::uint32_t i = 0; i < tiles.size(); ++i) {
             const auto& tile = tiles[i];
-            const auto key = std::tuple{i < baseCount ? world : tile.sceneId, tile.gridY, tile.gridX};
+            const int scene = i < baseCount ? world : tile.sceneId;
+            byScene_[scene].push_back(i);
+            const auto key = std::tuple{scene, tile.gridY, tile.gridX};
             auto [entry, first] = tails.try_emplace(key, i);
             if (first) {
                 links_[i].head = i;
@@ -34,6 +36,13 @@ public:
                 last = i;
             }
         }
+    }
+
+    // Local tracking and OCR windows need all original copies in file order.
+    std::span<const std::uint32_t> InScene(int scene) const {
+        const auto it = byScene_.find(scene);
+        if (it == byScene_.end()) return {};
+        return it->second;
     }
 
     template<class Visit>
@@ -70,4 +79,5 @@ private:
     static constexpr std::uint32_t end = UINT32_MAX;
     struct Link { std::uint32_t head = end, next = end; };
     std::vector<Link> links_;
+    std::map<int, std::vector<std::uint32_t>> byScene_;
 };

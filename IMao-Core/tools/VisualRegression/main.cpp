@@ -36,6 +36,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <numeric>
 #include <string>
@@ -1036,8 +1037,9 @@ int CheckRankingOnImage(const std::filesystem::path& repositoryRoot, const std::
 // A fresh-process component probe: no OCR, capture or overlay threads are started.
 // Process deltas here isolate this pipeline; they are not allocation census data.
 int MeasureMinimapMemory(const std::filesystem::path& snapshotPath,
-    const std::filesystem::path& imagePath, const std::wstring& operation) {
-    if (operation != L"prepare" && operation != L"global") {
+    const std::filesystem::path& imagePath, const std::wstring& operation,
+    int scene = 0, Coordinate center = {}) {
+    if (operation != L"prepare" && operation != L"global" && !(operation == L"tracking" && scene > 0)) {
         std::cerr << "Minimap memory operation must be prepare or global.\n";
         return 2;
     }
@@ -1046,6 +1048,7 @@ int MeasureMinimapMemory(const std::filesystem::path& snapshotPath,
         if (!GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&c), sizeof(c)))
             throw std::runtime_error("Minimap probe process memory query failed");
         std::cout << nlohmann::json{{"stage", stage}, {"wsBytes", c.WorkingSetSize},
+            {"rowCacheBytes", FrameStorage::featureRowBytes.load()},
             {"privateBytes", c.PrivateUsage}, {"peakWsBytes", c.PeakWorkingSetSize}}.dump() << std::endl;
     };
     try {
@@ -1059,6 +1062,62 @@ int MeasureMinimapMemory(const std::filesystem::path& snapshotPath,
         auto resources = RuntimeFeatureRepository::Instance().AwaitReady(error);
         if (!resources) throw std::runtime_error(error);
         memory("resources-ready");
+        if (operation == L"tracking") {
+            cv::Mat normalized;
+            ImageFeatureData features;
+            {
+                const auto full = cv::imread(imagePath.string(), cv::IMREAD_UNCHANGED);
+                if (full.empty()) throw std::runtime_error("Missing tracking screenshot");
+                Coordinate bottom;
+                const RECT client{0, 0, full.cols, full.rows};
+                const auto mini = ImageProcessing::CropToMinMapAreaImg(full, client, bottom);
+                if (!GlobalVisualLocalizer::PrepareMinimap(mini, normalized, features))
+                    throw std::runtime_error("No tracking features");
+            }
+            const auto initial = FrameStorage::featureRowBytes.load();
+            for (int cycle = 0; cycle < 3; ++cycle) {
+                if (!GlobalVisualLocalizer::Initialize(resources, error)) throw std::runtime_error(error);
+                memory("localizer-ready");
+                {
+                    VisualTrackingContext context(resources);
+                    memory("readout-ready");
+                    VisualLocalizationCandidate main, background;
+                    const auto track = [&] {
+                        if (!GlobalVisualLocalizer::TrackNearby(normalized, features, scene, center, 256, main))
+                            throw std::runtime_error("No supported tracking fix");
+                    };
+                    const auto check = [&] {
+                        if (!context.Track(normalized, features, scene, center, background, 256) ||
+                            main.sceneId != background.sceneId || main.inlierCount != background.inlierCount ||
+                            main.mapCenter.x != background.mapCenter.x || main.mapCenter.y != background.mapCenter.y)
+                            throw std::runtime_error("Readout and foreground tracking disagree");
+                    };
+                    track();
+                    memory("foreground-warm");
+                    check();
+                    memory("readout-warm");
+                    // Each side owns its output. Compare only after joining.
+                    auto other = std::async(std::launch::async, [&] {
+                        for (int i = 0; i < 8; ++i)
+                            if (!context.Track(normalized, features, scene, center, background, 256))
+                                throw std::runtime_error("Concurrent readout tracking failed");
+                    });
+                    for (int i = 0; i < 8; ++i) track();
+                    other.get();
+                    if (main.sceneId != background.sceneId || main.inlierCount != background.inlierCount ||
+                        main.mapCenter.x != background.mapCenter.x || main.mapCenter.y != background.mapCenter.y)
+                        throw std::runtime_error("Concurrent readout and foreground tracking disagree");
+                    std::cout << nlohmann::json{{"cycle",cycle},{"scene",main.sceneId},{"inliers",main.inlierCount},
+                        {"x",main.mapCenter.x},{"y",main.mapCenter.y}}.dump() << std::endl;
+                }
+                memory("readout-released");
+                GlobalVisualLocalizer::Shutdown();
+                memory("localizer-released");
+                if (FrameStorage::featureRowBytes.load() != initial)
+                    throw std::runtime_error("Tracking cache retained after shutdown");
+            }
+            return 0;
+        }
         if (!GlobalVisualLocalizer::Initialize(resources, error)) throw std::runtime_error(error);
         memory("localizer-ready");
         {
@@ -1361,6 +1420,12 @@ int wmain(int argumentCount, wchar_t** arguments) {
                 memory("subset-released");
             }
             source.Release(); memory("source-released"); return 0;
+        } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
+    }
+    if (argumentCount == 7 && std::wstring(arguments[1]) == L"--tracking-memory") {
+        try {
+            return MeasureMinimapMemory(arguments[2], arguments[3], L"tracking", std::stoi(arguments[4]),
+                Coordinate{std::stod(arguments[5]), std::stod(arguments[6])});
         } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
     }
     if (argumentCount == 5 && std::wstring(arguments[1]) == L"--minimap-memory")

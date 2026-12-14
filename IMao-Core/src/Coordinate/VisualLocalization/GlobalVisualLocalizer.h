@@ -100,6 +100,7 @@ struct VisualLocalizationResult {
 #ifdef IMAO_VISUAL_REGRESSION
     std::uint64_t recoveryPairs = 0;
     std::optional<std::uint64_t> recoveryCycles;
+    double replayScoringMs = 0.0, replayGroupingMs = 0.0;
     bool replayCompleted = false;
 #endif
 };
@@ -153,8 +154,9 @@ public:
     static std::string_view QualityName(VisualLocalizationQuality quality);
 };
 
-// Owned by one background probe thread. Separate FLANN/cache state prevents
-// a local revalidation from holding the global runtime's coordination mutex.
+// One background probe thread. Bind to this snapshot's engine once.
+// Track uses stack-local scratch and immutable subsets from a synchronized
+// cache. It never holds the runtime coordination mutex during revalidation.
 class VisualTrackingContext {
 public:
  explicit VisualTrackingContext(std::shared_ptr<const RuntimeFeatureResources> resources);
