@@ -477,6 +477,53 @@ public:
     // One OCR observation is projected into every approved scene. Try all
     // those small windows before paying for vocabulary retrieval and a full
     // page. A floor scope or multiple competing readings use the normal path.
+    VisualLocalizationCandidate VerifyWindow(const cv::Mat& normalized, const ImageFeatureData& features,
+        const VisualMapHint& hint, const std::vector<VisualMapHint>& hints, MatchedRows& matched,
+        std::vector<uint32_t>& rows, const std::function<bool()>& interrupted) const {
+        const auto& tiles = resources_->visualIndex.tiles;
+        const double scale = Scene::MinimapScale(hint.sceneId);
+        // Quantize the shortlist only. Adjacent reads can reuse cached
+        // feature rows, and each new image still supplies its own fit.
+        const double x = std::round(hint.mapCoordinate.x / 32) * 32;
+        const double y = std::round(hint.mapCoordinate.y / 32) * 32;
+        const double radius = kMinimapTerrainRadius * scale + 48;
+        rows.clear();
+        for (const auto index : tileGroups_.InScene(hint.sceneId)) {
+            const auto& tile = tiles[index];
+            if (tile.minX > x + radius || tile.maxX < x - radius ||
+                tile.minY > y + radius || tile.maxY < y - radius) continue;
+            resources_->VisitTileRows(index, [&](uint32_t row) {
+                const auto& point = resources_->map.imgKeypoints.at(row).pt;
+                if (std::abs(point.x - x) <= radius && std::abs(point.y - y) <= radius)
+                    rows.push_back(row);
+            });
+        }
+        if (rows.size() < 8) return {};
+        std::sort(rows.begin(), rows.end());
+        rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+        if (rows.size() < 8) return {};
+        auto candidate = VerifyRows(rows, features, normalized.size(),
+            hint.sceneId, 0.0, hints, interrupted, matched);
+        RefineIfWeak(candidate, normalized, features, hint.sceneId,
+            scale, matched, interrupted);
+        return candidate;
+    }
+
+    VisualLocalizationCandidate ProbeRegion(const cv::Mat& normalized, const ImageFeatureData& features,
+        const VisualMapHint& hint, std::chrono::steady_clock::time_point deadline) const {
+        if (normalized.empty() || features.imgDescriptors.rows < 8 ||
+            !Scene::IsRuntimeApproved(hint.sceneId)) return {};
+        MatchedRows matched;
+        matched.scratch.streamSmallQueries = true;
+        std::vector<uint32_t> rows;
+        const auto expired = [deadline] { return std::chrono::steady_clock::now() >= deadline; };
+        try {
+            auto candidate = VerifyWindow(normalized, features, hint, {hint}, matched, rows, expired);
+            if (!expired()) return candidate;
+        } catch (const SearchInterrupted&) {}
+        return {};
+    }
+
     std::optional<VisualLocalizationCandidate> CheckReadoutWindows(
         const VisualLocalizationRequest& request, MatchedRows& matched,
         const std::function<bool()>& interrupted) const {
@@ -496,34 +543,10 @@ public:
 
         std::optional<VisualLocalizationCandidate> best;
         std::vector<uint32_t> rows;
-        const auto& tiles = resources_->visualIndex.tiles;
         for (const auto& hint : hints) {
             if (interrupted && interrupted()) throw SearchInterrupted{};
-            const double scale = Scene::MinimapScale(hint.sceneId);
-            // Quantize the shortlist only. Adjacent reads can reuse cached
-            // feature rows, and each new image still supplies its own fit.
-            const double x = std::round(hint.mapCoordinate.x / 32) * 32;
-            const double y = std::round(hint.mapCoordinate.y / 32) * 32;
-            const double radius = kMinimapTerrainRadius * scale + 48;
-            rows.clear();
-            for (const auto index : tileGroups_.InScene(hint.sceneId)) {
-                const auto& tile = tiles[index];
-                if (tile.minX > x + radius || tile.maxX < x - radius ||
-                    tile.minY > y + radius || tile.maxY < y - radius) continue;
-                resources_->VisitTileRows(index, [&](uint32_t row) {
-                    const auto& point = resources_->map.imgKeypoints.at(row).pt;
-                    if (std::abs(point.x - x) <= radius && std::abs(point.y - y) <= radius)
-                        rows.push_back(row);
-                });
-            }
-            if (rows.size() < 8) continue;
-            std::sort(rows.begin(), rows.end());
-            rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
-            if (rows.size() < 8) continue;
-            auto candidate = VerifyRows(rows, request.minimapFeatures, request.normalizedMinimap.size(),
-                hint.sceneId, 0.0, hints, interrupted, matched);
-            RefineIfWeak(candidate, request.normalizedMinimap, request.minimapFeatures, hint.sceneId,
-                scale, matched, interrupted);
+            auto candidate = VerifyWindow(request.normalizedMinimap, request.minimapFeatures,
+                hint, hints, matched, rows, interrupted);
             if (!HasReacquisitionSupport(candidate.affineEstimated, candidate.inlierCount,
                     candidate.inlierRatio, candidate.coveredQuadrants)) continue;
             if (best || candidate.quality == VisualLocalizationQuality::Rejected ||
@@ -1136,6 +1159,11 @@ public:
         return true;
     }
 
+    std::shared_ptr<const VisualLocalizationEngine> ActiveEngine() const {
+        std::scoped_lock lock(mutex_);
+        return ready_ ? engine_ : nullptr;
+    }
+
     std::shared_ptr<const VisualLocalizationEngine> TrackingEngine(
         const std::shared_ptr<const RuntimeFeatureResources>& resources) const {
         {
@@ -1364,6 +1392,14 @@ VisualLocalizationResult GlobalVisualLocalizer::LocateForDiagnostics(
     if (!resources || !resources->visualIndexReady) return {};
     VisualLocalizationEngine engine(std::move(resources));
     return engine.Locate(request);
+}
+
+VisualLocalizationCandidate GlobalVisualLocalizer::ProbeRegion(const cv::Mat& normalized,
+    const ImageFeatureData& features, const VisualMapHint& hint) {
+    FrameStorage::Scope origin(FrameStorage::Origin::MinimapMatch);
+    auto engine = Runtime().ActiveEngine();
+    return engine ? engine->ProbeRegion(normalized, features, hint,
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(20)) : VisualLocalizationCandidate{};
 }
 
 bool GlobalVisualLocalizer::TrackLocal(const cv::Mat& normalizedMinimap,

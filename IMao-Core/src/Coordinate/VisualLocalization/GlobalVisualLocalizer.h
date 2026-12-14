@@ -135,6 +135,10 @@ public:
         std::shared_ptr<const RuntimeFeatureResources> resources,
         const VisualLocalizationRequest& request);
 
+    // Bounded terrain check on the map-named plane. Never sufficient for publication alone.
+    static VisualLocalizationCandidate ProbeRegion(const cv::Mat& normalized,
+        const ImageFeatureData& features, const VisualMapHint& hint);
+
     // Freeze a scale calibrated by an independently verified acquisition for
     // the whole local-tracking interval; do not update it from each local fit.
     static bool TrackLocal(const cv::Mat& normalizedMinimap,

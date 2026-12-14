@@ -1,5 +1,6 @@
 #pragma once
 #include "App/VisualRecoveryHints.h"
+#include "App/RegionRecovery.h"
 #include "Coordinate/VisualLocalization/GlobalVisualLocalizer.h"
 #include "Coordinate/VisualLocalization/CoarseSearchCoverage.h"
 #include <array>
@@ -7,6 +8,53 @@
 inline void TestVisualRecoveryHints(void (*check)(bool, const std::string&)) {
     using namespace std::chrono_literals;
     const auto start = VisualRecoveryHints::Clock::now();
+    // On the live transition the big map named Darkplain without a player arrow.
+    // Neither the OCR text nor a single valid fit may establish this first fix.
+    RegionRecovery region;
+    const VisualMapHint location{7, {1750.63, 912.53}};
+    VisualLocalizationCandidate fit;
+    fit.sceneId = 7; fit.mapCenter = location.mapCoordinate;
+    fit.affineEstimated = fit.scaleWithinExpectedRange = true;
+    fit.quality = VisualLocalizationQuality::Marginal;
+    fit.inlierCount = 8; fit.inlierRatio = .7; fit.coveredQuadrants = 3;
+    fit.medianReprojectionError = 1.1;
+    check(!region.Offer({1, 1, start, location}, start), "text does not name a new plane");
+    region.Name(7, start);
+    check(region.Offer({1, 1, start, location}, start) && region.Take(1, 2, start, start) &&
+        !region.Verify(fit, start) && !region.Verify(fit, start), "one visual capture cannot publish twice");
+    check(!region.Offer({1, 1, start, location}, start+200ms) &&
+        !region.Take(1, 3, start+200ms, start+200ms), "do not reuse a readout on another image");
+    const auto follow = [&](RegionRecovery& r, int epoch, int frame, auto at, auto c, auto prior) {
+        return r.Offer({static_cast<uint64_t>(epoch), static_cast<uint64_t>(frame), at, prior}, at) &&
+            r.Take(epoch, frame, at, at) && r.Verify(c, at);
+    };
+    auto second = region;
+    check(follow(second, 1, 3, start+200ms, fit, location), "paired fresh OCR and independent terrain can acquire");
+    for (int i = 0; i < 7; ++i) {
+        auto weak = fit;
+        if (i == 0) weak.inlierCount = 7;
+        if (i == 1) weak.coveredQuadrants = 2;
+        if (i == 2) weak.affineEstimated = false;
+        if (i == 3) weak.medianReprojectionError = 1.6;
+        if (i == 4) weak.mapCenter.x += 9;
+        if (i == 5) weak.sceneId = 1;
+        if (i == 6) weak.inlierRatio = .49;
+        auto test = region;
+        check(!follow(test, 1, 3, start+200ms, weak, location) &&
+            test.Offer({1, 4, start+400ms, location}, start+400ms) &&
+            !test.Take(1, 4, start+400ms, start+400ms) &&
+            !follow(test, 1, 5, start+550ms, fit, location),
+            "insufficient support breaks the streak and backs off for global search");
+    }
+    auto moved = location; moved.mapCoordinate.y += 9;
+    for (int i = 0; i < 6; ++i) {
+        auto test = region;
+        if (i == 0) test.BreakSequence();
+        if (i == 1) test.Name(1, start);
+        check(!follow(test, i == 2 ? 2 : 1, 3, start + (i == 3 ? 800ms : i == 4 ? 61s : 200ms),
+            fit, i == 5 ? moved : location), "discontinuous evidence cannot establish a position");
+    }
+
     VisualRecoveryHints policy;
     policy.SetEpoch(1, 4);
     policy.Submitted(1, "1/cave/A", true);

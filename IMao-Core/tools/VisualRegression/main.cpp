@@ -12,6 +12,7 @@
 #include "Feature/Match/OwnedFlannMatcher.h"
 #include "App/MapUiVisualDetector.h"
 #include "App/MinimapResumePolicy.h"
+#include "App/RegionRecovery.h"
 #include "Coordinate/locationCalculator/MapCoordinate.h"
 #include "Feature/CandidateFeaturePack.h"
 #include "Feature/KuroTileFeaturePack.h"
@@ -1551,6 +1552,7 @@ int wmain(int argumentCount, wchar_t** arguments) {
     // candidate, not a one-frame position.  Only a current OCR-bounded result
     // may publish immediately; all other global candidates need a consistent
     // next frame.
+    std::unordered_map<std::string, RegionRecovery> regions;
     std::unordered_map<std::string, PendingMarginal> pendingConfirmations;
     nlohmann::json samples = nlohmann::json::array();
     std::uint64_t frameId = 0;
@@ -1633,6 +1635,31 @@ int wmain(int argumentCount, wchar_t** arguments) {
                     MapCoordinate::IdentifyCoorToImgMapCoord(worldCoordinate, hintSceneId) });
             }
             request.requireOcrHint = true;
+        }
+        nlohmann::json regionProbe;
+        if (sample.contains("namedRegion")) {
+            const auto id = sample.at("namedRegion").get<int>();
+            const auto prior = std::find_if(request.ocrHints.begin(), request.ocrHints.end(),
+                [id](const auto& h) { return h.sceneId == id; });
+            if (prior == request.ocrHints.end()) {
+                std::cerr << "No projection on the named plane at frame " << frameId << '\n';
+                GlobalVisualLocalizer::Shutdown(); return 1;
+            }
+            auto [it, inserted] = regions.try_emplace(sample.at("session").get<std::string>());
+            auto& probe = it->second;
+            const auto at = RegionRecovery::Clock::time_point{} + std::chrono::milliseconds(frameId * 400);
+            if (inserted) probe.Name(id, at);
+            if (!probe.Offer({1, frameId, at, *prior}, at) || !probe.Take(1, frameId, at, at)) {
+                std::cerr << "Region probe not scheduled at frame " << frameId << '\n';
+                GlobalVisualLocalizer::Shutdown(); return 1;
+            }
+            const auto started = RegionRecovery::Clock::now();
+            const auto match = GlobalVisualLocalizer::ProbeRegion(normalized, features, *prior);
+            const auto elapsed = RegionRecovery::Clock::now() - started;
+            regionProbe = {{"matched", RegionRecovery::Supported(match, *prior)},
+                {"confirmed", probe.Verify(match, at + elapsed)}, {"inliers", match.inlierCount},
+                {"x", match.mapCenter.x}, {"y", match.mapCenter.y},
+                {"ms", std::chrono::duration<double, std::milli>(elapsed).count()}};
         }
         if (sample.value("cancelBeforeSubmit", false)) {
             auto obsolete = request;
@@ -1806,7 +1833,7 @@ int wmain(int argumentCount, wchar_t** arguments) {
             {"minimapTemporalMaskApplied", minimapDiagnostics.temporalMaskApplied},
             {"verificationMilliseconds", result.verificationMilliseconds},
             {"coarseCandidateCount", result.coarseCandidateCount},
-            {"usedReadoutWindow", result.usedReadoutWindow},
+            {"usedReadoutWindow", result.usedReadoutWindow}, {"regionProbe",regionProbe},
             {"bestMutualMatchCount", result.bestMutualMatchCount},
             {"bestInlierCount", result.bestInlierCount},
             {"bestObservedScale", result.bestObservedScale},

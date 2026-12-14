@@ -18,6 +18,7 @@
 #include "../Runtime/LayeredMapState.h"
 #include "ReadoutVisualWorker.h"
 #include "VisualRecoveryHints.h"
+#include "RegionRecovery.h"
 #include "../Coordinate/IdentifyWorldCoordinates/CoordinateHandoff.h"
 #include "..\Coordinate\IdentifyWorldCoordinates\CoordinateTrust.h"
 #include "..\Coordinate\VisualLocalization\GlobalVisualLocalizer.h"
@@ -340,6 +341,7 @@ private:
 	std::uint64_t activeVisualRequestId = 0;
 	std::uint64_t visualHintVersion = 0;
     VisualRecoveryHints visualRecoveryHints;
+    RegionRecovery regionRecovery;
 	std::vector<VisualMapHint> latestOcrHints;
 	CoordinateRecoveryController::Clock::time_point lastVisualSubmitAt{};
 	// Confirming the current position from the map's own pixels costs tens of milliseconds,

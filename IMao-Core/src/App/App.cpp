@@ -1751,6 +1751,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 			candidate.quality = VisualLocalizationQuality::Marginal;
 		}
 		if (playerCurrentSceneId && playerCurrentSceneId != candidate.sceneId) FrameStorage::Mark("scene-change");
+        regionRecovery = {};
 		playerCurrentSceneId = candidate.sceneId;
 		lastTrustedConfirmAt = now;
 		// Independent fixes are the ones that compared the minimap against the map itself: a global
@@ -1913,6 +1914,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
             ocrResult.capturedAt >= lastPositionCapturedAt &&
             coordinateHandoff.FreshReadout(ocrResult.frameId, ocrResult.capturedAt, consumedAt)) {
 			ocrRequestInFlight.reset();
+            bool offeredRegion = false;
             std::vector<VisualMapHint> nextOcrHints;
             nextOcrHints.reserve(ocrResult.candidates.size() * Scene::sceneIds.size());
             if (ocrResult.candidates.empty()) { ocrCoordinateGate.Reset(); coordinateHandoff.BreakReadoutStreak(); }
@@ -2043,6 +2045,16 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 						const auto chosen = coordinateTrust.Choose(coordinateTrust.Scene(), trustCandidates,
 							std::chrono::duration<double>(ocrResult.capturedAt.time_since_epoch()).count());
 						if (!chosen.has_value()) {
+                            // A new plane can have no reachable position on record. A raw
+                            // reading is still a useful search centre, never a fix by itself.
+                            if (!currentLock && !playerCurrentSceneId && candidate->correction.empty() &&
+                                candidate->modelScore >= 0.95f && std::count_if(ordered.begin(), ordered.end(),
+                                    [](const auto* c) { return c->correction.empty() && c->modelScore >= 0.75f; }) == 1) {
+                                const auto plane = coordinateTrust.Scene();
+                                offeredRegion = regionRecovery.Offer({coordinateUiGeneration, ocrResult.frameId,
+                                    ocrResult.capturedAt, {plane, MapCoordinate::IdentifyCoorToImgMapCoord(
+                                        candidate->Position(), plane)}}, consumedAt);
+                            }
 							Diagnostics::Record("coordinate-publish-rejected", "reason=not-reachable scene=" +
 								std::to_string(coordinateTrust.Scene()) + " world=" + world);
 							break;
@@ -2136,6 +2148,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 					break;
 				}
 			}
+            if (!offeredRegion) regionRecovery.BreakSequence();
 		}
 		else {
 			Diagnostics::Record("ocr-search-prior-stale", "request=" + std::to_string(ocrResult.requestId) +
@@ -2662,6 +2675,31 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 			outMinMapRadius = minimapCrop.Radius();
 			co_return true;
 		}
+        // Do not wait for a global page or consume its retry budget. A failed
+        // named-plane check leaves the worker, hints and confirmations intact.
+        if (minimapFeaturesReady && playerCurrentSceneId == 0 && !globalVisualConfirmation.Pending()) {
+            const auto start = RegionRecovery::Clock::now();
+            if (const auto hint = regionRecovery.Take(coordinateUiGeneration, snapshotFrameId, snapshotCapturedAt, start)) {
+                const auto match = GlobalVisualLocalizer::ProbeRegion(normalizedMinimap, minMapFeatureData, *hint);
+                const auto checkedAt = RegionRecovery::Clock::now();
+                const bool confirmed = regionRecovery.Verify(match, checkedAt);
+                const bool adopted = confirmed && commitVisualPosition(match, true, false, true,
+                    snapshotCapturedAt, snapshotFrameId, CoordinateHandoff::VisualSource::Global);
+                Diagnostics::Record("region-terrain-check", "frame=" + std::to_string(snapshotFrameId) +
+                    " scene=" + std::to_string(hint->sceneId) + " inliers=" + std::to_string(match.inlierCount) +
+                    " supported=" + std::to_string(RegionRecovery::Supported(match, *hint)) +
+                    " confirmed=" + std::to_string(confirmed) + " adopted=" + std::to_string(adopted) +
+                    " ms=" + std::to_string(std::chrono::duration<double, std::milli>(checkedAt-start).count()));
+                if (adopted) {
+                    GlobalVisualLocalizer::CancelPending();
+                    visualRequestInFlight.reset();
+                    activeVisualRequestId = 0;
+                    outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
+                    outMinMapRadius = minimapCrop.Radius();
+                    co_return true;
+                }
+            }
+        }
 		if (tryResumeHint()) {
 			outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
 			outMinMapRadius = minimapCrop.Radius();
@@ -2862,6 +2900,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 }
 
 void App::SuspendPlayerLocationForMapTransition() {
+    regionRecovery.BreakSequence();
     readoutVisualAnchor.reset();
     readoutVisualWorker.Cancel();
     LayeredMap::CancelPending();
@@ -2935,6 +2974,7 @@ void App::PrepareMinimapResumeHints(CoordinateRecoveryController::Clock::time_po
 }
 
 void App::BeginMinimapReacquisition() {
+    regionRecovery.BreakSequence();
     readoutVisualAnchor.reset();
     readoutVisualWorker.Cancel();
     LayeredMap::CancelPending();
@@ -2962,6 +3002,7 @@ void App::BeginMinimapReacquisition() {
 }
 
 void App::BeginMapViewportSession() {
+    regionRecovery = {};
 	bigMapSolvePending = true;   // the player just opened the big map
 	ResetMapViewport();
 	// A new session starts with no evidence behind it: the previous session's fix must not keep a map
@@ -3130,6 +3171,7 @@ void App::CommitMapViewportResult(const MapViewportLocalizationResult& result,
 		}
 		else {
 			coordinateTrust.NoteBigMapRegion(sceneId);
+            regionRecovery.Name(sceneId, RegionRecovery::Clock::now());
 			Diagnostics::Record("coordinate-region-confirmed", "source=big-map scene=" +
 				std::to_string(sceneId) + " world=unknown position=no-player-arrow");
 		}
