@@ -20,22 +20,29 @@ public:
         return found == scenes.end() ? empty : found->second;
     }
 
-    void Add(int scene, Group group) {
+    bool Add(int scene, const Group& group) {
         std::scoped_lock lock(mutex);
         const auto found = scenes.find(scene);
-        auto next = std::make_shared<Groups>(found == scenes.end() ? Groups{} : *found->second);
-        if (std::any_of(next->begin(), next->end(), [&](const Group& item) { return item.nameId == group.nameId; })) return;
-        next->push_back(std::move(group));
+        const auto& before = found == scenes.end() ? empty : found->second;
+        if (std::any_of(before->begin(), before->end(), [&](const Group& item) { return item.nameId == group.nameId; })) return false;
+        auto next = std::make_shared<Groups>(*before);
+        next->push_back(group);
         scenes[scene] = std::move(next);
+        return true;
     }
 
-    void Remove(const std::string& name) {
+    bool Remove(const std::string& name) {
         std::scoped_lock lock(mutex);
+        bool changed = false;
         for (auto& [scene, current] : scenes) {
+            const auto found = std::find_if(current->begin(), current->end(), [&](const Group& item) { return item.nameId == name; });
+            if (found == current->end()) continue;
             auto next = std::make_shared<Groups>(*current);
-            std::erase_if(*next, [&](const Group& item) { return item.nameId == name; });
+            next->erase(next->begin() + (found - current->begin()));
             current = std::move(next);
+            changed = true;
         }
+        return changed;
     }
 
 private:

@@ -473,6 +473,17 @@ GamepadCursorTargets::View ReadCursorTargets(const GamepadContextRead& current) 
     for (int attempt=0;attempt<2;++attempt) {
         const auto frame = geometry.Read();
         if (!frame || !frame->capture || !frame->evidence.frameValid || !GamepadCursorTargets::FreshFrame(frame->evidence)) {
+            const auto now = GamepadCursorTargets::Clock::now();
+            auto age = [now](auto at) { return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now - at).count()); };
+            std::string reason = !frame ? "missing" : !frame->capture ? "no-capture" :
+                !frame->evidence.frameValid ? "unconfirmed" : "expired";
+            if (frame) {
+                const auto& e = frame->evidence;
+                reason += " sourceMs=" + age(e.sourceAt) + " captureMs=" + age(e.captureAt) +
+                    " presentedMs=" + age(e.presentedAt) + " filterChanged=" +
+                    std::to_string(e.binding.filterRevision != DrawItemBase::MarkerFilterRevision());
+            }
+            StructuredLogger::Record("info", "gamepad", "map-cursor-unavailable", reason);
             targets.Clear("地图显示帧已过期或定位尚未确认"); return read(ReadGamepadContext());
         }
         const auto detection = cursorCache.Read(frame->capture);
@@ -852,13 +863,15 @@ bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shoul
             return true;
         }
         if (type == "setItems") {
-            MapToolsBridge::Shared().InvalidateCanvas("筛选已变化，本次圈选已取消");
+            const auto before = DrawItemBase::MarkerFilterRevision();
             if (command.contains("add")) {
                 for (const auto& value : command.at("add")) AddItem(value.get<std::string>().c_str());
             }
             if (command.contains("remove")) {
                 for (const auto& value : command.at("remove")) ClearItem(value.get<std::string>().c_str());
             }
+            if (before != DrawItemBase::MarkerFilterRevision())
+                MapToolsBridge::Shared().InvalidateCanvas("筛选已变化，本次圈选已取消");
             SendAck(events, command, true, "筛选项已更新");
             return true;
         }

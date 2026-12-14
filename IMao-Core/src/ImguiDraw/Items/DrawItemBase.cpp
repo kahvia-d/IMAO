@@ -292,10 +292,8 @@ void DrawItemBase::AddItemDataFromJson(string itemId) {
             if (!catalog) continue;
             for (const auto& group : catalog->groups) {
                 if (group.items.nameId != itemId) continue;
-                auto selected = group.items;
                 std::scoped_lock filterLock(nearbyOperationMutex);
-                selectedItems.Add(sceneId, std::move(selected));
-                ++markerFilterRevision;
+                if (selectedItems.Add(sceneId, group.items)) ++markerFilterRevision;
             }
         }
     }
@@ -307,8 +305,7 @@ void DrawItemBase::AddItemDataFromJson(string itemId) {
 
 void DrawItemBase::ClearItemData(string itemId) {
     std::scoped_lock filterLock(nearbyOperationMutex);
-    selectedItems.Remove(itemId);
-    ++markerFilterRevision;
+    if (selectedItems.Remove(itemId)) ++markerFilterRevision;
 }
 
 void DrawItemBase::RenderPointCircle(ImTextureID texture, ImVec2 position,float radius,float transparency, ImColor circleColor) {

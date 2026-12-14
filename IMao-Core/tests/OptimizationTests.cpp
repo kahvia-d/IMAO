@@ -1229,6 +1229,11 @@ void TestRuntimeDataSafety() {
         items.Add(scene, {"shared", {1, 2}});
         Expect(items.Read(scene)->size() == 1, "repeated selection must not duplicate any scene");
     }
+    const auto attached = items.Read(3);
+    Expect(!items.Add(3, {"shared", {1, 2}}) && !items.Remove("absent") && items.Read(3) == attached,
+        "filter replay on reattach must not invalidate the last painted cursor or replace scene snapshots");
+    Expect(items.Add(3, {"other", {3}}) && items.Remove("other") && !items.Remove("other"),
+        "only genuine changes may advance the map filter revision");
     const auto inFlight = items.Read(3);
     items.Remove("shared");
     Expect(inFlight->size() == 1 && inFlight->front().points.size() == 2,
