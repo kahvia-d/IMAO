@@ -64,7 +64,8 @@ if (-not ($runtimeOptions.PSObject.Properties.Name -contains 'includedFrameworks
         "dotnet build IMao-WinUI\IMao-WinUI.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -t:Rebuild")
 }
 
-foreach ($file in 'IMao-GameServices.exe','IMao-GameServices.dll','IMao-GameServices.deps.json','IMao-GameServices.runtimeconfig.json','resources.pri') {
+$requiredRootFiles = @('IMao-GameServices.exe','IMao-GameServices.dll','IMao-GameServices.deps.json','IMao-GameServices.runtimeconfig.json','resources.pri')
+foreach ($file in $requiredRootFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $binaryRoot $file) -PathType Leaf)) { throw "missing $file in $binaryRoot" }
 }
 $serviceRuntime = (Get-Content -LiteralPath (Join-Path $binaryRoot 'IMao-GameServices.runtimeconfig.json') -Raw -Encoding UTF8 | ConvertFrom-Json).runtimeOptions
@@ -101,7 +102,19 @@ foreach ($sub in @('Styles', 'Views', '.kuro-bridge')) {
 foreach ($entry in $syncCandidates) {
     $relPath = $entry.FullName.Substring($binaryRoot.Length).TrimStart('\', '/')
     $destination = Join-Path $RunRoot $relPath
-    if (-not (Test-Path -LiteralPath $destination)) { continue }
+    if (-not (Test-Path -LiteralPath $destination)) {
+        # Upgrading a tree created before the service split needs new files.
+        # Keep optional tools from incremental build directories out of the tree.
+        if ($relPath -notin $requiredRootFiles) { continue }
+        if (-not $DryRun) { Copy-Item -LiteralPath $entry.FullName -Destination $destination -ErrorAction Stop }
+        [void]$copied.Add([pscustomobject]@{
+                Name = $relPath
+                From = 'new'
+                To = $entry.LastWriteTime.ToString('MM-dd HH:mm:ss')
+                Size = ('0 -> {0}' -f $entry.Length)
+            })
+        continue
+    }
     $existing = Get-Item -LiteralPath $destination -Force
     if ($entry.Length -eq $existing.Length -and
         (Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256).Hash -eq
