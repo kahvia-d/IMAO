@@ -74,6 +74,8 @@ public sealed partial class FunctionPage : Page
         routePageLifetime = new();
         coreHost.RoutePlanningChanged -= CoreHost_RoutePlanningChanged;
         coreHost.RoutePlanningChanged += CoreHost_RoutePlanningChanged;
+        DesktopPageActivity.Changed -= RefreshVisibleRoutes;
+        DesktopPageActivity.Changed += RefreshVisibleRoutes;
         RenderRouteState(coreHost.RoutePlanning);
         // The list is the one thing here the core does not push on its own: ask for it, so reopening the
         // page after changing routes in the game shows the current rows.
@@ -86,13 +88,22 @@ public sealed partial class FunctionPage : Page
         ResetRoutePointer();
         draggedRoutes = null;
         ClearRouteDragFeedback();
+        DesktopPageActivity.Changed -= RefreshVisibleRoutes;
         coreHost.RoutePlanningChanged -= CoreHost_RoutePlanningChanged;
         routePageLifetime?.Cancel();
         routePageLifetime?.Dispose();
         routePageLifetime = null;
     }
 
-    private void CoreHost_RoutePlanningChanged(object? sender, RoutePlanningState state) => RenderRouteState(state);
+    private void RefreshVisibleRoutes()
+    {
+        if (DesktopPageActivity.Active) RenderRouteState(coreHost.RoutePlanning);
+    }
+
+    private void CoreHost_RoutePlanningChanged(object? sender, RoutePlanningState state)
+    {
+        if (DesktopPageActivity.Active) RenderRouteState(state);
+    }
 
     private void RenderRouteState(RoutePlanningState state, bool applySortedRows = false)
     {

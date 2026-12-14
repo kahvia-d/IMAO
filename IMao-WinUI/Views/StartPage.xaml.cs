@@ -70,25 +70,37 @@ public sealed partial class StartPage : Page
             coreHost.RoutePlanningChanged += CoreHost_RoutePlanningChanged;
             coreHost.PropertyChanged += CoreHost_PropertyChanged;
             coreHost.MarkerEvent += CoreHost_MarkerEvent;
+            DesktopPageActivity.Changed += OnActivityChanged;
             subscribed = true;
         }
         lastCompletionSignature = "";
         ++loadGeneration;
         progressSnapshot = null;
         progressReadError = "";
-        progressTimer.Start();
-        RequestProgressRefresh(force: true);
-        UpdateCoreStatus(coreHost.Status);
-        RenderRoute(coreHost.RoutePlanning);
-        UpdateAccountSummary();
-        _ = EnsureRegionalCompletionLoadedAsync();
+        OnActivityChanged();
         await coreHost.EnsureStartedAsync();
-        if (IsLoaded)
+        if (IsLoaded && DesktopPageActivity.Active)
         {
             UpdateCoreStatus(coreHost.Status);
             UpdateAccountSummary();
             RefreshRegionalCompletionUI(force: false);
         }
+    }
+
+    private void OnActivityChanged()
+    {
+        if (!DesktopPageActivity.Active)
+        {
+            ++loadGeneration;
+            progressTimer.Stop();
+            return;
+        }
+        progressTimer.Start();
+        UpdateCoreStatus(coreHost.Status);
+        RenderRoute(coreHost.RoutePlanning);
+        UpdateAccountSummary();
+        RequestProgressRefresh(force: true);
+        _ = EnsureRegionalCompletionLoadedAsync();
     }
 
     private void StartPage_Unloaded(object sender, RoutedEventArgs e)
@@ -100,6 +112,7 @@ public sealed partial class StartPage : Page
         coreHost.RoutePlanningChanged -= CoreHost_RoutePlanningChanged;
         coreHost.PropertyChanged -= CoreHost_PropertyChanged;
         coreHost.MarkerEvent -= CoreHost_MarkerEvent;
+        DesktopPageActivity.Changed -= OnActivityChanged;
         subscribed = false;
     }
 
@@ -143,21 +156,21 @@ public sealed partial class StartPage : Page
 
     private void CoreHost_StatusChanged(object? sender, CoreRuntimeStatus status)
     {
-        if (!IsLoaded) return;
+        if (!IsLoaded || !DesktopPageActivity.Active) return;
         UpdateCoreStatus(status);
         // 进度由独立的后台缓存刷新，不在 200ms 核心心跳中读取文件。
     }
 
     private void CoreHost_RoutePlanningChanged(object? sender, RoutePlanningState state)
     {
-        if (!IsLoaded) return;
+        if (!IsLoaded || !DesktopPageActivity.Active) return;
         RenderRoute(state);
     }
 
     private void CoreHost_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (!IsLoaded) return;
-        UpdateAccountSummary();
+        if (DesktopPageActivity.Active) UpdateAccountSummary();
         if (e.PropertyName is nameof(CoreHostService.ActiveLocalAccount) or nameof(CoreHostService.LedgerCatalog))
         {
             ++loadGeneration;
@@ -180,7 +193,7 @@ public sealed partial class StartPage : Page
 
     private async void RequestProgressRefresh(bool force = false)
     {
-        if (!IsLoaded) return;
+        if (!IsLoaded || !DesktopPageActivity.Active) return;
         progressReadPending = true;
         progressForcePending |= force;
         if (progressReadRunning) return;
@@ -188,7 +201,7 @@ public sealed partial class StartPage : Page
         try
         {
             // Coalesce ticks/events and never allow an earlier account read to overwrite a newer one.
-            while (IsLoaded && progressReadPending)
+            while (IsLoaded && DesktopPageActivity.Active && progressReadPending)
             {
                 progressReadPending = false;
                 bool forceRead = progressForcePending;
@@ -198,7 +211,7 @@ public sealed partial class StartPage : Page
                 try
                 {
                     var snapshot = await progressReader.ReadAsync(path, forceRead);
-                    if (!IsLoaded) break;
+                    if (!IsLoaded || !DesktopPageActivity.Active) break;
                     if (generation != loadGeneration || path != ActiveProgressPath())
                     {
                         progressReadPending = true;
@@ -341,7 +354,7 @@ public sealed partial class StartPage : Page
     // 根据当前选中的国度、子地区与当前记录本刷新完成度看板（具有幂等签名守卫，防止无变化时重建 UI）
     private void RefreshRegionalCompletionUI(bool force)
     {
-        if (loadedIndex is null || !IsLoaded) return;
+        if (loadedIndex is null || !IsLoaded || !DesktopPageActivity.Active) return;
 
         var completedKeys = progressSnapshot?.CompletedKeys;
         string activeLedgerId = coreHost.LedgerCatalog?.ActiveId ?? coreHost.ActiveLocalAccount?.Id ?? "default";

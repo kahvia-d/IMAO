@@ -37,6 +37,7 @@ public partial class App : Application
             var scroll = new ScrollViewer { Content = page };
             window.Content = scroll;
             window.AppWindow.Resize(new Windows.Graphics.SizeInt32(1050, 900));
+            DesktopPageActivity.Observe(window);
             window.Activate();
             string Text(string name) => ((TextBlock)page.FindName(name)).Text;
             void Country(string id) => typeof(StartPage).GetMethod("CountryTab_Click", BindingFlags.NonPublic | BindingFlags.Instance)!
@@ -47,6 +48,24 @@ public partial class App : Application
                 Check(condition(), "expected page state arrived");
             }
             await Until(() => Text("SelectedRegionFractionText") == "已收集 1 / 1");
+            if (Environment.GetCommandLineArgs().Contains("--test-minimize"))
+            {
+                var progressTimer=(DispatcherTimer)typeof(StartPage).GetField("progressTimer", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(page)!;
+                var presenter=(Microsoft.UI.Windowing.OverlappedPresenter)window.AppWindow.Presenter;
+                presenter.Minimize();
+                await Until(()=>!progressTimer.IsEnabled && !DesktopPageActivity.Active);
+                WriteProgress("a","b");
+                core.CompletionChanged();
+                for (int i=0;i<20;i++) core.Heartbeat();
+                await Task.Delay(1100);
+                Check(page.IsLoaded && ReferenceEquals(window.Content,scroll) && Text("SelectedRegionFractionText")=="已收集 1 / 1",
+                    "minimize keeps the current page without reading progress");
+                presenter.Restore();
+                await Until(()=>progressTimer.IsEnabled && DesktopPageActivity.Active && Text("SelectedRegionFractionText")=="已收集 0 / 1");
+                Check(ReferenceEquals(window.Content,scroll),"restore refreshes the same page");
+                log.WriteLine($"ALL {checks} MINIMIZE CHECKS PASSED");
+                return;
+            }
             Country("900");
             Check(Text("SelectedRegionTitleText") == "黑海岸", "empty country title replaces previous country");
             Check(((Panel)page.FindName("SubRegionTabsPanel")).Children.Count == 0, "empty country clears old region tabs");

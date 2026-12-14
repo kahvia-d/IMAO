@@ -29,6 +29,7 @@ public sealed partial class DiagnosticsPage : Page
         {
             PerformanceView.Visibility = Visibility.Collapsed;
             DiagnosticsContent.Visibility = Visibility.Visible;
+            RefreshVisibleStatus();
             PerformanceEntry.Focus(FocusState.Programmatic);
         };
         Loaded += DiagnosticsPage_Loaded;
@@ -49,6 +50,7 @@ public sealed partial class DiagnosticsPage : Page
         {
             coreHost.StatusChanged += CoreHost_StatusChanged;
             coreHost.PropertyChanged += CoreHost_PropertyChanged;
+            DesktopPageActivity.Changed += RefreshVisibleStatus;
             subscribed = true;
         }
         UpdateStatus(coreHost.Status);
@@ -62,8 +64,11 @@ public sealed partial class DiagnosticsPage : Page
         if (!subscribed) return;
         coreHost.StatusChanged -= CoreHost_StatusChanged;
         coreHost.PropertyChanged -= CoreHost_PropertyChanged;
+        DesktopPageActivity.Changed -= RefreshVisibleStatus;
         subscribed = false;
     }
+
+    private void RefreshVisibleStatus() => UpdateStatus(coreHost.Status);
 
     private void CoreHost_StatusChanged(object? sender, CoreRuntimeStatus status)
     {
@@ -78,6 +83,7 @@ public sealed partial class DiagnosticsPage : Page
 
     private void UpdateStatus(CoreRuntimeStatus status)
     {
+        if (!DesktopPageActivity.Active || DiagnosticsContent.Visibility != Visibility.Visible) return;
         Diagnostics_StatusTitle.Text = status.DisplayState;
         Diagnostics_StatusDetail.Text = status.Message;
         Diagnostics_CoreVersion.Text = $"CoreHost：{status.CoreVersion} · 协议 v1";
@@ -94,6 +100,7 @@ public sealed partial class DiagnosticsPage : Page
 
     private void UpdateCaptureStatus(CoreRuntimeStatus status)
     {
+        if (!DesktopPageActivity.Active || DiagnosticsContent.Visibility != Visibility.Visible) return;
         DiagnosticCaptureStatus? capture = status.DiagnosticCapture;
         bool available = coreHost.IsConnected && status.CoreState is not ("faulted" or "connecting" or "stopped") && capture is not null;
         bool recording = available && capture!.State == "recording";

@@ -25,6 +25,7 @@ public sealed partial class MainWindow : WindowEx
         Title = "AppDisplayName".GetLocalized();
         // Apply before Activate/first paint, and do not let WindowEx create its own persistence file.
         RestorePlacement();
+        DesktopPageActivity.Observe(this);
         AppWindow.Changed += MainWindow_AppWindowChanged;
         AppWindow.Closing += (_, _) => RememberNormalBounds();
 

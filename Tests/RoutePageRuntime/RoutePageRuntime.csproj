@@ -34,6 +34,7 @@
     <Compile Include="../../IMao-WinUI/Views/FunctionPage.xaml.cs" Link="Views/FunctionPage.xaml.cs" />
     <Compile Include="../../IMao-WinUI/ViewModels/FunctionViewModel.cs" Link="Production/FunctionViewModel.cs" />
     <Compile Include="../../IMao-WinUI/ViewModels/UsageGuideViewModel.cs" Link="Production/UsageGuideViewModel.cs" />
+    <Compile Include="../../IMao-WinUI/Services/DesktopPageActivity.cs" Link="Production/DesktopPageActivity.cs" />
     <Compile Include="../../IMao-WinUI/Models/RoutePlanningState.cs" Link="Production/RoutePlanningState.cs" />
     <Compile Include="../../IMao-WinUI/Models/RuntimeConfiguration.cs" Link="Production/RuntimeConfiguration.cs" />
     <Compile Include="../../IMao-WinUI/Models/GamepadInput.cs" Link="Production/GamepadInput.cs" />

@@ -19,8 +19,16 @@ public sealed partial class PerformancePanel : UserControl
     {
         InitializeComponent();
         timer.Tick += (_, _) => Update();
-        Loaded += (_, _) => { if (Visibility == Visibility.Visible) Activate(); };
-        Unloaded += (_, _) => timer.Stop();
+        Loaded += (_, _) =>
+        {
+            DesktopPageActivity.Changed += OnActivityChanged;
+            if (Visibility == Visibility.Visible) Activate();
+        };
+        Unloaded += (_, _) =>
+        {
+            DesktopPageActivity.Changed -= OnActivityChanged;
+            timer.Stop();
+        };
     }
 
     internal void Activate()
@@ -30,9 +38,15 @@ public sealed partial class PerformancePanel : UserControl
         ToolStatus.Text = File.Exists(component) || File.Exists(Path.Combine(AppContext.BaseDirectory, PerformanceTrace.Tool))
             ? "已找到 PresentMon。开始采集本地游戏时会校验组件。"
             : "尚未找到 PresentMon。可在下方查看添加方法，其他指标仍可采集。";
-        Update();
+        OnActivityChanged();
         LoadReports();
-        timer.Start();
+    }
+
+    private void OnActivityChanged()
+    {
+        if (!DesktopPageActivity.Active || Visibility != Visibility.Visible) { timer.Stop(); return; }
+        Update();
+        if (PerformanceMonitor.Current != null) timer.Start();
     }
 
     private void Back_Click(object sender, RoutedEventArgs args)
