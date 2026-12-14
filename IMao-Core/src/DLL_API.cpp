@@ -1,5 +1,6 @@
 #include "DLL_API.h"
 #include "Runtime/GameCaptureTarget.h"
+#include "Runtime/CaptureApartment.h"
 #include "Runtime/RoutePlanningService.h"
 #include <iostream>
 #include"App/App.h"
@@ -72,6 +73,8 @@ struct OverlaySession {
 // attempt reports false after tearing itself down, which is what lets the caller retry with the other
 // capture method instead of reporting a core fault.
 bool RunOverlayAttempt(HWND hwnd, const RECT& clientRect, bool useGraphicsCapture, bool fallback, std::stop_token stopToken) {
+    optional<CaptureApartment> apartment;
+    if (useGraphicsCapture) apartment.emplace();
     optional<BitBltCapture> bitBltCapture;
     optional<CaptureSnapshot> graphicsCapture;
     if (useGraphicsCapture) graphicsCapture.emplace(hwnd);

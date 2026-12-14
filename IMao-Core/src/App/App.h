@@ -6,6 +6,7 @@
 #include "..\Coordinate\CoordinateStruct.h"
 #include "..\Coordinate\locationCalculator\MapCoordinate.h"
 #include "../Coordinate/locationCalculator/MinimapProjectionGeometry.h"
+#include "../Runtime/CaptureApartment.h"
 #include "..\WindowsCapture\BitBltCapture\BitBltCapture.h"
 #include "..\Coordinate\IdentifyWorldCoordinates\IdentifyWorldCoordinates.h"
 #include "..\Diagnostics\Diagnostics.h"
@@ -85,7 +86,7 @@ public:
 
 		mainThread = std::thread([this]() {
 			try {
-				winrt::init_apartment();
+				CaptureApartment apartment;
 				this->Start().get();
 			}
 			catch (const std::exception& exception) {

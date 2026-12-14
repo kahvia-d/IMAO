@@ -3,6 +3,7 @@
 #include "BrowserFrame.h"
 #include "BrowserPreview.h"
 #include "CaptureStartup.h"
+#include "CaptureApartment.h"
 #include "../Diagnostics/Diagnostics.h"
 #include "../WindowsCapture/BitBltCapture/BitBltCapture.h"
 #include "../WindowsCapture/WindowsGraphicsCapture/CaptureSnapshot.h"
@@ -47,7 +48,7 @@ GameCaptureTarget::Selection Parse(const nlohmann::json& value) {
 }
 nlohmann::json Preview(const nlohmann::json& request, bool preferGraphics) {
     const auto target=Parse(request);
-    // A fresh thread owns the Composition dispatcher and capture lifetime.
+    // Keep capture objects and the worker apartment in the same scope.
     return std::async(std::launch::async,[target,preferGraphics] {
         const auto validate = [&] {
             auto current = target;
@@ -63,7 +64,7 @@ nlohmann::json Preview(const nlohmann::json& request, bool preferGraphics) {
             cv::Mat client;
             std::optional<RECT> content;
             if (graphics) {
-                winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                CaptureApartment apartment;
                 CaptureSnapshot capture(target.window);
                 cv::Mat frame;
                 if (!capture.WaitForFirstFrame(frame,std::chrono::milliseconds(2000)) || frame.empty()) return false;

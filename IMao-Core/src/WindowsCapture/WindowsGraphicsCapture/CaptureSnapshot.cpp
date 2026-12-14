@@ -67,9 +67,10 @@ namespace
 void CaptureSnapshot::StartCaptureFromItem(winrt::GraphicsCaptureItem item)
 {
     RunCaptureStep("create-session", [&] {
-        m_capture = std::make_unique<SimpleCapture>(m_device, m_dirtyRegionVisualizer, item, m_pixelFormat);
+        m_capture = std::make_shared<SimpleCapture>(m_device, m_dirtyRegionVisualizer, item, m_pixelFormat,
+            m_compositor != nullptr);
     });
-    RunCaptureStep("create-surface", [&] {
+    if (m_compositor) RunCaptureStep("create-surface", [&] {
         auto surface = m_capture->CreateSurface(m_compositor);
         m_brush.Surface(surface);
     });
@@ -97,7 +98,7 @@ winrt::GraphicsCaptureItem CaptureSnapshot::TryStartCaptureFromWindowHandle(HWND
     return item;
 }
 
-void CaptureSnapshot::CaptureInit(HWND hwnd) {
+void CaptureSnapshot::InitializePreview() {
     // Create the DispatcherQueue that the compositor needs to run
     auto controller = util::CreateDispatcherQueueControllerForCurrentThread();
     // Initialize Composition
@@ -130,12 +131,21 @@ void CaptureSnapshot::CaptureInit(HWND hwnd) {
     shadow.Mask(m_brush);
     m_content.Shadow(shadow);
     m_root.Children().InsertAtTop(m_content);
+}
 
+void CaptureSnapshot::CaptureInit(HWND hwnd) {
+    // Recognition and browser readback consume frame-pool pixels directly.
+    // Only the optional preview needs a DispatcherQueue, composition tree,
+    // D2D dirty-region renderer and a second pair of full-size buffers.
+    char preview[8]{};
+    size_t length = 0;
+    if (getenv_s(&length, preview, sizeof(preview), "IMAO_WGC_COMPOSITION") == 0 && preview[0] == '1')
+        InitializePreview();
     auto d3dDevice = util::CreateD3D11Device();
     auto dxgiDevice = d3dDevice.as<IDXGIDevice>();
     m_device = CreateDirect3DDevice(dxgiDevice.get());
     // Don't bother with a D2D device if we can't use dirty regions
-    if (winrt::ApiInformation::IsPropertyPresent(winrt::name_of<winrt::GraphicsCaptureSession>(), L"DirtyRegionMode"))
+    if (m_compositor && winrt::ApiInformation::IsPropertyPresent(winrt::name_of<winrt::GraphicsCaptureSession>(), L"DirtyRegionMode"))
     {
         m_dirtyRegionVisualizer = std::make_shared<DirtyRegionVisualizer>(d3dDevice);
     }

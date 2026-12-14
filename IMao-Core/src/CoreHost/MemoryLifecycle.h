@@ -88,6 +88,11 @@ class Recorder {
                 row["commit"] = counters.PrivateUsage;
                 row["peakWorking"] = counters.PeakWorkingSetSize;
             } else row["processError"] = GetLastError();
+            // Compare the same stage across sessions independently of live
+            // frame bytes. A graphics object can outlive all of its pixels.
+            DWORD handles = 0;
+            if (GetProcessHandleCount(GetCurrentProcess(), &handles)) row["handles"] = handles;
+            else row["handlesError"] = GetLastError();
             WriteBreakdown(row);
             const auto mapped = MappedDescriptorStorage::Read();
             row["mappedDescriptors"] = mapped.bytes;

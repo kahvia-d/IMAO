@@ -216,7 +216,7 @@ bool App::Init() {
 
 void App::Thread_Capture() {
     try {
-        winrt::init_apartment();
+        CaptureApartment apartment;
         FramePacer pacer;
         uint64_t published = 0;
         // App::Init already read the startup frame out of the capture session. Publishing that same

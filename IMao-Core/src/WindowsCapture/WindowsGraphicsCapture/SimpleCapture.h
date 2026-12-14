@@ -21,7 +21,8 @@ public:
         winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice const& device,
         std::shared_ptr<DirtyRegionVisualizer> const& dirtyRegionVisualizer,
         winrt::Windows::Graphics::Capture::GraphicsCaptureItem const& item,
-        winrt::Windows::Graphics::DirectX::DirectXPixelFormat pixelFormat);
+        winrt::Windows::Graphics::DirectX::DirectXPixelFormat pixelFormat,
+        bool compositionSurface = true);
     ~SimpleCapture() { Close(); }
 
     void StartCapture();
@@ -37,6 +38,7 @@ public:
     winrt::Windows::Graphics::Capture::GraphicsCaptureDirtyRegionMode DirtyRegionMode() { CheckClosed(); return m_session.DirtyRegionMode(); }
     void DirtyRegionMode(winrt::Windows::Graphics::Capture::GraphicsCaptureDirtyRegionMode value) { CheckClosed(); m_session.DirtyRegionMode(value); }
     winrt::Windows::Graphics::Capture::GraphicsCaptureItem CaptureItem() { return m_item; }
+    bool HasCompositionSurface() const { return m_swapChain != nullptr; }
 
     void SetPixelFormat(winrt::Windows::Graphics::DirectX::DirectXPixelFormat pixelFormat)
     {

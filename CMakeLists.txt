@@ -685,6 +685,20 @@ target_link_libraries(IMaoFrameStorageAccountingTests PRIVATE ${OpenCV_LIBS})
 set_target_properties(IMaoFrameStorageAccountingTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
 add_test(NAME IMaoFrameStorageAccountingTests COMMAND IMaoFrameStorageAccountingTests)
 
+# Explicit opt-in integration check. A real interactive Windows session is
+# needed, so neither normal builds nor CTest create a capture window.
+add_executable(IMaoWgcLifecycleProbe EXCLUDE_FROM_ALL
+    IMao-Core/tests/WgcLifecycleProbe.cpp
+    IMao-Core/src/WindowsCapture/WindowsGraphicsCapture/CaptureSnapshot.cpp
+    IMao-Core/src/WindowsCapture/WindowsGraphicsCapture/SimpleCapture.cpp
+    IMao-Core/src/WindowsCapture/WindowsGraphicsCapture/DirtyRegionVisualizer.cpp
+    IMao-Core/src/Runtime/StructuredLogger.cpp
+    IMao-Core/src/Diagnostics/Diagnostics.cpp
+    IMao-Core/src/Diagnostics/ReproCapture.cpp)
+target_include_directories(IMaoWgcLifecycleProbe PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src)
+target_link_libraries(IMaoWgcLifecycleProbe PRIVATE ${DEPS} dxgi.lib d2d1.lib psapi.lib)
+target_link_options(IMaoWgcLifecycleProbe PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /INCREMENTAL:NO)
+
 add_executable(IMaoMappedDescriptorStorageTests IMao-Core/tests/MappedDescriptorStorageTests.cpp
     IMao-Core/src/Feature/Match/MappedDescriptorStorage.cpp)
 target_include_directories(IMaoMappedDescriptorStorageTests PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src ${OpenCV_INCLUDE_DIRS})

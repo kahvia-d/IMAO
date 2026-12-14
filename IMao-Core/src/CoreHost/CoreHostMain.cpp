@@ -1,5 +1,6 @@
 #include "../DLL_API.h"
 #include "../Runtime/BrowserCapture.h"
+#include "../Runtime/CaptureApartment.h"
 #include "../WindowsCapture/WindowsGraphicsCapture/CaptureCallbackGate.h"
 #include "../Diagnostics/Diagnostics.h"
 #include "../Diagnostics/ReproCapture.h"
@@ -937,6 +938,13 @@ int wmain(int argc, wchar_t** wideArgv) {
     std::set_terminate(TerminateHandler);
     StructuredLogger::Record("info", "host", "corehost-started");
     RuntimeStatus::SetCoreState("starting", "正在启动核心");
+    // Declared before shutdownOnExit so all capture workers join first.
+    std::optional<CaptureApartment> captureHost;
+    try {
+        captureHost.emplace(CaptureApartment::Role::Host);
+    } catch (const winrt::hresult_error& e) {
+        StructuredLogger::Record("warning", "host", "capture-apartment-unavailable", std::to_string(e.code().value));
+    }
     Initi();
     // Join the runtime and preload workers on exceptional exits too. Shutdown
     // is idempotent when the controller has already stopped the core.

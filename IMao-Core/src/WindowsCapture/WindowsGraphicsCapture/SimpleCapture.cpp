@@ -31,7 +31,7 @@ SimpleCapture::SimpleCapture(
     winrt::IDirect3DDevice const& device,
     std::shared_ptr<DirtyRegionVisualizer> const& dirtyRegionVisualizer,
     winrt::GraphicsCaptureItem const& item, 
-    winrt::DirectXPixelFormat pixelFormat)
+    winrt::DirectXPixelFormat pixelFormat, bool compositionSurface)
 {
     m_item = item;
     m_device = device;
@@ -41,8 +41,9 @@ SimpleCapture::SimpleCapture(
     m_d3dDevice = GetDXGIInterfaceFromObject<ID3D11Device>(m_device);
     m_d3dDevice->GetImmediateContext(m_d3dContext.put());
 
-    m_swapChain = util::CreateDXGISwapChain(m_d3dDevice, static_cast<uint32_t>(m_item.Size().Width), static_cast<uint32_t>(m_item.Size().Height),
-        static_cast<DXGI_FORMAT>(m_pixelFormat), 2);
+    if (compositionSurface || m_dirtyRegionVisualizer)
+        m_swapChain = util::CreateDXGISwapChain(m_d3dDevice, static_cast<uint32_t>(m_item.Size().Width),
+            static_cast<uint32_t>(m_item.Size().Height), static_cast<DXGI_FORMAT>(m_pixelFormat), 2);
     // We use 'CreateFreeThreaded' instead of 'Create' so that the FrameArrived
     // event fires on a thread other than our UI thread. If you use the 'Create' 
     // method, it's best not to do it on the UI thread. Using the 'Create' method
@@ -126,6 +127,7 @@ void SimpleCapture::StartCapture()
 winrt::ICompositionSurface SimpleCapture::CreateSurface(winrt::Compositor const& compositor)
 {
     CheckClosed();
+    if (!m_swapChain) throw winrt::hresult_illegal_method_call();
     return util::CreateCompositionSurfaceForSwapChain(compositor, m_swapChain.get());
 }
 
@@ -206,6 +208,9 @@ bool SimpleCapture::WaitForFirstFrame(cv::Mat& outputFrame, std::chrono::millise
 
 void SimpleCapture::ResizeSwapChain()
 {
+    // Content size and pixel format must still recreate the frame pool
+    // even when direct readback has no composition buffers to resize.
+    if (!m_swapChain) return;
     winrt::check_hresult(m_swapChain->ResizeBuffers(2, static_cast<uint32_t>(m_lastSize.Width), static_cast<uint32_t>(m_lastSize.Height),
         static_cast<DXGI_FORMAT>(m_pixelFormat), 0));
 }

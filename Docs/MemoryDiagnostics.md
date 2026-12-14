@@ -38,3 +38,24 @@
 - `frames` 和 `readers` 用会话内的图像分配编号关联，最多各列 16 项，仅覆盖已接入追踪的读者。`omittedDetails`、`trackingFailures`、`dropped` 和错误字段标明信息缺口。系统工作集历史峰值、定时采样峰值和图像峰值可能出现在不同时间。
 
 两个进程各自在启动后的前 10 秒每秒采一次明细，之后每秒读取总量，每 5 秒记录一次明细。界面看到双进程工作集合计创新高，或核心看到自身工作集创新高时，会各自加采明细。性能面板和内存诊断的计时器相互独立，可能捕捉到不同的瞬时峰值。单个时间线最多 1800 条，保留退出记录。达到上限后的中间采样会跳过并计数。详情使用字节和 UTC 毫秒时间戳，文本报告使用 MiB 和本地时间。各次会话在本地独立保存，按需清理。
+
+核心时间线的 `handles` 是当前进程句柄总数，查询失败记录 `handlesError`。在同一 PID 下比较每次 `recognition-start`、`session-stopped` 和随后空闲采样。开图前后还要结合 `capture-storage-stopped` 和设备数据。句柄数不能换算成内存字节数。
+
+## 独立验证 Windows 图形捕获
+
+[WGC 探针](../IMao-Core/tests/WgcLifecycleProbe.cpp)只捕获自己创建的色块窗口，不接受外部窗口、游戏路径或录像。需要可用的交互式 Windows 桌面。窗口放在虚拟桌面外，只留一个透明角点使合成器持续更新。默认构建和 CTest 均不运行它。已有 Release 构建目录时，在已加载 MSVC 工具链的 PowerShell 中执行以下命令。
+
+```powershell
+. .\scripts\Enter-DevEnvironment.ps1
+cmake --build out/build/windows-x64-release --config Release --target IMaoWgcLifecycleProbe
+if ($LASTEXITCODE) { throw 'WGC probe build failed' }
+$probe = Resolve-Path out/build/windows-x64-release/IMaoWgcLifecycleProbe.exe
+$env:Path = "$PWD\x64\Release;$env:Path"
+& $probe --extended
+if ($LASTEXITCODE) { throw 'WGC probe failed' }
+```
+
+- 无参数运行十轮。校验 2560 × 1440 整帧、紧凑 HUD、缩至 1600 × 900 再恢复、旧裁剪在关闭时仍可读、销毁后图像存储清零。用 `IMAO_WGC_COMPOSITION=1` 在新进程中复测原有合成路径，完成后清除该变量。
+- `--extended` 连续四十轮，然后在第 5、60 秒继续采样。`--persistent` 用同一个工作线程重复十轮，对应宿主复用运行线程的情形。
+- `--controls` 逐组增加操作，每组五轮。顺序为采样、初始化工作线程的 WinRT、公用图形设备接口、捕获项、帧池、未启动的会话、启动但不读帧、固定尺寸读帧、改变尺寸、另外保留一台空闲设备再改变尺寸。最后一组专门观察驱动保持加载的影响，结束后释放辅助设备。
+- `ws`、`commit` 分别为工作集和私有提交字节数。`gpuLocal`、`gpuNonLocal` 为各适配器节点 0 的 DXGI 当前用量。`frameBytes` 是被追踪的捕获存储。HUD 阶段故意握有上一整帧的一像素裁剪。`private64Ranges` 和 `private64Resident` 只统计单个 `VirtualQuery` 连续私有提交区恰好 64 MiB 的数量及有效页字节数。各项有交集，采样存在时间差。没有采到某种区域，只能说明采样时没见到。

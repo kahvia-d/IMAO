@@ -63,6 +63,7 @@ public:
     }
 
 private:
+    void InitializePreview();
     std::shared_ptr<SimpleCapture> m_capture;
     winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice m_device;
     std::shared_ptr<DirtyRegionVisualizer> m_dirtyRegionVisualizer;
