@@ -60,6 +60,18 @@ int main() {
         check(trims == 1 && queued, "empty cache sleeps until signalled without trimming again");
         lock.unlock();
     }
+    {
+        using B = MapViewportWorkBudget;
+        check(B::SliceOpening(true,true,2,2,325), "split competing opening search at a group boundary");
+        check(!B::SliceOpening(false,true,2,2,900) && !B::SliceOpening(true,false,2,2,900) &&
+              !B::SliceOpening(true,true,1,2,900) && !B::SliceOpening(true,true,2,0,900) &&
+              !B::SliceOpening(true,true,2,2,319), "never shorten steady, decisive or incomplete groups");
+        B resume;
+        resume.Begin(1,2,3,16); resume.Completed(2); resume.Sliced(5); resume.Reranked(5);
+        check(resume.Begin(1,2,3,16)==3,"stable opening rank resumes remaining work");
+        resume.Sliced(5); resume.Reranked(1);
+        check(resume.Begin(1,2,3,16)==0,"changed opening rank verifies its new leading group");
+    }
     MapViewportWorkBudget budget;
     std::vector<int> visited(16);
     for (int request = 0; request < 32; ++request) {

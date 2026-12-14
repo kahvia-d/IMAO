@@ -134,6 +134,7 @@ class ViewportSession {
         event["plan"] = result.planMilliseconds;
         event["inliers"] = result.inlierCount;
         event["budgetExhausted"] = result.budgetExhausted;
+        event["openingSlice"] = result.openingSlice;
         if (!result.accepted) {
             refreshOpening_ = result.refreshOpening;
             event["result"] = result.refreshOpening ? "refresh-opening" : "miss";
@@ -252,6 +253,7 @@ public:
                 request.frameId = request.requestId = id;
                 source_ = frame;
                 request.mapCrop = crop.clone();
+                request.afterOpeningPreview = refreshOpening_ && d.global();
                 request.openingFrame = enter && !fallback && d.global();
                 if (request.openingFrame) request.openingHint = hint_;
                 if (!fallback && d.usePrediction)

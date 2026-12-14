@@ -40,6 +40,7 @@ struct MapViewportLocalizationRequest {
     // One recent observation on map entry. Never restrict the global fallback.
     std::optional<WorldSearchPrior> openingHint;
     bool openingFrame = false;
+    bool afterOpeningPreview = false;
     int sliderY = -1;
 #ifdef IMAO_VISUAL_REGRESSION
     // Only replay can substitute a recorded group boundary for elapsed time.
@@ -118,6 +119,7 @@ struct MapViewportLocalizationResult {
     // which is a guess dressed as a measurement.
     std::uint64_t matcherCacheBytes = 0;
     bool budgetExhausted = false;
+    bool openingSlice = false;
     int groupsTried = 0;
     int nextGroup = 0;
     int plansRun = 0;
@@ -159,6 +161,7 @@ inline std::string MapViewportRetrievalFields(const MapViewportLocalizationResul
         " scaleAccepted=" + std::to_string(result.costs.scaleAccepted) +
         " matcherCacheBytes=" + std::to_string(result.matcherCacheBytes) +
         " budgetExhausted=" + std::to_string(result.budgetExhausted) +
+        " openingSlice=" + std::to_string(result.openingSlice) +
         " groupsTried=" + std::to_string(result.groupsTried) +
         " nextGroup=" + std::to_string(result.nextGroup) +
         " plansRun=" + std::to_string(result.plansRun) +

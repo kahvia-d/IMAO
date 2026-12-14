@@ -129,9 +129,12 @@ public:
             {{"sourceSize", {originalSize.width, originalSize.height}},
             {"crop", {region.x, region.y, region.width, region.height}}, {"calibrated", calibrated},
             {"capturedSteadyMs", std::chrono::duration_cast<std::chrono::milliseconds>(request.capturedAt.time_since_epoch()).count()}});
+        const auto lockStart = std::chrono::steady_clock::now();
         std::scoped_lock inferenceLock(inferenceMutex_);
+        const double lockMs = MillisecondsSince(lockStart);
+        CtcCoordinateRecognizer::Timing timing;
         const auto selected = RunOcrInferenceReporting(
-            [&] { return ctc_->Recognize(cropped ? request.snapshot : request.snapshot(region), calibrated); },
+            [&] { return ctc_->Recognize(cropped ? request.snapshot : request.snapshot(region), calibrated, &timing); },
             [&] { return ReadOcrBackend(*ctc_); });
         result.inferenceMilliseconds = MillisecondsSince(started);
         if (!selected.is_null()) {
@@ -143,6 +146,13 @@ public:
             result.candidates.push_back(std::move(candidate));
         }
         result.status = result.candidates.empty() ? CoordinateRecognitionStatus::NoCandidate : CoordinateRecognitionStatus::Ready;
+        if (result.inferenceMilliseconds >= 100) {
+            Diagnostics::Record("ocr-slow-stages","request=" + std::to_string(request.requestId) +
+                " lockMs=" + std::to_string(lockMs) + " firstPassMs=" + std::to_string(timing.firstPassMs) +
+                " enhancementMs=" + std::to_string(timing.enhancementMs) + " retryMs=" + std::to_string(timing.retryMs) +
+                " memorySampleMs=" + std::to_string(timing.memorySampleMs) +
+                " totalMs=" + std::to_string(result.inferenceMilliseconds));
+        }
         Diagnostics::Record("coordinate-recognition", "model=ctc candidates=" +
             std::to_string(result.candidates.size()) + " inferenceMs=" + std::to_string(result.inferenceMilliseconds) +
             " runtime=" + ctc_->RuntimeInfo().dump());
@@ -262,6 +272,13 @@ private:
     }
 
     void Worker(std::stop_token stopToken) {
+        const auto start = std::chrono::steady_clock::now();
+        try {
+            CtcCoordinateRecognizer::WarmupColorConversion();
+            Diagnostics::Record("ocr-color-warmup","durationMs=" + std::to_string(MillisecondsSince(start)));
+        } catch (...) {
+            Diagnostics::Record("ocr-color-warmup","failed, retry on actual enhanced input");
+        }
         while (!stopToken.stop_requested()) {
             QueuedRequest queued;
             auto& request = queued.request;

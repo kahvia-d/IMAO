@@ -44,6 +44,8 @@ internal sealed record PerformanceReport
     public double? TrackingMs { get; init; }
     public double? TrackingPercent { get; init; }
     public long TrackCount { get; init; }
+    public long StaleOcrCount { get; init; }
+    public double? StaleOcrPeakMs { get; init; }
     public long OcrCount { get; init; }
     public long MapCount { get; init; }
     public int Lost { get; init; }
@@ -95,7 +97,7 @@ internal sealed record PerformanceReport
         ("平均工作集 MiB", r => r.Working), ("工作集峰值 MiB", r => r.PeakWorking),
         ("平均私有内存 MiB", r => r.Private), ("采集 FPS", r => r.CaptureFps),
         ("采集耗时 ms", r => r.CaptureMs), ("GPU 回读 ms", r => r.ReadbackMs),
-        ("坐标采集到消费 ms", r => r.OcrAgeMs), ("OCR 提交到完成 ms", r => r.OcrWorkMs),
+        ("有效坐标读数送达 ms", r => r.OcrAgeMs), ("OCR 全部提交到完成 ms", r => r.OcrWorkMs),
         ("小地图跟踪 ms", r => r.TrackingMs), ("小地图跟踪成功率 %", r => r.TrackingPercent),
         ("大地图匹配 ms", r => r.MapMs), ("开图到首次定位 ms", r => r.FirstMapMs)
     ];
@@ -191,7 +193,7 @@ internal sealed record PerformanceReport
         }
         html.Append("<h2>指标明细</h2><table>");
         foreach (var (label, read) in Metrics) html.Append($"<tr><td>{label}</td><td>{Value(read(this))}</td></tr>");
-        html.Append($"</table><p>小地图跟踪 {TrackCount} 次，连续失配触发恢复 {Lost} 次，重新定位请求 {Reacquired} 次。OCR 采样 {OcrCount} 次，大地图匹配 {MapCount} 次。手动标记传送 {Teleports} 次，核心错误 {Errors} 条。</p>");
+        html.Append($"</table><p>小地图跟踪 {TrackCount} 次，连续失配触发恢复 {Lost} 次，重新定位请求 {Reacquired} 次。OCR 有效送达 {OcrCount} 次，过期 {StaleOcrCount} 次（最长 {Value(StaleOcrPeakMs)} ms）。大地图匹配 {MapCount} 次。手动标记传送 {Teleports} 次，核心错误 {Errors} 条。</p>");
         html.Append($"<p>日志 {Value(Storage?.LogsMiB)} MiB · 攻略缓存 {Value(Storage?.GuidesMiB)} MiB · 诊断录像 {Value(Storage?.DiagnosticsMiB)} MiB · 性能目录 {Value(Storage?.PerformanceMiB)} MiB</p>");
         html.Append("<small>横线表示没有可用样本。CPU 按逻辑处理器归一化，GPU 取各进程最忙引擎。IMao 合计包含核心、界面、后台服务和独立采集器。后台服务单项取其运行期间的样本。轻量后台的界面读数为零，工作集可能包含共享内存。帧率来自前台采样窗口中显示帧最多的交换链，1% Low 按最慢 1% 显示间隔的均值换算，精度约 0.1 ms。耗时为有效样本均值，开图耗时从收到开图事件算起。逐窗口明细见 timeline.jsonl。</small></html>");
         File.WriteAllText(Path.Combine(directory, "report.html"), html.ToString());

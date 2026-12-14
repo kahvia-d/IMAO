@@ -18,12 +18,26 @@ public:
         return groups_ ? next_ % groups_ : 0;
     }
     void Completed(size_t group) { next_ = groups_ ? (group + 1) % groups_ : 0; }
-    void Reset() { initialized_ = false; next_ = 0; }
+    void Reset() { initialized_ = false; next_ = 0; openingScene_ = 0; }
+    // Only the first full search following an unsuccessful entry preview can
+    // take this shorter slice. Regular retries always get their normal budget.
+    static bool SliceOpening(bool afterPreview, bool sliderMiss, int competingScenes,
+                             size_t completedGroups, double elapsedMilliseconds) {
+        return afterPreview && sliderMiss && competingScenes > 1 &&
+            completedGroups > 0 && elapsedMilliseconds >= 320.0;
+    }
+    void Sliced(int topScene) { openingScene_ = topScene; }
+    void Reranked(int topScene) {
+        // A different ladder leader must get its own first verification.
+        if (openingScene_ && openingScene_ != topScene) next_ = 0;
+        openingScene_ = 0;
+    }
     static bool ShouldYield(bool global, size_t completedGroups, double elapsedMilliseconds) {
         return global && completedGroups > 0 && elapsedMilliseconds >= 2000.0;
     }
 private:
     std::tuple<uint64_t, uint64_t, uint64_t, size_t> context_{};
+    int openingScene_ = 0;
     bool initialized_ = false;
     size_t next_ = 0, groups_ = 0;
 };

@@ -31,6 +31,7 @@ internal sealed class PerformanceWindow
     public Measurement CaptureMs { get; init; } = new();
     public Measurement Readback { get; init; } = new();
     public Measurement OcrAge { get; init; } = new();
+    public Measurement StaleOcrAge { get; init; } = new();
     public Measurement OcrWork { get; init; } = new();
     public Measurement Tracking { get; init; } = new();
     public Measurement Map { get; init; } = new();
@@ -52,6 +53,7 @@ internal sealed class PerformanceWindow
         Readback.Merge(w.Readback);
         OcrAge.Merge(w.OcrAge);
         OcrWork.Merge(w.OcrWork);
+        StaleOcrAge.Merge(w.StaleOcrAge);
         Tracking.Merge(w.Tracking);
         Map.Merge(w.Map);
         FirstMap.Merge(w.FirstMap);
@@ -108,7 +110,9 @@ internal sealed class PerformanceEvents
                     pending.Readback.Add(Number(details, "winReadbackAvgMs="));
                     break;
                 case "coordinate-readout-latency":
-                    pending.OcrAge.Add(Number(details, "captureToConsumeMs="));
+                    // Older cores have no eligibility flag. Keep those captures readable.
+                    var age = Field(details, "eligible=") is "0" ? pending.StaleOcrAge : pending.OcrAge;
+                    age.Add(Number(details, "captureToConsumeMs="));
                     pending.OcrWork.Add(Number(details, "submitToCompleteMs="));
                     break;
                 case "visual-local-tracking-time":

@@ -238,6 +238,14 @@ var blocked = new PerformanceFrames(5);
 blocked.Read("error: failed to start trace session: access denied.");
 Check(blocked.Problem.Contains("权限") && blocked.Total.Fps is null, "permission failure is visible even for a zero exit code");
 
+var mixed = new PerformanceEvents();
+mixed.Record("coordinate-readout-latency","eligible=0 captureToConsumeMs=213500 submitToCompleteMs=3");
+mixed.Record("coordinate-readout-latency","eligible=1 captureToConsumeMs=4300 submitToCompleteMs=4278");
+var merged = new PerformanceWindow();
+merged.Merge(mixed.Take());
+Check(merged.OcrAge.Count == 1 && merged.OcrAge.Mean == 4300 && merged.OcrWork.Count == 2 &&
+      merged.OcrWork.Peak == 4278 && merged.StaleOcrAge.Count == 1 && merged.StaleOcrAge.Peak == 213500,
+    "separate expired deliveries while retaining real inference stalls and all worker costs");
 var map = new PerformanceEvents();
 map.Record("game-state", "state=BigMap observed=BigMap");
 map.Record("game-state", "state=BigMap observed=BigMap");

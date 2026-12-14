@@ -139,6 +139,14 @@ bool App::Init() {
 		RuntimeStatus::SetCoreState("faulted", "资源加载失败：" + resourceError);
 		return false;
 	}
+    // Start only in an exploration session with a validated game and loaded
+    // map. Model initialization overlaps the scene detector and never blocks SURF.
+    if (ocrAssistEnabled && !ocrPreloadStarted && !Isolation::Enabled(Isolation::kLocalization) &&
+        !Isolation::Enabled(Isolation::kGameStateDetection) && !Isolation::Enabled(Isolation::kCapture)) {
+        IdentifyWorldCoordinates::BeginPreload((assetRoot / "models" / "coordinate-ctc").string());
+        ocrPreloadStarted = true;
+        Diagnostics::Record("ocr-preload", "enabled=true trigger=exploration-init");
+    }
 	RuntimeStatus::SetMessage("正在初始化全局地图定位器");
 	const auto visualLocalizerStart = std::chrono::steady_clock::now();
 	std::string visualError;
@@ -1863,7 +1871,15 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
         const auto ms = [](auto duration) { return std::chrono::duration<double,std::milli>(duration).count(); };
         const auto steadyMs = [&](auto time) { return ms(time.time_since_epoch()); };
         const double readyToTakeMs = std::max(0.0, ms(ocrResult.takeStartedAt - ocrResult.completedAt));
+        // Count stale deliveries separately. A long inference alone does not
+        // make a result stale, and its work remains in the worker statistics.
+        const bool activeOcrResult = ocrRequestInFlight.has_value() && ocrResult.requestId == *ocrRequestInFlight;
+        const bool eligible = activeOcrResult && ocrResult.sessionId == coordinateSessionId &&
+            ocrResult.uiGeneration == coordinateUiGeneration && ocrResult.frameId <= snapshotFrameId &&
+            lastCoordinateVisible && ocrResult.capturedAt >= lastPositionCapturedAt &&
+            coordinateHandoff.FreshReadout(ocrResult.frameId, ocrResult.capturedAt, consumedAt);
         Diagnostics::Record("coordinate-readout-latency", "request=" + std::to_string(ocrResult.requestId) +
+            " eligible=" + std::to_string(eligible) +
             " process=" + std::to_string(GetCurrentProcessId()) + " session=" + std::to_string(ocrResult.sessionId) + " generation=" + std::to_string(ocrResult.uiGeneration) +
             " frame=" + std::to_string(ocrResult.frameId) + " consumeFrame=" + std::to_string(snapshotFrameId) +
             " captureToConsumeMs=" + std::to_string(ms(consumedAt-ocrResult.capturedAt)) +
@@ -1906,14 +1922,8 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
             } else ++suppressedReadoutWaitReports;
         }
 
-        const bool activeOcrResult = ocrRequestInFlight.has_value() && ocrResult.requestId == *ocrRequestInFlight;
         if (activeOcrResult) ocrRequestInFlight.reset();
-		if (ocrResult.sessionId == coordinateSessionId && ocrResult.uiGeneration == coordinateUiGeneration &&
-			activeOcrResult &&
-			ocrResult.frameId <= snapshotFrameId && lastCoordinateVisible &&
-            ocrResult.capturedAt >= lastPositionCapturedAt &&
-            coordinateHandoff.FreshReadout(ocrResult.frameId, ocrResult.capturedAt, consumedAt)) {
-			ocrRequestInFlight.reset();
+        if (eligible) {
             bool offeredRegion = false;
             std::vector<VisualMapHint> nextOcrHints;
             nextOcrHints.reserve(ocrResult.candidates.size() * Scene::sceneIds.size());
@@ -3060,6 +3070,7 @@ bool App::SubmitMapViewportSearch(const CapturePixels& currentSnapshot, const Ma
 		request.prior.reset();
 	}
 	const MapViewportSearchScope effectiveScope = request.scope;
+    request.afterOpeningPreview = refreshOpeningPending && effectiveScope == MapViewportSearchScope::Global;
 	request.openingFrame = firstViewportRequest && effectiveScope == MapViewportSearchScope::Global;
 	if (request.openingFrame && activeWorldSearchPrior && activeWorldSearchPrior->valid &&
 		activeWorldSearchPrior->candidateTileCount && playerLocationLock.valid) {

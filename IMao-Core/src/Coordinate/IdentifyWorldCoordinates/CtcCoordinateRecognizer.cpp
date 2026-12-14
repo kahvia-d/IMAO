@@ -403,19 +403,38 @@ bool PassCtcMirrorSignGuard(StateT& s, int x, int y) {
 }
 } // namespace
 
-nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool calibrated) {
+// First use of Lab can build conversion tables. Do that alongside model
+// loading, without running inference or priming the coordinate history.
+void CtcCoordinateRecognizer::WarmupColorConversion() {
+    cv::Mat pixels(kCtcH,kCtcW,CV_8UC3,cv::Scalar::all(0)), lab;
+    cv::cvtColor(pixels,lab,cv::COLOR_BGR2Lab);
+    cv::cvtColor(lab,pixels,cv::COLOR_Lab2BGR);
+}
+
+nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool calibrated, Timing* timing) {
     if (crop.empty() || !state_ || !state_->session) return nullptr;
 
     // 默认通用（原生高清 v1）采用 0.78 门限保证 98.8% 高精度低误读；云游戏增强（v2）采用 0.70 提升糊帧召回。
     const double minProb = cloudEnhanced_ ? 0.70 : 0.78;
     const char* engine = cloudEnhanced_ ? "ctc-v2-cloud" : "ctc-v1-native";
 
+    auto mark = std::chrono::steady_clock::now();
+    auto elapsed = [&] {
+        const auto now = std::chrono::steady_clock::now();
+        const auto ms = std::chrono::duration<double,std::milli>(now-mark).count();
+        mark = now;
+        return ms;
+    };
     auto& workspace = state_->workspace;
     const auto roi = workspace.Prepare(crop);
     auto out = RunCtcPass(*state_, workspace.Resize(roi, cv::INTER_LINEAR), minProb);
+    if (timing) timing->firstPassMs = elapsed();
     const char* channel = "ctc-raw";
     if (!out.valid) {
-        auto labOut = RunCtcPass(*state_, workspace.Enhance(roi), minProb);
+        const auto& enhanced = workspace.Enhance(roi);
+        if (timing) timing->enhancementMs = elapsed();
+        auto labOut = RunCtcPass(*state_, enhanced, minProb);
+        if (timing) timing->retryMs = elapsed();
         if (labOut.valid) {
             out = std::move(labOut);
             channel = "ctc-lab";
@@ -423,6 +442,7 @@ nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool cali
     }
 
     if (state_->tracing) state_->Measure(true);
+    if (timing) timing->memorySampleMs = elapsed();
     nlohmann::json selected = nullptr;
     bool mirrorBlocked = false;
     if (out.valid) {

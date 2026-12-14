@@ -923,6 +923,7 @@ private:
                         }
             }
             const bool global = request.scope == MapViewportSearchScope::Global;
+            if (global) workBudget_.Reranked(result.retrievalSceneId);
             const size_t first = global ? workBudget_.Begin(request.sessionId, request.uiGeneration,
                 request.viewportGeneration, groups.size()) : 0;
             std::vector<bool> visitedPlans(plans.size(), false);
@@ -966,12 +967,19 @@ private:
                 if (result.accepted || sceneAmbiguity) { if (global) workBudget_.Reset(); break; }
                 // Never stop halfway through an ambiguity group, even if an indivisible
                 // OpenCV call overruns the soft budget. Later requests rotate to later groups.
-                bool yield = MapViewportWorkBudget::ShouldYield(global, result.groupsTried, ElapsedMilliseconds(start));
+                const auto elapsed = ElapsedMilliseconds(start);
+                const bool openingSlice = global && MapViewportWorkBudget::SliceOpening(request.afterOpeningPreview,
+                    costs.scaleTried && !costs.scaleAccepted, result.retrievalSceneCount, result.groupsTried, elapsed);
+                bool yield = openingSlice || MapViewportWorkBudget::ShouldYield(global, result.groupsTried, elapsed);
 #ifdef IMAO_VISUAL_REGRESSION
                 if (global && request.replayGroupLimit)
                     yield = *request.replayGroupLimit > 0 && result.groupsTried >= *request.replayGroupLimit;
 #endif
                 if (visited + 1 < groups.size() && yield) {
+                    if (openingSlice) {
+                        workBudget_.Sliced(result.retrievalSceneId);
+                        result.openingSlice = true;
+                    }
                     result.budgetExhausted = true;
                     break;
                 }

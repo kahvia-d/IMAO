@@ -315,6 +315,7 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
             ReadbackMs = windows.Readback.Mean, OcrAgeMs = windows.OcrAge.Mean, OcrWorkMs = windows.OcrWork.Mean,
             MapMs = windows.Map.Mean, FirstMapMs = windows.FirstMap.Mean, TrackingMs = windows.Tracking.Mean,
             TrackingPercent = windows.TrackingPercent, TrackCount = windows.Tracking.Count, MapCount = windows.Map.Count,
+            StaleOcrCount = windows.StaleOcrAge.Count, StaleOcrPeakMs = windows.StaleOcrAge.Peak,
             OcrCount = windows.OcrAge.Count, Lost = windows.Lost, Reacquired = windows.Reacquired, Teleports = windows.Teleports,
             Errors = windows.Errors, Storage = storage, FrameStatus = endState.Cloud ? "云游戏无本地显示帧" :
                 trace.Pid is null ? "未找到可采集的本地游戏" : trace.Status,

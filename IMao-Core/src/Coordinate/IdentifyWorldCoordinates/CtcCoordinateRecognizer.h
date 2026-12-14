@@ -16,7 +16,11 @@ public:
 
     static cv::Rect Region(cv::Size frame);
 
-    nlohmann::json Recognize(const cv::Mat& crop, bool calibrated);
+    struct Timing {
+        double firstPassMs = 0, enhancementMs = 0, retryMs = 0, memorySampleMs = 0;
+    };
+    static void WarmupColorConversion();
+    nlohmann::json Recognize(const cv::Mat& crop, bool calibrated, Timing* timing = nullptr);
     nlohmann::json RuntimeInfo() const;
 
 private:
