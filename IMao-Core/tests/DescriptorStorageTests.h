@@ -2,6 +2,7 @@
 #include "Feature/Processing/FeatureBinaryCodec.h"
 #include "App/MapViewportCandidates.h"
 #include "Feature/Match/FeatureRowCache.h"
+#include "Feature/Match/RecoveryRows.h"
 #include "Feature/Match/SceneMapFeatures.h"
 #include "Feature/LayeredFloorIndex.h"
 #include "Feature/FloorDescriptorStorage.h"
@@ -43,6 +44,49 @@ void TestDescriptorStorage(Check check) {
     const auto expanded = ExpandStoredDescriptors(stored);
     check(std::memcmp(expanded.data, baseline.imgDescriptors.data, baseline.imgDescriptors.total() * sizeof(float)) == 0,
         "on-demand expansion is bit-identical to the existing codec");
+    {
+        RecoveryRowSet members(193);
+        for (uint32_t row : {192u, 63u, 64u, 63u, 0u, 128u}) members.Add(row);
+        std::vector<uint32_t> ordered;
+        members.Take(ordered);
+        check(ordered == std::vector<uint32_t>{0,63,64,128,192}, "shard union preserves sorted unique row IDs");
+        members.Add(65);
+        members.Take(ordered);
+        check(ordered == std::vector<uint32_t>{65}, "unrelated shards never share row membership");
+        bool invalid = false;
+        try { members.Add(193); } catch (const std::out_of_range&) { invalid = true; }
+        check(invalid, "shard union rejects a row outside the last partial word");
+
+        std::vector<uint32_t> ids(1091);
+        for (size_t i = 0; i < ids.size(); ++i) ids[i] = static_cast<uint32_t>((i * 7 + 11) % 64);
+        for (const auto* source : {&stored, &input}) {
+            const auto copied = MaterializeEncodedRows(*source, ids, {});
+            const cv::Mat query = input.imgDescriptors.rowRange(0, 19);
+            ExactMatchScratch a, b;
+            a.streamSmallQueries = b.streamSmallQueries = true;
+            std::vector<float> all;
+            std::vector<int> winners;
+            VisitExactNeighbors(copied, query, a, [&](int, int first, int second, const float* distances) {
+                all.insert(all.end(), distances, distances + query.rows);
+                winners.insert(winners.end(), {first,second});
+            });
+            bool identical = true;
+            int visited = 0;
+            VisitRecoveryNeighbors(*source, ids, query, b, [&](int row, int first, int second, const float* distances) {
+                identical &= row == visited && winners[2 * row] == first && winners[2 * row + 1] == second &&
+                    !std::memcmp(all.data() + row * query.rows, distances, sizeof(float) * query.rows);
+                ++visited;
+            });
+            check(identical && visited == static_cast<int>(ids.size()) && a.reverseRows == b.reverseRows &&
+                a.reverseDistances == b.reverseDistances, "indexed recovery matches all distances, forward and reverse ties");
+            bool stopped = false;
+            int polls = 0;
+            try {
+                VisitRecoveryNeighbors(*source, ids, query, b, [](int,int,int,const float*) {}, [&]{return ++polls >= 2;});
+            } catch (const SearchInterrupted&) { stopped = true; }
+            check(stopped, "indexed recovery can be interrupted during descriptor gathering");
+        }
+    }
     RuntimeFeatureResources normal, packed;
     normal.map = baseline; packed.map = stored;
     normal.visualIndexReady = packed.visualIndexReady = true;

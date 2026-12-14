@@ -16,6 +16,7 @@
 #endif
 #include "../../Feature/Match/EncodedExactMatcher.h"
 #include "../../Feature/Match/PackedViewportIndex.h"
+#include "../../Feature/Match/RecoveryRows.h"
 #include "../../Feature/VisualIndex/VisualIndexRetrieval.h"
 #include "../../Feature/VisualIndex/MinimapTileGroups.h"
 
@@ -362,6 +363,11 @@ class VisualLocalizationEngine {
         // Only a cache miss opens a read view.
         FeatureRowCache::ReadBatch batch;
         std::shared_ptr<const ImageFeatureData> subset;
+        std::vector<uint32_t> selected;
+        int Count() const { return subset ? subset->imgDescriptors.rows : static_cast<int>(selected.size()); }
+        const cv::Point2f& Point(int row) const {
+            return subset ? subset->imgKeypoints[row].pt : batch->Rows().points[selected[row]].pt;
+        }
         ExactMatchScratch scratch;
         std::vector<std::array<cv::DMatch, 2>> forward;
         std::optional<ImageFeatureData> detail;
@@ -669,29 +675,31 @@ public:
         // Scanning every full shard again cannot supply an independent frame;
         // it only delays publication and repeats the same observations.
         if (fullShardRecovery && !hasSupportedGeometricCandidate && !resources_->kuroVisualShards.empty()) {
+            RecoveryRowSet membership(resources_->map.imgKeypoints.size());
+            std::vector<std::uint32_t> sceneRows;
             for (const auto& shard : resources_->kuroVisualShards) {
                 if (interrupted && interrupted()) throw SearchInterrupted{};
                 if (!Scene::IsRuntimeApproved(shard.sceneId) || shard.tileCount == 0 ||
                     shard.firstTile > resources_->visualIndex.tiles.size() ||
                     shard.tileCount > resources_->visualIndex.tiles.size() - shard.firstTile) continue;
-                std::vector<std::uint32_t> sceneRows;
                 for (std::uint32_t tileIndex = shard.firstTile;
                     tileIndex < shard.firstTile + shard.tileCount; ++tileIndex) {
                     const auto& tile = resources_->visualIndex.tiles[tileIndex];
                     if (request.requireOcrHint && !TileMatchesHint(tile, shard.sceneId, request.ocrHints)) {
                         continue;
                     }
-                    resources_->AppendTileRows(tileIndex, sceneRows);
+                    if ((tileIndex - shard.firstTile) % 32 == 0 && interrupted && interrupted())
+                        throw SearchInterrupted{};
+                    resources_->VisitTileRows(tileIndex, [&](uint32_t row) { membership.Add(row); });
                 }
-                std::sort(sceneRows.begin(), sceneRows.end());
-                sceneRows.erase(std::unique(sceneRows.begin(), sceneRows.end()), sceneRows.end());
+                membership.Take(sceneRows);
                 if (sceneRows.size() < 4) continue;
                 // VerifyRows skips fewer than four observations. Only a shard
                 // fallback can use the remaining three for translation votes.
                 if (request.minimapFeatures.imgDescriptors.rows == kMinimumTranslationVotes)
-                    MatchRows(sceneRows, request.minimapFeatures, interrupted, matched);
+                    MatchRows(sceneRows, request.minimapFeatures, interrupted, matched, true);
                 VisualLocalizationCandidate candidate = VerifyRows(sceneRows, request.minimapFeatures,
-                    request.normalizedMinimap.size(), shard.sceneId, 0.0, request.ocrHints, interrupted, matched);
+                    request.normalizedMinimap.size(), shard.sceneId, 0.0, request.ocrHints, interrupted, matched, 0.0, true);
                 recordVerification(candidate);
                 // VerifyRows already fitted these observations. A Strong fit
                 // outranks every translation-only vote, so do not repeat the
@@ -831,19 +839,34 @@ private:
     }
 
     void MatchRows(std::span<const uint32_t> rows, const ImageFeatureData& query,
-        const std::function<bool()>& interrupted, MatchedRows& matches) const {
+        const std::function<bool()>& interrupted, MatchedRows& matches, bool shard = false) const {
         static const bool profile = [] { char value[8]{}; size_t length = 0;
             return getenv_s(&length, value, sizeof(value), "IMAO_PROFILE_MATCHING") == 0 && value[0] == '1'; }();
         const auto start = std::chrono::steady_clock::now();
         matches.subset.reset();
         matches.forward.clear();
         std::vector<std::uint32_t> enabledRows;
-        if (!resources_->excludedBaseRows.empty()) {
+        // Only skip the filter for a sorted shard whose
+        // first ID is already beyond the legacy exclusion table.
+        if (!resources_->excludedBaseRows.empty() &&
+            !(shard && !rows.empty() && rows.front() >= resources_->excludedBaseRows.size())) {
             enabledRows.reserve(rows.size());
             for (const auto row : rows) if (resources_->FeatureRowEnabled(row)) enabledRows.push_back(row);
             rows = enabledRows;
         }
-        matches.subset = rowCache_.Get(rows, interrupted, matches.batch);
+        // Full-region fallbacks never refine against a materialized subset.
+        // Large scans would evict hot tracking entries and often cannot fit
+        // the cache at all. Keep only their exact row order for geometry.
+        matches.selected.clear();
+        constexpr size_t largeShardRows = 32768; // 4 MiB even before keypoints and cache keys.
+        if (shard && rows.size() >= largeShardRows) {
+            // When scoped mapping is enabled, release pages of the preceding
+            // shard before touching another one. No subset borrows this view.
+            matches.batch.emplace(resources_->map, ScopedFeatureRows::Reader::Minimap);
+            matches.selected = UniqueFeatureRows(matches.batch->Rows(), rows, interrupted);
+        } else {
+            matches.subset = rowCache_.Get(rows, interrupted, matches.batch);
+        }
         const auto prepared = std::chrono::steady_clock::now();
         // Translation votes have a stricter ratio AND distance cutoff. A row
         // failing the looser test cannot enter either forward path. Its reverse
@@ -852,19 +875,21 @@ private:
             kTranslationVoteDistanceThreshold <= kDescriptorDistanceThreshold);
 #ifdef IMAO_VISUAL_REGRESSION
         auto* reuse = LayerMatchReuse::current;
-        replayMinimapPairs += std::uint64_t(matches.subset->imgDescriptors.rows) * query.imgDescriptors.rows;
-        if (reuse) reuse->Begin(resources_->map, query, rows, matches.subset->imgDescriptors.rows);
+        replayMinimapPairs += std::uint64_t(matches.Count()) * query.imgDescriptors.rows;
+        if (reuse) reuse->Begin(resources_->map, query, rows, matches.Count());
 #endif
-        VisitExactNeighbors(*matches.subset, query.imgDescriptors, matches.scratch,
-            [&](int row, int first, int second, const float* values) {
+        const auto record = [&](int row, int first, int second, const float* values) {
 #ifdef IMAO_VISUAL_REGRESSION
-                if (reuse) reuse->Add(row, values);
+            if (reuse) reuse->Add(row, values);
 #endif
-                if (second < 0 || values[first] >= kDescriptorRatioThreshold * values[second] ||
-                    values[first] > kDescriptorDistanceThreshold) return;
-                matches.forward.push_back({cv::DMatch(row, first, values[first]),
-                    cv::DMatch(row, second, values[second])});
-            }, interrupted);
+            if (second < 0 || values[first] >= kDescriptorRatioThreshold * values[second] ||
+                values[first] > kDescriptorDistanceThreshold) return;
+            matches.forward.push_back({cv::DMatch(row, first, values[first]),
+                cv::DMatch(row, second, values[second])});
+        };
+        if (matches.subset) VisitExactNeighbors(*matches.subset, query.imgDescriptors, matches.scratch, record, interrupted);
+        else VisitRecoveryNeighbors(matches.batch->Rows().descriptors, matches.selected,
+            query.imgDescriptors, matches.scratch, record, interrupted);
         if (profile) std::cerr << "matching-profile rows=" << rows.size() << " query=" << query.imgDescriptors.rows
             << " prepareMs=" << std::chrono::duration<double, std::milli>(prepared - start).count()
             << " matchMs=" << ElapsedMilliseconds(prepared) << '\n';
@@ -874,15 +899,14 @@ private:
         const MatchedRows& matched, const ImageFeatureData& minimapFeatures,
         const cv::Size minimapSize, int sceneId, double retrievalScore) const {
         if (minimapFeatures.imgDescriptors.rows < kMinimumTranslationVotes ||
-            matched.subset->imgDescriptors.rows < kMinimumTranslationVotes) return {};
-        const auto& mapKeypoints = matched.subset->imgKeypoints;
+            matched.Count() < kMinimumTranslationVotes) return {};
         const auto& forward = matched.forward;
         std::vector<TranslationVote> votes;
         votes.reserve(forward.size());
         for (const auto& pair : forward) {
             if (pair[0].distance >= kTranslationVoteRatioThreshold * pair[1].distance ||
                 pair[0].distance >= kTranslationVoteDistanceThreshold) continue;
-            const auto& mapPoint = mapKeypoints[static_cast<std::size_t>(pair[0].queryIdx)].pt;
+            const auto& mapPoint = matched.Point(pair[0].queryIdx);
             const auto& minimapPoint = minimapFeatures.imgKeypoints[static_cast<std::size_t>(pair[0].trainIdx)].pt;
             votes.push_back({
                 { mapPoint.x - Scene::MinimapScale(sceneId) * (minimapPoint.x - minimapSize.width / 2.0),
@@ -897,15 +921,13 @@ private:
         const ImageFeatureData& minimapFeatures, const cv::Size minimapSize, int sceneId,
         double retrievalScore, const std::vector<VisualMapHint>& hints,
         const std::function<bool()>& interrupted, MatchedRows& matched,
-        double fixedTerrainScale = 0.0) const {
+        double fixedTerrainScale = 0.0, bool shard = false) const {
         VisualLocalizationCandidate candidate;
         candidate.sceneId = sceneId;
         candidate.retrievalScore = retrievalScore;
         if (featureRows.size() < 4 || minimapFeatures.imgDescriptors.rows < 4) return candidate;
-        MatchRows(featureRows, minimapFeatures, interrupted, matched);
-        const auto& mapDescriptors = matched.subset->imgDescriptors;
-        const auto& mapKeypoints = matched.subset->imgKeypoints;
-        if (mapDescriptors.rows < 4) return {};
+        MatchRows(featureRows, minimapFeatures, interrupted, matched, shard);
+        if (matched.Count() < 4) return {};
         const auto& forward = matched.forward;
         const auto& reverse = matched.scratch.reverseRows;
         std::vector<cv::DMatch> matches;
@@ -915,7 +937,7 @@ private:
         for (const auto& pair : forward) {
             if (pair[0].distance < kTranslationVoteRatioThreshold * pair[1].distance &&
                 pair[0].distance < kTranslationVoteDistanceThreshold) {
-                const auto& mapPoint = mapKeypoints[static_cast<std::size_t>(pair[0].queryIdx)].pt;
+                const auto& mapPoint = matched.Point(pair[0].queryIdx);
                 const auto& minimapPoint = minimapFeatures.imgKeypoints[static_cast<std::size_t>(pair[0].trainIdx)].pt;
                 translationVotes.push_back({
                     { mapPoint.x - translationScale * (minimapPoint.x - minimapSize.width / 2.0),
@@ -938,7 +960,7 @@ private:
         mapPoints.reserve(matches.size());
         for (const auto& match : matches) {
             minimapPoints.push_back(minimapFeatures.imgKeypoints[match.trainIdx].pt);
-            mapPoints.push_back(mapKeypoints[match.queryIdx].pt);
+            mapPoints.push_back(matched.Point(match.queryIdx));
         }
         cv::Mat inlierMask;
         cv::Mat transform = cv::estimateAffinePartial2D(minimapPoints, mapPoints, inlierMask,
