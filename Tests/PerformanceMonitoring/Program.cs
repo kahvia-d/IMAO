@@ -256,6 +256,16 @@ var roundTrip = JsonSerializer.Deserialize<PerformancePoint>(JsonSerializer.Seri
 Check(roundTrip.TotalCpu == 4.2 && roundTrip.TotalWorking == 546 && roundTrip.TotalPrivate == 342 &&
     roundTrip.Events.Tracking.Mean == 18 && roundTrip.Events.TrackingPercent == 100,
     "recording IPC preserves tracking samples and counts a detached shell as zero and the recorder once");
+var serviceSample = remoteSample with { Services = new(0.25, 58, 23, null) };
+var serviceRoundTrip = JsonSerializer.Deserialize<PerformancePoint>(JsonSerializer.Serialize(serviceSample))!;
+Check(serviceRoundTrip.TotalWorking == 604 && serviceRoundTrip.TotalPrivate == 365 &&
+    serviceRoundTrip.TotalCpu == 4.45 && serviceRoundTrip.Ui?.WorkingMiB == 0,
+    "headless services are distinct from the UI and included exactly once in all totals");
+Check((serviceSample with { Services = new(null, 58, 23, null) }).TotalCpu == null,
+    "new worker CPU warmup is not counted as zero");
+var failedService = remoteSample with { ServicesExpected = true };
+Check(failedService.TotalWorking == null && failedService.TotalPrivate == null && failedService.TotalCpu == null,
+    "unreadable background services cannot silently under-report combined process costs");
 var root = Path.Combine(Path.GetFullPath(args[0]), Guid.NewGuid().ToString("N"));
 await using (var shell = new PerformanceMonitor(root, "test", () => new PerformanceTarget(null, true, "", "")))
 {

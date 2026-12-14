@@ -8,6 +8,8 @@
 #include <shellapi.h>
 #include <wil/resource.h>
 #include <deque>
+#include <functional>
+#include <atomic>
 #include <mutex>
 #include <memory>
 #include <string>
@@ -59,6 +61,35 @@ public:
     }
 };
 
+// A callback copied on a game thread may outlive its original recipient.
+// Switch destinations under a short lock. Never perform pipe I/O in this lock.
+// Only the interval between owners is buffered. The persistent progress outbox
+// is still authoritative for unacknowledged changes.
+class MarkerRelay {
+    using Sink = std::function<void(const Json&)>;
+    std::mutex mutex;
+    Sink sink;
+    std::deque<Json> waiting;
+public:
+    void Publish(const Json& event) {
+        std::scoped_lock lock(mutex);
+        if (sink) { sink(event); return; }
+        if (waiting.size() == 128) {
+            waiting.pop_front();
+            StructuredLogger::Record("warning", "host", "background-marker-queue-full");
+        }
+        waiting.push_back(event);
+    }
+    void Switch(Sink destination = {}) {
+        std::scoped_lock lock(mutex);
+        sink = std::move(destination);
+        if (sink) {
+            for (const auto& item : waiting) sink(item);
+            waiting.clear();
+        }
+    }
+};
+
 // Marker callbacks run on game threads. Wake the UI for interactive requests only.
 // Keep the newest request per kind, never a growing history of gameplay.
 class Requests {
@@ -70,7 +101,8 @@ public:
         auto type = value.value("type", "");
         if (type != "markerSelected" && type != "markerCandidates" && type != "markerGuideShortcut" &&
             type != "markerMapToolsRequested" && type != "markerAutoReplanRequested" &&
-            type != "markerGapFillRequested" && type != "markerNearbyNotice") return;
+            type != "markerGapFillRequested" && type != "markerNearbyNotice" &&
+            type != "markerBackgroundGamepad" && type != "markerServiceFailure") return;
         std::scoped_lock lock(mutex);
         std::erase_if(requests, [&](const Json& r) { return r.value("type", "") == type; });
         requests.push_back(value);
@@ -93,6 +125,7 @@ class Tray {
     bool registered = false, restore = false, quit = false;
     int toggleKey = 0;
     bool lastDown = false;
+    std::atomic<int> controllerToggle{0};
     Json capture;
     bool AddIcon() {
         registered = Shell_NotifyIconW(NIM_ADD, &icon);
@@ -140,11 +173,13 @@ class Tray {
         const bool down = toggleKey && (GetAsyncKeyState(toggleKey) & 0x8000);
         const bool fresh = down && !lastDown;
         lastDown = down;
-        if (!fresh) return;
+        const int controller = controllerToggle.exchange(0);
+        if (!fresh && !controller) return;
         const auto state = RuntimeStatus::Snapshot().coreState;
         if (state == "running" || state == "startingOverlay" || state == "stopping") { Stop(); return; }
         try {
-            if (capture.is_null() ? Start() : StartWithCaptureTarget(BrowserCapture::Parse(capture))) return;
+            if (!capture.is_null() ? StartWithCaptureTarget(BrowserCapture::Parse(capture)) :
+                (fresh || controller == 1) && Start()) return;
         } catch (const std::exception&) {}
         Notify(L"无法启动探索，请检查游戏窗口，或打开 IMao 重新选择窗口。");
     }
@@ -184,10 +219,15 @@ public:
         return icon.hIcon && AddIcon();
     }
     const Json& Capture() const { return capture; }
+    void ToggleFromPad(bool canStart) {
+        controllerToggle = canStart ? 1 : 2;
+        PostMessageW(icon.hWnd, WM_NULL, 0, 0);
+    }
 
     // Only accept the exact process we launched. Failed/cancelled launches leave
     // the tray usable. No unauthenticated 'connect to an existing host' endpoint.
-    HANDLE Run(Requests& requests, const std::wstring& snapshotName) {
+    HANDLE Run(Requests& requests, const std::wstring& snapshotName, const std::function<void()>& tick,
+        const std::function<void(DWORD)>& shellChanged) {
         wil::unique_handle child;
         std::unique_ptr<Listener> listener;
         DWORD pid = 0;
@@ -196,7 +236,7 @@ public:
             HANDLE handles[2]{ requests.wake.get(), nullptr };
             if (child) { handles[0] = listener->Ready(); handles[1] = child.get(); }
             const DWORD result = MsgWaitForMultipleObjectsEx(child ? 2 : 1, handles,
-                toggleKey ? 50 : (child ? 500 : INFINITE), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                toggleKey ? 50 : (tick ? 200 : child ? 500 : INFINITE), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             if (result == WAIT_FAILED) break;
             MSG msg{};
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -205,6 +245,7 @@ public:
                 DispatchMessageW(&msg);
             }
             if (quit) break;
+            if (tick) tick();
             if (child) {
                 if (result == WAIT_OBJECT_0 && WaitForSingleObject(child.get(), 0) == WAIT_TIMEOUT) {
                     auto connected = listener->Accept(pid);
@@ -212,12 +253,13 @@ public:
                 } else if (result != WAIT_OBJECT_0 + 1 && GetTickCount64() < deadline) continue;
                 listener.reset();
                 child.reset();
+                shellChanged(0);
                 requests.Take();
                 Notify(L"界面启动失败或已取消。核心仍在运行，可以从托盘重试。");
                 StructuredLogger::Record("warning", "host", "background-restore-failed");
                 continue;
             }
-            if (toggleKey) PollKey();
+            PollKey();
             if (!restore && result != WAIT_OBJECT_0) continue;
             const bool interactive = restore;
             restore = false;
@@ -242,6 +284,7 @@ public:
             CloseHandle(info.hThread);
             child.reset(info.hProcess);
             pid = info.dwProcessId;
+            shellChanged(pid);
             deadline = GetTickCount64() + 180000;
             AllowSetForegroundWindow(pid);
         }

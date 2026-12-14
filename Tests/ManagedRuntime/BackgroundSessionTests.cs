@@ -35,6 +35,9 @@ internal static class BackgroundSessionTests
         while (!core.Status.ResourcesReady) await Task.Delay(100, timeout.Token);
         try
         {
+            check(!await core.EnterBackgroundAsync(new { gamepad = false, sync = (object?)null }) &&
+                  core.IsConnected && !process.HasExited && Tray() == 0,
+                "an invalid companion request cannot detach the UI or leave a native tray");
             check(await core.EnterBackgroundAsync(), "native tray confirmed handoff before disconnect");
             await core.DisposeAsync();
             await Task.Delay(750, timeout.Token);

@@ -273,8 +273,21 @@ public partial class App : Application
                 }
                 catch (Exception error) { updates.ShowError(error); }
             }
+            var sync = GetService<KuroAutoSyncService>();
+            coreHost.MarkerEvent += (_, request) =>
+            {
+                if (request.GetProperty("type").GetString() == "markerBackgroundGamepad")
+                    _ = gamepad.ResumeMapActionAsync(request);
+            };
             if (Program.Resume is { } resume)
+            {
+                // Until the service owner has retired it alone polls input.
+                gamepad.PauseInput();
+                explorationHotkey.PauseInput();
                 await coreHost.ResumeAsync(resume.Pid, resume.Ticket, startupCancellation.Token);
+                gamepad.ResumeInput();
+                explorationHotkey.ResumeInput();
+            }
             await GetService<IActivationService>().ActivateAsync(args, startupCancellation.Token);
             startupCancellation.Token.ThrowIfCancellationRequested();
             memoryTrace?.Mark("ui-ready");
@@ -285,7 +298,7 @@ public partial class App : Application
             {
                 if (change.PropertyName == "ResourceActivation") updates.Refresh();
             };
-            syncStartup = GetService<KuroAutoSyncService>().InitializeAsync();
+            syncStartup = sync.InitializeAsync(coreHost.ResumedSync);
             if (Program.Resume is not null)
             {
                 if (requestedByGame && !HideToTray()) MainWindow.Activate();
@@ -400,10 +413,13 @@ public partial class App : Application
                 Trace("background-deferred launcher-compatibility");
                 return;
             }
+            var pad = GetService<GamepadInputService>();
+            var hotkey = GetService<ExplorationHotkeyService>();
             string reason = "";
             string WaitingFor() => !core.IsConnected || !core.Status.ResourcesReady ? "等待核心就绪" :
                 !programHealthy || updates.Busy || !GetService<ResourceSnapshotService>().CanResume ? "等待更新完成" :
-                core.Configuration.GamepadEnabled ? "手柄适配已启用" : sync.IsEnabled ? "自动同步已启用" :
+                core.ServicesFailed ? "后台服务中断，已由界面接管" :
+                pad.NeedsShell || hotkey.Busy ? "正在处理输入" : sync.Busy ? "正在同步点位" :
                 tools.NeedsShell || guides.NeedsShell ? "辅助窗口或路线筛选正在使用" : "";
             while (true)
             {
@@ -423,13 +439,41 @@ public partial class App : Application
                 if (GetService<ILocalSettingsService>() is LocalSettingsService settings) await settings.FlushAsync();
                 if (closing || generation != trayGeneration || tray?.Hidden != true) return;
                 if (WaitingFor().Length > 0) continue;
+                var continuation = await sync.PrepareHandoffAsync();
+                if (sync.IsEnabled && continuation is null) continue;
+                if (closing || generation != trayGeneration || tray?.Hidden != true || WaitingFor().Length > 0)
+                {
+                    if (continuation != null) sync.RollbackHandoff();
+                    if (closing || generation != trayGeneration || tray?.Hidden != true) return;
+                    continue;
+                }
+                bool parked = false;
                 closing = true;
-                bool parked;
-                try { parked = await core.EnterBackgroundAsync(); }
-                finally { closing = false; }
+                try
+                {
+                    pad.PauseInput();
+                    hotkey.PauseInput();
+                    var config = core.Configuration;
+                    var services = config.GamepadEnabled || continuation != null ? new
+                    {
+                        gamepad = config.GamepadEnabled, device = pad.SelectedId,
+                        index = config.GamepadControllerIndex, sync = continuation
+                    } : null;
+                    parked = await core.EnterBackgroundAsync(services);
+                }
+                finally
+                {
+                    if (!parked)
+                    {
+                        if (continuation != null) sync.RollbackHandoff();
+                        pad.ResumeInput();
+                        hotkey.ResumeInput();
+                    }
+                    closing = false;
+                }
                 if (!parked)
                 {
-                    tray.ExplainRetention("后台托盘不可用");
+                    tray.ExplainRetention("后台交接未完成，已保留原有服务");
                     Trace("background-handoff-rejected");
                     return;
                 }

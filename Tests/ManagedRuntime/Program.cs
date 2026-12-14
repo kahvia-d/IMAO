@@ -112,6 +112,7 @@ try
     RouteFilterPlanTests.Run(Check);
     PlayStationInputTests.Run(Check);
     GamepadInputTests.Run(root, Check);
+    BackgroundPadTests.Run(Check);
     GuideSkipHoldGestureTests.Run(Check);
     GuideFocusLatchTests.Run(Check);
     GuideFocusHandoffTests.Run(Check);

@@ -17,14 +17,24 @@ namespace IMao_WinUI.Services;
 public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
 {
     private readonly KuroProgressSyncService sync;
-    private readonly ILocalSettingsService settings;
+    // One live owner, one timer. The deadline uses the same machine's monotonic
+    // clock and never survives the session. No settings or secrets are copied.
+    internal sealed record Handoff(long Due, int Failures, int State, string Profile);
+    private readonly ILocalSettingsService? settings;
+    private readonly object transfer = new();
+    private long due;
+    private int? resumedState;
+    private volatile bool paused, timerRunning, initializing = true;
+    private readonly CancellationTokenSource shutdown = new();
+    internal bool Busy => sync.Busy || timerRunning || gate.CurrentCount == 0 ||
+        Volatile.Read(ref instantRunning) != 0 || !instant.IsEmpty;
     private readonly CoreHostService core;
     private readonly KuroSyncSchedule schedule = new();
     private readonly Timer timer;
     private readonly SemaphoreSlim gate = new(1, 1);
     // Points the player marked locally, waiting to be written to Kuro. Keyed by
     // point so that a fast back-and-forth edit only sends its final state.
-    private readonly ConcurrentDictionary<string, KuroLocalChange> instant = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Profile, string Point), KuroLocalChange> instant = new();
     private int instantRunning;
     // The timer runs on a thread-pool thread, but every subscriber is a page that
     // touches its controls from this notification, so it has to arrive on the UI
@@ -36,7 +46,7 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
     [ObservableProperty] private string status = "自动同步未启用";
     [ObservableProperty] private string lastResult = "";
 
-    public KuroAutoSyncService(KuroProgressSyncService sync, ILocalSettingsService settings, CoreHostService core)
+    public KuroAutoSyncService(KuroProgressSyncService sync, ILocalSettingsService? settings, CoreHostService core)
     {
         this.sync = sync;
         this.settings = settings;
@@ -46,20 +56,33 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
     }
 
     /// <summary>Reads the persisted switch once at start-up and arms the timer.</summary>
-    public async Task InitializeAsync()
+    public Task InitializeAsync() => InitializeAsync(null);
+
+    internal async Task InitializeAsync(Handoff? resumed)
     {
-        bool enabled = await settings.ReadSettingAsync<bool?>(KuroSyncSettings.Automatic) ?? false;
+        bool enabled = await settings!.ReadSettingAsync<bool?>(KuroSyncSettings.Automatic) ?? false;
         IsEnabled = enabled;
-        if (!enabled) { Status = "自动同步未启用"; return; }
+        if (!enabled)
+        {
+            lock (transfer) { initializing = false; instant.Clear(); }
+            Status = "自动同步未启用";
+            return;
+        }
+        if (resumed != null && resumed.Profile == ActiveLedger()) { ResumeHandoff(resumed); return; }
         schedule.RecordStartup();
         Status = "自动同步已启用，稍后开始第一次同步";
         ScheduleNext();
+        lock (transfer)
+        {
+            initializing = false;
+            if (!instant.IsEmpty) StartInstantPush();
+        }
     }
 
     public async Task SetEnabledAsync(bool enabled)
     {
         IsEnabled = enabled;
-        await settings.SaveSettingAsync(KuroSyncSettings.Automatic, enabled);
+        await settings!.SaveSettingAsync(KuroSyncSettings.Automatic, enabled);
         if (enabled)
         {
             schedule.RecordStartup();
@@ -92,7 +115,7 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
     /// <summary>Runs one automatic pass now; returns null when there was nothing to write.</summary>
     public async Task<KuroSyncApplyResult?> RunOnceAsync(CancellationToken cancellationToken = default)
     {
-        if (disposed) return null;
+        if (disposed || paused) return null;
         // A timer callback can still be in flight while the app shuts down.
         bool entered;
         try { entered = await gate.WaitAsync(0, cancellationToken); }
@@ -121,7 +144,7 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
                 Status = $"自动同步已暂停：记录本 {profile} 在本机没有库街区凭据，请在设置页重新连接";
                 return null;
             }
-            int state = await settings.ReadSettingAsync<int?>(KuroSyncSettings.State) ?? 0;
+            int state = resumedState ?? await settings!.ReadSettingAsync<int?>(KuroSyncSettings.State) ?? 0;
             var comparison = await sync.PreviewAsync(profile, state == 0 ? null : state, cancellationToken);
             if (!comparison.NeedsApply)
             {
@@ -142,10 +165,59 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
             Status = $"自动同步失败（约 {schedule.NextDelay.TotalMinutes:0} 分钟后重试）：{error.Message}";
             return null;
         }
-        finally { if (!disposed) gate.Release(); }
+        finally { gate.Release(); }
     }
 
-    private void ScheduleNext() => timer.Change(schedule.NextDelay, Timeout.InfiniteTimeSpan);
+    private void ScheduleNext()
+    {
+        lock (transfer)
+        {
+            due = Environment.TickCount64 + (long)schedule.NextDelay.TotalMilliseconds;
+            if (!disposed && !paused) timer.Change(schedule.NextDelay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    internal async Task<Handoff?> PrepareHandoffAsync()
+    {
+        if (!IsEnabled || disposed || paused) return null;
+        int state = resumedState ?? await settings!.ReadSettingAsync<int?>(KuroSyncSettings.State) ?? 0;
+        lock (transfer)
+        {
+            if (disposed || paused || !IsEnabled || Busy) return null;
+            paused = true;
+            timer.Change(Timeout.Infinite, Timeout.Infinite);
+            return new(due, schedule.FailureCount, state, ActiveLedger());
+        }
+    }
+
+    internal void ResumeHandoff(Handoff continuation)
+    {
+        if (continuation.Profile != ActiveLedger())
+            throw new InvalidOperationException("自动同步记录本已切换");
+        lock (transfer)
+        {
+            IsEnabled = true;
+            initializing = false;
+            if (settings is null) resumedState = continuation.State;
+            schedule.RecordStartup();
+            for (int i = 0; i < Math.Clamp(continuation.Failures, 0, 32); i++) schedule.RecordFailure();
+            due = continuation.Due;
+            Status = "自动同步已恢复";
+            RollbackHandoff();
+        }
+    }
+
+    internal void RollbackHandoff()
+    {
+        lock (transfer)
+        {
+            if (disposed || !IsEnabled) return;
+            paused = false;
+            timer.Change((int)Math.Clamp(due - Environment.TickCount64, 0,
+                (long)KuroSyncSchedule.MaximumRetry.TotalMilliseconds), Timeout.Infinite);
+            if (!instant.IsEmpty) StartInstantPush();
+        }
+    }
 
     /// <summary>
     /// A local completion should not wait ten minutes, so it is written as soon as
@@ -154,15 +226,21 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
     /// </summary>
     private void OnMarkerEvent(object? sender, JsonElement value)
     {
-        if (disposed || !IsEnabled) return;
+        // A new owner can receive a pending completion in the same pipe batch
+        // as its activation, before the settings read continuation is scheduled.
+        if (disposed || (!IsEnabled && !initializing)) return;
         try
         {
             string profile = ActiveLedger();
             if (!KuroLocalChange.TryRead(value, profile, out var change) || !sync.IsConnected(profile)) return;
-            instant[change.Key] = change;
-            StartInstantPush();
+            lock (transfer)
+            {
+                if (disposed || (!IsEnabled && !initializing)) return;
+                instant[(profile, change.Key)] = change;
+                if (!paused && !initializing) StartInstantPush();
+            }
         }
-        catch (Exception) { }
+        catch (Exception error) { ReportInstantPush(0, 1, error.GetType().Name); }
     }
 
     private void StartInstantPush()
@@ -179,13 +257,17 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
             {
                 var batch = instant.ToArray();
                 if (batch.Length == 0) break;
-                foreach (var entry in batch) instant.TryRemove(entry.Key, out _);
-                string profile = ActiveLedger();
-                if (profile.Length == 0 || !sync.IsConnected(profile)) break;
+                // A newer edit can arrive between enumeration and removal.
+                // Remove only the revision we are actually about to send.
+                var pending = (ICollection<KeyValuePair<(string Profile, string Point), KuroLocalChange>>)instant;
                 int pushed = 0, failed = 0;
                 foreach (var entry in batch)
                 {
-                    try { if (await sync.PushLocalChangeAsync(profile, entry.Value)) ++pushed; }
+                    if (!pending.Remove(entry)) continue;
+                    // If the player changed ledgers, leave this revision in the
+                    // original outbox. Never apply it to the newly active one.
+                    if (!IsEnabled || ActiveLedger() != entry.Key.Profile) continue;
+                    try { if (await sync.PushLocalChangeAsync(entry.Key.Profile, entry.Value, shutdown.Token)) ++pushed; }
                     catch (Exception) { ++failed; }
                 }
                 ReportInstantPush(pushed, failed);
@@ -218,16 +300,33 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
 
     private async Task RunScheduledAsync()
     {
-        if (disposed || !IsEnabled) return;
-        try { await RunOnceAsync(); }
-        finally { if (!disposed && IsEnabled) ScheduleNext(); }
+        lock (transfer)
+        {
+            if (disposed || paused || !IsEnabled || timerRunning) return;
+            timerRunning = true;
+        }
+        try { await RunOnceAsync(shutdown.Token); }
+        catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }
+        finally
+        {
+            lock (transfer)
+            {
+                if (!disposed && IsEnabled) ScheduleNext();
+                timerRunning = false;
+            }
+        }
     }
 
     public void Dispose()
     {
-        disposed = true;
+        lock (transfer)
+        {
+            if (disposed) return;
+            disposed = true;
+            timer.Dispose();
+        }
+        shutdown.Cancel();
         core.MarkerEvent -= OnMarkerEvent;
-        timer.Dispose();
-        gate.Dispose();
+        // A cancelled HTTP pass can still unwind through gate.Release().
     }
 }

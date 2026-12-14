@@ -66,6 +66,37 @@ internal static class KuroAutoSyncTests
         await reopened.InitializeAsync();
         check(reopened.IsEnabled, "a new session restores the saved automatic switch");
 
+        await settings.SaveSettingAsync(KuroSyncSettings.State, 8);
+        var ticket = await reopened.PrepareHandoffAsync();
+        check(ticket is { State: 8, Failures: 0 } && ticket.Profile == accounts.ActiveId &&
+            ticket.Due > Environment.TickCount64 && ticket.Due <= Environment.TickCount64 + 30000,
+            "background handoff carries the active ledger, region and remaining startup deadline");
+        check(await reopened.PrepareHandoffAsync() is null, "a paused auto sync cannot hand off twice");
+        reopened.RollbackHandoff();
+        var second = await reopened.PrepareHandoffAsync();
+        check(second == ticket, "rejected tray handoff restores the original deadline without a fresh delay");
+        using (var worker = new KuroAutoSyncService(sync, null, core))
+        {
+            worker.ResumeHandoff(ticket! with { Failures = 3 });
+            var returned = await worker.PrepareHandoffAsync();
+            check(returned == (ticket! with { Failures = 3 }), "restoring the UI preserves automatic sync backoff and region");
+            bool refused = false;
+            try { worker.ResumeHandoff(ticket! with { Profile = "different" }); }
+            catch (InvalidOperationException) { refused = true; }
+            check(refused, "a worker cannot resume synchronization for another ledger");
+        }
+        reopened.RollbackHandoff();
+        using (var expired = new KuroAutoSyncService(sync, null, core))
+        {
+            expired.ResumeHandoff(ticket! with { Due = Environment.TickCount64 - 1, Failures = 2 });
+            var until = Environment.TickCount64 + 5000;
+            while ((expired.Busy || !expired.Status.Contains("凭据")) && Environment.TickCount64 < until)
+                await Task.Delay(20);
+            var next = await expired.PrepareHandoffAsync();
+            check(next is { Failures: 0 } && next.Due - Environment.TickCount64 > 590000 &&
+                expired.Status.Contains("凭据"), "overdue background timer runs offline and returns its next normal deadline");
+        }
+
         // Immediate push reads the same completion event the native core publishes.
         static string Event(string source, string profile, bool completed) =>
             "{\"type\":\"markerCompletionChanged\",\"source\":\"" + source + "\",\"profileId\":\"" + profile + "\"," +

@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace IMao_WinUI.Services;
 
-internal readonly record struct PerformanceTarget(int? CorePid, bool Cloud, string Scene, string Localization, int? ShellPid = null);
+internal readonly record struct PerformanceTarget(int? CorePid, bool Cloud, string Scene, string Localization, int? ShellPid = null, int? ServicesPid = null);
 internal sealed record ProcessUsage(double? Cpu, double WorkingMiB, double PrivateMiB, double? Gpu);
 internal sealed record DiskUsage(double? LogsMiB, double? GuidesMiB, double? DiagnosticsMiB, double? PerformanceMiB)
 {
@@ -12,12 +12,13 @@ internal sealed record DiskUsage(double? LogsMiB, double? GuidesMiB, double? Dia
 }
 internal sealed record PerformancePoint(DateTimeOffset At, double Seconds, string Scene, string Localization,
     ProcessUsage? Ui, ProcessUsage? Core, ProcessUsage? Game, bool Foreground, string Resolution,
-    FrameStats Frames, PerformanceWindow Events, DiskUsage? Storage, string FrameStatus, string Warning, ProcessUsage? Recorder = null)
+    FrameStats Frames, PerformanceWindow Events, DiskUsage? Storage, string FrameStatus, string Warning, ProcessUsage? Recorder = null, ProcessUsage? Services = null, bool ServicesExpected = false)
 {
-    public double? TotalCpu => Ui?.Cpu is double ui && Core?.Cpu is double core
-        ? ui + core + (Recorder is null ? 0 : Recorder.Cpu) : null;
-    public double? TotalWorking => Ui?.WorkingMiB + Core?.WorkingMiB + (Recorder?.WorkingMiB ?? 0);
-    public double? TotalPrivate => Ui?.PrivateMiB + Core?.PrivateMiB + (Recorder?.PrivateMiB ?? 0);
+    private bool MissingServices => ServicesExpected && Services is null;
+    public double? TotalCpu => !MissingServices && Ui?.Cpu is double ui && Core?.Cpu is double core
+        ? ui + core + (Recorder is null ? 0 : Recorder.Cpu) + (Services is null ? 0 : Services.Cpu) : null;
+    public double? TotalWorking => MissingServices ? null : Ui?.WorkingMiB + Core?.WorkingMiB + (Recorder?.WorkingMiB ?? 0) + (Services?.WorkingMiB ?? 0);
+    public double? TotalPrivate => MissingServices ? null : Ui?.PrivateMiB + Core?.PrivateMiB + (Recorder?.PrivateMiB ?? 0) + (Services?.PrivateMiB ?? 0);
 }
 
 // PDH's English path avoids localized category names. Report the busiest
@@ -119,7 +120,7 @@ internal sealed class PerformanceSampler : IDisposable
         }
     }
 
-    private readonly CpuReader recorder = new(), ui = new(), core = new(), game = new();
+    private readonly CpuReader recorder = new(), services = new(), ui = new(), core = new(), game = new();
     private readonly PerformanceGpu gpu = new();
     private Task? gpuWarmup;
     private Process? client;
@@ -182,7 +183,7 @@ internal sealed class PerformanceSampler : IDisposable
                     issues.Add(gpu.Problem);
                 else
                 {
-                    values = gpu.Sample(target.ShellPid ?? Environment.ProcessId, target.CorePid, GamePid);
+                    values = gpu.Sample(target.ShellPid ?? Environment.ProcessId, target.CorePid, GamePid, target.ServicesPid);
                     if (gpu.Problem.Length > 0) issues.Add(gpu.Problem);
                 }
             }
@@ -223,11 +224,12 @@ internal sealed class PerformanceSampler : IDisposable
             using var self = Process.GetCurrentProcess();
             recording = recorder.Read(self, null);
         }
+        var serviceUsage = Read(services, target.ServicesPid, "后台服务");
         return new(DateTimeOffset.Now, seconds, scene, state,
             target.ShellPid == 0 ? new ProcessUsage(0, 0, 0, 0) : Read(ui, target.ShellPid ?? Environment.ProcessId, "界面"),
             Read(core, target.CorePid, "识别核心"), Read(game, GamePid, "游戏"),
             Focused, resolution, frames, events, disk, trace is null ? "" : target.Cloud ? "云游戏无本地显示帧" : trace.Status,
-            string.Join(" · ", issues), recording);
+            string.Join(" · ", issues), recording, serviceUsage, target.ServicesPid.HasValue);
     }
 
     public static DiskUsage MeasureStorage(string root)

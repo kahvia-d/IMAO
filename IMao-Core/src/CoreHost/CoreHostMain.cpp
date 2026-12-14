@@ -315,7 +315,7 @@ class SessionRecorder {
     std::shared_ptr<Capture> current;
     json latest;
     uint64_t revision = 0;
-    std::atomic<DWORD> ui{0};
+    std::atomic<DWORD> ui{0}, services{0};
 
     void Update(json value) {
         std::scoped_lock lock(mutex);
@@ -326,12 +326,16 @@ class SessionRecorder {
         std::scoped_lock lock(mutex);
         return current && !current->finished ? current : nullptr;
     }
-    static json Target(DWORD pid) {
+    json Target(DWORD pid) {
         const auto state = RuntimeStatus::Snapshot();
-        return {{"type", "target"}, {"ui", pid}, {"scene", state.gameState}, {"localization", state.localization}};
+        // RuntimeStatus retains the last observation while exploration is stopped.
+        const bool live = state.coreState == "running" || state.coreState == "recovering";
+        return {{"type", "target"}, {"ui", pid}, {"services", services.load()},
+            {"scene", live ? state.gameState : "unknown"}, {"localization", live ? state.localization : "waiting"}};
     }
 public:
     void SetShell(DWORD pid) { ui = pid; }
+    void SetServices(DWORD pid) { services = pid; }
     void Log(const StructuredLogEvent& event) {
         if (auto capture = Active()) capture->events.PublishEvent(LogEvent(event));
     }
@@ -934,6 +938,150 @@ bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shoul
     return true;
 }
 
+// An optional non-XAML companion. The foreground pipe remains in charge until
+// the child is authenticated and ready. Its narrow protocol never configures,
+// shuts down or replaces the recognition host.
+class BackgroundWorker {
+    BackgroundSession::Tray& tray;
+    std::shared_ptr<BackgroundSession::Requests> requests;
+    wil::unique_handle child, ready{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    std::unique_ptr<PipeConnection> pipe;
+    std::unique_ptr<PipeEventDispatcher> events;
+    std::atomic<bool> started{false}, stopping{false}, failed{false};
+    bool pad = false, synced = false;
+    json sync;
+    ULONGLONG nextContext = 0;
+    std::jthread reader;
+
+    void Listen() {
+        try {
+            std::string line;
+            bool armed = false;
+            while (pipe->ReadLine(line)) {
+                const auto command = json::parse(line);
+                if (command.value("version", 0) != kProtocolVersion) break;
+                const auto type = command.value("type", "");
+                if (!armed && type == "serviceReady") {
+                    SendAck(*events, command, true, "就绪");
+                    armed = true;
+                    SetEvent(ready.get());
+                    continue;
+                }
+                if (!armed || !started) break;
+                if (stopping && type == "serviceFinished") {
+                    if (!command.at("sync").is_null()) sync = command.at("sync");
+                    pipe->Send({{"version", kProtocolVersion}, {"type", "ack"}, {"accepted", true},
+                        {"requestId", command.at("requestId")}});
+                    return;
+                }
+                if (pad && type == "serviceToggle") {
+                    if (!stopping) tray.ToggleFromPad(command.value("canStart", false));
+                    SendAck(*events, command, !stopping, "启停探索");
+                } else if (pad && type == "serviceOpen") {
+                    const auto action = command.value("action", "");
+                    const auto current = ReadGamepadContext().data;
+                    bool valid = !stopping && (action == "OpenToolbar" || action == "OpenAssistant") &&
+                        current.value("bigMap", false) && current.value("gameFocused", false) &&
+                        current.at("contextGeneration") == command.at("contextGeneration") &&
+                        current.at("profileId") == command.at("profileId") && current.at("gameHwnd") == command.at("gameHwnd");
+                    if (valid) requests->Capture({{"type", "markerBackgroundGamepad"}, {"action", action},
+                        {"gameHwnd", current.at("gameHwnd")}, {"contextGeneration", current.at("contextGeneration")},
+                        {"profileId", current.at("profileId")}});
+                    SendAck(*events, command, valid, valid ? "已请求界面" : "地图状态已变化");
+                } else if ((pad && type == "markerGamepadWorldAction") ||
+                    (synced && (type == "markerPreviewSync" || type == "markerGetSnapshot" ||
+                        type == "markerApplyRemote" || type == "markerInitializeSync" ||
+                        type == "markerGetOutbox" || type == "markerAcknowledgeSync"))) {
+                    bool unused = false;
+                    HandleCommand(*events, command, unused);
+                } else break;
+            }
+        } catch (const std::exception&) {}
+        failed = true;
+        if (!stopping && started) {
+            StructuredLogger::Record("warning", "host", "background-service-disconnected");
+            requests->Capture({{"type", "markerServiceFailure"}});
+        }
+    }
+public:
+    BackgroundWorker(BackgroundSession::Tray& owner, std::shared_ptr<BackgroundSession::Requests> queue)
+        : tray(owner), requests(std::move(queue)) {}
+    ~BackgroundWorker() { Stop(); }
+    bool UsesPad() const { return pad; }
+    bool Prepare(const json& options, SessionRecorder& recorder) {
+        pad = options.at("gamepad").get<bool>();
+        sync = options.at("sync");
+        synced = !sync.is_null();
+        if ((!pad && !synced) || !ready) return false;
+        GUID guid{};
+        wchar_t id[40]{};
+        if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, id, 40)) return false;
+        const auto owner = std::to_wstring(GetCurrentProcessId());
+        BackgroundSession::Listener listener(L"IMao.Services." + owner + L"." + id);
+        const auto root = ResourceSnapshotContext::ExecutableDirectory();
+        const auto exe = (root / L"IMao-WinUI.exe").wstring();
+        auto args = L"\"" + exe + L"\" --background-services " + owner + L" " + id;
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION info{};
+        if (!listener.Begin() || !CreateProcessW(exe.c_str(), args.data(), nullptr, nullptr, FALSE,
+            CREATE_NO_WINDOW, nullptr, root.c_str(), &si, &info)) return false;
+        CloseHandle(info.hThread);
+        child.reset(info.hProcess);
+        recorder.SetServices(info.dwProcessId);
+        const auto until = GetTickCount64() + 5500;
+        HANDLE wait[] = {listener.Ready(), child.get()};
+        if (WaitForMultipleObjects(2, wait, FALSE, 5500) != WAIT_OBJECT_0) return false;
+        auto handle = listener.Accept(info.dwProcessId);
+        if (handle == INVALID_HANDLE_VALUE) return false;
+        pipe = std::make_unique<PipeConnection>(handle);
+        if (!pipe->Send({{"version", kProtocolVersion}, {"type", "serviceSetup"}, {"options", options}})) return false;
+        events = std::make_unique<PipeEventDispatcher>(*pipe);
+        reader = std::jthread([this] { Listen(); });
+        wait[0] = ready.get();
+        const auto now = GetTickCount64();
+        return now < until && WaitForMultipleObjects(2, wait, FALSE, DWORD(until - now)) == WAIT_OBJECT_0 && !failed;
+    }
+    void Begin() {
+        started = true;
+        if (failed || !pipe->Send({{"version", kProtocolVersion}, {"type", "serviceBegin"}})) {
+            failed = true;
+            requests->Capture({{"type", "markerServiceFailure"}});
+        }
+    }
+    void Input() {
+        if (!pad || failed || GetTickCount64() < nextContext) return;
+        nextContext = GetTickCount64() + 200;
+        events->PublishStatus({{"version", kProtocolVersion}, {"type", "serviceInput"},
+            {"context", ReadGamepadContext().data}});
+    }
+    void Forward(const json& value) {
+        if (!synced || stopping || failed || value.value("type", "") != "markerCompletionChanged" ||
+            value.value("source", "") != "local") return;
+        auto event = value;
+        event["version"] = kProtocolVersion;
+        events->PublishEvent(std::move(event));
+    }
+    void Stop() {
+        if (stopping.exchange(true)) return;
+        if (started && !failed) pipe->Send({{"version", kProtocolVersion}, {"type", "serviceStop"}});
+        if (child && started && WaitForSingleObject(child.get(), 3000) == WAIT_TIMEOUT) {
+            failed = true;
+            StructuredLogger::Record("warning", "host", "background-service-stop-timeout");
+        }
+        if (pipe) pipe->Disconnect();
+        if (reader.joinable()) reader.join();
+        if (events) events->Stop();
+        if (child && WaitForSingleObject(child.get(), 250) == WAIT_TIMEOUT) {
+            // Only our own verified, disposable companion, never the game or UI.
+            TerminateProcess(child.get(), 1);
+            WaitForSingleObject(child.get(), 500);
+        }
+    }
+    json Result() const {
+        return {{"version", kProtocolVersion}, {"type", "serviceReturn"}, {"sync", sync}, {"failed", failed.load()}};
+    }
+};
+
 std::optional<std::wstring> ParsePipeName(int argc, char** argv) {
     for (int index = 1; index + 1 < argc; ++index) {
         if (std::string(argv[index]) == "--pipe") return Utf8ToWide(argv[index + 1]);
@@ -1082,11 +1230,15 @@ int wmain(int argc, wchar_t** wideArgv) {
     if (handle == INVALID_HANDLE_VALUE) return 4;
     bool shouldExit = false, resuming = false;
     auto requests = std::make_shared<BackgroundSession::Requests>();
-    json target;
+    auto markers = std::make_shared<BackgroundSession::MarkerRelay>();
+    DrawItemBase::SetMarkerEventCallback([markers](const json& value) { markers->Publish(value); });
+    auto releaseMarkers = wil::scope_exit([&] { DrawItemBase::SetMarkerEventCallback({}); });
+    json target, serviceReturn;
     wil::unique_hfile launcherLease;
     auto recorder = std::make_shared<SessionRecorder>();
     while (handle != INVALID_HANDLE_VALUE) {
         std::unique_ptr<BackgroundSession::Tray> tray;
+        std::shared_ptr<BackgroundWorker> services;
         PipeConnection connection(handle);
         GetNamedPipeClientProcessId(handle, &controllerProcessId);
         recorder->SetShell(controllerProcessId);
@@ -1097,14 +1249,14 @@ int wmain(int argc, wchar_t** wideArgv) {
         auto detach = wil::scope_exit([&] {
             gate->StopAndWait();
             StructuredLogger::SetObserver({});
-            DrawItemBase::SetMarkerEventCallback({});
             RoutePlanningService::SetEventCallback({});
         });
-        DrawItemBase::SetMarkerEventCallback([gate](const json& value) {
+        auto deliverToShell = [gate](const json& value) {
             json event = value;
             event["version"] = kProtocolVersion;
             gate->Invoke([&](auto& dispatcher) { dispatcher.PublishEvent(std::move(event)); });
-        });
+        };
+        if (!resuming) markers->Switch(deliverToShell);
         RoutePlanningService::SetEventCallback([gate](const json& value) {
             json event = value;
             event["version"] = kProtocolVersion;
@@ -1153,7 +1305,19 @@ int wmain(int argc, wchar_t** wideArgv) {
                             continue;
                         }
                     }
+                    markers->Switch();
+                    auto rollback = wil::scope_exit([&] { if (!tray) markers->Switch(deliverToShell); });
                     auto candidate = std::make_unique<BackgroundSession::Tray>();
+                    auto uncount = wil::scope_exit([&] { if (!services) recorder->SetServices(0); });
+                    std::shared_ptr<BackgroundWorker> pending;
+                    if (command.contains("services")) {
+                        pending = std::make_shared<BackgroundWorker>(*candidate, requests);
+                        if (!pending->Prepare(command.at("services"), *recorder)) {
+                            StructuredLogger::Record("warning", "host", "background-service-prepare-failed");
+                            SendAck(events, command, false, "后台服务未就绪，继续使用原界面");
+                            continue;
+                        }
+                    }
                     if (!requests->wake || !candidate->Open(command)) {
                         SendAck(events, command, false, "无法建立后台托盘，继续使用原界面");
                         continue;
@@ -1162,11 +1326,18 @@ int wmain(int argc, wchar_t** wideArgv) {
                     // A pipe failure without an explicit handoff still shuts down the host.
                     if (connection.Send({{"version", kProtocolVersion}, {"type", "ack"},
                         {"requestId", command.at("requestId")}, {"accepted", true}, {"message", "轻量后台已就绪"}}))
+                    {
                         tray = std::move(candidate);
+                        services = std::move(pending);
+                    }
                     break;
                 }
                 if (resuming && type == "resume" && command.value("version", 0) == kProtocolVersion) {
                     resuming = false;
+                    if (!serviceReturn.is_null()) {
+                        events.PublishEvent(std::move(serviceReturn));
+                        serviceReturn = nullptr;
+                    }
                     events.PublishStatus(StatusEvent());
                     if (!target.is_null()) events.PublishEvent({{"version", kProtocolVersion},
                         {"type", "resumeTarget"}, {"target", target}});
@@ -1178,6 +1349,7 @@ int wmain(int argc, wchar_t** wideArgv) {
                         request["version"] = kProtocolVersion;
                         events.PublishEvent(std::move(request));
                     }
+                    markers->Switch(deliverToShell);
                     SendAck(events, command, true, "已恢复后台会话");
                     continue;
                 }
@@ -1205,11 +1377,27 @@ int wmain(int argc, wchar_t** wideArgv) {
         recorder->SetShell(0);
         StructuredLogger::SetObserver([recorder](const StructuredLogEvent& event) { recorder->Log(event); });
         target = tray->Capture();
-        DrawItemBase::SetMarkerEventCallback([requests](const json& value) { requests->Capture(value); });
+        std::function<void()> tick;
+        if (services) {
+            services->Begin();
+            if (services->UsesPad()) tick = [&] { services->Input(); };
+        }
+        auto retire = wil::scope_exit([&] {
+            markers->Switch();
+            if (services) services->Stop();
+        });
+        markers->Switch([requests, services](const json& value) {
+            requests->Capture(value);
+            if (services) services->Forward(value);
+        });
         StructuredLogger::Record("info", "host", "background-enter");
-        handle = tray->Run(*requests, snapshotName);
+        handle = tray->Run(*requests, snapshotName, tick, [&](DWORD pid) { recorder->SetShell(pid); });
+        retire.reset();
+        if (services) {
+            serviceReturn = services->Result();
+            recorder->SetServices(0);
+        }
         StructuredLogger::SetObserver({});
-        DrawItemBase::SetMarkerEventCallback({});
         resuming = handle != INVALID_HANDLE_VALUE;
         StructuredLogger::Record("info", "host", resuming ? "background-resume" : "background-exit");
     }

@@ -209,6 +209,8 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
         var cpu = new Measurement();
         var recorderCpu = new Measurement();
         var recorderWorking = new Measurement();
+        var servicesCpu = new Measurement();
+        var servicesWorking = new Measurement();
         var uiCpu = new Measurement();
         var coreCpu = new Measurement();
         var uiGpu = new Measurement();
@@ -239,6 +241,8 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
                 cpu.Add(point.TotalCpu);
                 recorderCpu.Add(point.Recorder?.Cpu);
                 recorderWorking.Add(point.Recorder?.WorkingMiB);
+                servicesCpu.Add(point.Services?.Cpu);
+                servicesWorking.Add(point.Services?.WorkingMiB);
                 uiCpu.Add(point.Ui?.Cpu);
                 coreCpu.Add(point.Core?.Cpu);
                 uiGpu.Add(point.Ui?.Gpu);
@@ -302,6 +306,7 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
         var report = new PerformanceReport
         {
             Started = start, Version = version, Seconds = length.TotalSeconds, Id = id, Resolution = resolution,
+            ServicesCpu = servicesCpu.Mean, ServicesWorking = servicesWorking.Mean,
             RecorderCpu = recorderCpu.Mean, RecorderWorking = recorderWorking.Mean,
             Samples = count, Cpu = cpu.Mean, UiCpu = uiCpu.Mean, CoreCpu = coreCpu.Mean, UiGpu = uiGpu.Mean, CoreGpu = coreGpu.Mean,
             Working = working.Mean, PeakWorking = working.Peak, Private = committed.Mean, GameCpu = gameCpu.Mean, GameGpu = gameGpu.Mean,

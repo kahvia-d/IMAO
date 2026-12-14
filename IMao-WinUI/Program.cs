@@ -19,6 +19,16 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if (args.FirstOrDefault() == "--background-services")
+        {
+            try { Services.BackgroundServices.Run(args); }
+            catch (Exception error)
+            {
+                StartupLog.Write("background-services-failed " + error.GetType().Name);
+                Environment.ExitCode = 1;
+            }
+            return;
+        }
         if (args.FirstOrDefault() == "--session-recorder")
         {
             try

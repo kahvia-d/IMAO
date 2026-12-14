@@ -30,6 +30,10 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
     internal int? PerformancePid => performancePid is int pid and > 0 ? pid : null;
     internal event Action<string, string, bool>? PerformanceEvent;
     internal event Action<JsonElement>? RecordingChanged;
+    internal event Action<JsonElement>? ServiceEvent;
+    internal KuroAutoSyncService.Handoff? ResumedSync { get; private set; }
+    internal bool ServicesFailed { get; private set; }
+    private bool serviceClient;
     private bool disposed;
     private readonly string hostDirectory;
     private readonly ResourceSnapshotService? resourceSnapshots;
@@ -136,14 +140,18 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
 
     // Attach before any page can issue EnsureStartedAsync. Never re-send the startup
     // configuration, item filter, profile or Start command to a live session.
-    internal async Task ResumeAsync(int pid, Guid ticket, CancellationToken ct)
+    internal Task ResumeAsync(int pid, Guid ticket, CancellationToken ct) => AttachAsync(pid, ticket, false, ct);
+    internal Task AttachServicesAsync(int pid, Guid ticket, CancellationToken ct) => AttachAsync(pid, ticket, true, ct);
+
+    private async Task AttachAsync(int pid, Guid ticket, bool services, CancellationToken ct)
     {
         await lifecycleLock.WaitAsync(ct);
         try
         {
             if (active is not null || disposed) throw new InvalidOperationException("已有核心连接");
             var guard = Process.GetProcessById(pid);
-            var pipe = new NamedPipeClientStream(".", $"IMao.Resume.{pid}.{ticket:B}",
+            string channel = services ? "Services" : "Resume";
+            var pipe = new NamedPipeClientStream(".", $"IMao.{channel}.{pid}.{ticket:B}",
                 PipeDirection.InOut, PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Identification);
             try
             {
@@ -155,6 +163,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                     throw new IOException("后台核心身份验证失败");
             }
             catch { guard.Dispose(); pipe.Dispose(); throw; }
+            serviceClient = services;
             var session = new Session { Process = guard, Pipe = pipe, Resumed = true };
             active = session;
             performancePid = pid;
@@ -163,7 +172,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
             session.Writer = new StreamWriter(pipe, new UTF8Encoding(false), 64 * 1024, leaveOpen: true);
             IsConnected = true;
             session.ReaderTask = ReadEventsAsync(session);
-            if (!await SendLockedAsync(session, "resume", null, ct)) throw new IOException("后台核心拒绝恢复");
+            if (!services && !await SendLockedAsync(session, "resume", null, ct)) throw new IOException("后台核心拒绝恢复");
         }
         finally { lifecycleLock.Release(); }
     }
@@ -184,7 +193,19 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         finally { lifecycleLock.Release(); }
     }
 
-    internal async Task<bool> EnterBackgroundAsync()
+    internal async Task SendServiceCommandAsync(string command, Dictionary<string, object?>? fields, CancellationToken ct)
+    {
+        await lifecycleLock.WaitAsync(ct);
+        try
+        {
+            if (!serviceClient || active is not { } session || !IsConnected ||
+                !await SendLockedAsync(session, command, fields, ct))
+                throw new IOException("后台服务命令未完成");
+        }
+        finally { lifecycleLock.Release(); }
+    }
+
+    internal async Task<bool> EnterBackgroundAsync(object? services = null)
     {
         await lifecycleLock.WaitAsync();
         try
@@ -192,6 +213,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
             if (disposed || active is not { } session || !IsConnected || !session.Pipe.IsConnected ||
                 session.ReaderTask?.IsCompleted != false) return false;
             Dictionary<string, object?> payload = new() { ["key"] = Configuration.ToggleEnabledKey };
+            if (services != null) payload["services"] = services;
             if (SelectedCaptureTarget is { } target) payload["captureTarget"] = target.ToPayload();
             session.Parking = true;
             try
@@ -218,6 +240,8 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         if (disposed) return null;
         if (active is { } current && !current.Stop.IsCancellationRequested && current.Pipe.IsConnected && current.ReaderTask?.IsCompleted != true)
             return current;
+        // The companion borrows this exact session. It never launches a replacement.
+        if (serviceClient) return null;
         await CloseLockedAsync();
         SetConnectionState("connecting", "正在启动 CoreHost");
         string path = Path.Combine(hostDirectory, "IMao-CoreHost.exe");
@@ -722,6 +746,15 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                         ulong.Parse(target.GetProperty("processCreatedAt").GetString()!, System.Globalization.CultureInfo.InvariantCulture));
                     OnSessionUi(session, () => SelectedCaptureTarget = selection);
                 }
+                else if (type == "serviceReturn" && session.Resumed && !serviceClient)
+                {
+                    ServicesFailed = root.GetProperty("failed").GetBoolean();
+                    ResumedSync = root.GetProperty("sync").Deserialize<KuroAutoSyncService.Handoff>();
+                }
+                else if (serviceClient && type is "serviceSetup" or "serviceBegin" or "serviceStop" or "serviceInput")
+                {
+                    ServiceEvent?.Invoke(root.Clone());
+                }
                 else if (type == "recorder")
                 {
                     RecordingChanged?.Invoke(root);
@@ -876,6 +909,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
     {
         Session? session = active;
         if (session is null) return;
+        keepAlive |= serviceClient;
         active = null;
         performancePid = 0;
         session.Stop.Cancel();

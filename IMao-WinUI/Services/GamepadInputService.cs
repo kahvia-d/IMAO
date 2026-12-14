@@ -56,6 +56,35 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
     /// 时用它去读同一只手柄，避免各读一只手柄（见 MarkerGuideCoordinator.DeferGamepadFocusHandoff）。
     /// </summary>
     internal int SelectedDevice => selectedDevice;
+    internal string SelectedId => selection.Device?.Id ?? configuredId;
+    internal bool NeedsShell => configurationPending || dispatching || toggling || toolbar.HasHost;
+    internal void PauseInput() => timer.Stop();
+    internal void ResumeInput() { if (enabled && !disposed) timer.Start(); }
+
+    // Opening XAML may take longer than a map transition. Never apply a queued
+    // shoulder button to another map, ledger or window.
+    internal async Task ResumeMapActionAsync(JsonElement request)
+    {
+        if (disposed || !enabled || dispatching || !core.IsConnected) return;
+        try
+        {
+            var current = await core.ExecuteMarkerAsync("markerGetGamepadContext", new { }, lifetime.Token);
+            if (disposed || !enabled || dispatching || !Flag(current, "available") || !Flag(current, "bigMap") ||
+                Number(current, "gameHwnd") != unchecked((ulong)GetForegroundWindow().ToInt64()) ||
+                Number(current, "gameHwnd") != Number(request, "gameHwnd") ||
+                Number(current, "contextGeneration") != Number(request, "contextGeneration") ||
+                Text(current, "profileId") != Text(request, "profileId"))
+            {
+                core.ReportGamepadDiagnostic("background-map-action-expired", "map context or focus changed");
+                return;
+            }
+            runtime = current; runtimeAt = Now;
+            if (Text(request, "action") == "OpenToolbar") await DispatchAsync(GamepadAction.OpenToolbar);
+            else if (Text(request, "action") == "OpenAssistant") await DispatchAsync(GamepadAction.OpenAssistant);
+        }
+        catch (OperationCanceledException) when (disposed) { }
+        catch (Exception error) { core.ReportUserError("后台手柄操作未完成：" + error.Message); }
+    }
 
     public GamepadInputService(CoreHostService core, MarkerGuideCoordinator guides)
         : this(core, guides, new ControllerDeviceSource(), null) { }

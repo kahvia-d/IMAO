@@ -64,6 +64,10 @@ public sealed class ExplorationHotkeyService : IDisposable
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
 
+    internal bool Busy => toggling;
+    internal void PauseInput() => timer.Stop();
+    internal void ResumeInput() { if (!disposed) timer.Start(); }
+
     public void Dispose()
     {
         if (disposed) return;

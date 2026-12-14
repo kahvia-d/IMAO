@@ -21,6 +21,8 @@ public sealed class KuroProgressSyncService
     // while the user is applying a preview.
     private readonly SemaphoreSlim gate = new(1, 1);
 
+    internal bool Busy => gate.CurrentCount == 0;
+
     public KuroProgressSyncService(CoreHostService core, KuroWebDavCredentialSyncService? webDavSync = null)
         : this(core, UserDataPaths.KuroSync, webDavSync) { }
 

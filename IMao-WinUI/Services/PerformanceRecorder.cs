@@ -36,7 +36,8 @@ internal static class PerformanceRecorder
         int seconds = start.GetProperty("seconds").GetInt32();
         bool cloud = start.GetProperty("cloud").GetBoolean();
         PerformanceTarget ReadTarget(JsonElement row) => new(pid, cloud,
-            row.GetProperty("scene").GetString()!, row.GetProperty("localization").GetString()!, row.GetProperty("ui").GetInt32());
+            row.GetProperty("scene").GetString()!, row.GetProperty("localization").GetString()!, row.GetProperty("ui").GetInt32(),
+            row.TryGetProperty("services", out var worker) && worker.GetInt32() > 0 ? worker.GetInt32() : null);
         var target = ReadTarget(start);
         var gate = new object();
         await using var monitor = new PerformanceMonitor(root, version, () => { lock (gate) return target; });
