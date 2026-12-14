@@ -95,8 +95,26 @@ class Window {
                     op==Action::Link || op==Action::Retry) IntersectRect(&hit,&r,&viewport);
                 if (!IsRectEmpty(&hit)) buttons.emplace_back(hit,op);
             }
-            if (!link) c.Box(r,!enable?RGB(20,23,28):hover==op?hoverColor:button,S(4));
-            c.Label(r,label,S(14),enable?(link?accent:RGB(251,251,252)):RGB(91,94,100),false,true);
+            const bool main=op==Action::Complete && !completed;
+            const bool nav=op==Action::Back || op==Action::Forward;
+            const auto fill=main?(pressed==op?RGB(210,171,99):hover==op?RGB(241,208,147):accent):
+                !enable?RGB(20,26,36):hover==op?hoverColor:nav?RGB(31,40,55):button;
+            if (!link) c.Box(r,fill,S(main?9:7));
+            const auto fg=!enable?RGB(92,102,118):main?RGB(29,25,20):link?
+                (hover==op?RGB(251,219,161):accent):ink;
+            if (nav) {
+                const int x=(r.left+r.right)/2, y=(r.top+r.bottom)/2;
+                const int dx=(op==Action::Back?-1:1)*S(2);
+                POINT path[3]={{x-dx,y-S(5)},{x+dx,y},{x-dx,y+S(5)}};
+                auto pen=CreatePen(PS_SOLID,std::max(1,S(2)),fg);
+                auto old=SelectObject(c.dc,pen);
+                Polyline(c.dc,path,3);
+                SelectObject(c.dc,old);
+                DeleteObject(pen);
+            } else {
+                const bool compact=op==Action::Source || op==Action::Refresh || op==Action::Enlarge;
+                c.Label(r,label,S(compact?13:main?15:14),fg,main,op!=Action::Source);
+            }
         };
         auto photo=[&](RECT box) {
             const auto& image=expanded && large?large:thumb;
@@ -124,18 +142,26 @@ class Window {
             RECT titleRect{a,a+S(2),b-S(40),a+nameHeight+S(2)};
             Measure(c.dc,title,titleRect.right-a,S(23),&titleRect);
             c.Label({a,a+nameHeight+S(5),b,a+nameHeight+S(23)},detail.metadata,S(12),muted);
-            int y=h-a;
-            c.Label({a,y-S(17),b,y},detail.status,S(12),RGB(126,136,153));
-            y-=S(57);
-            control({a,y,a+S(105),y+S(32)},L"在库街区查看",Action::Source,!detail.source.empty(),true);
-            control({a+S(113),y,a+S(193),y+S(32)},L"刷新攻略",Action::Refresh,!free && !loading);
-            y-=S(40);
+            int y=h-a-S(32);
+            const int statusWidth=b-a-S(164);
+            const int statusHeight=Measure(c.dc,detail.status,statusWidth,S(12));
+            const int row=std::max(S(32),statusHeight);
+            y-=row-S(32);
+            if (!free) {
+                const int mid=y+row/2;
+                control({a,mid-S(16),a+S(96),mid+S(16)},L"在库街区查看",Action::Source,!detail.source.empty(),true);
+                control({b-S(52),mid-S(16),b,mid+S(16)},L"刷新",Action::Refresh,!loading);
+            }
+            RECT statusBox{free?a:b-S(60)-statusWidth,y+(row-statusHeight)/2,free?b:b-S(60),y+row};
+            Canvas::DrawLabel(c.dc,statusBox,detail.status,S(12),RGB(145,157,176),false,
+                DT_NOPREFIX|DT_WORDBREAK|(free?DT_LEFT:DT_RIGHT));
+            y-=S(50);
             if (skip) {
                 control({a,y,b,y+S(32)},L"跳过",Action::Skip);
                 if (holdStart) c.Box({a,y-S(5),a+int((b-a)*std::min(1.,(GetTickCount64()-holdStart)/600.)),y},accent);
                 y-=S(40);
             }
-            control({a,y,b,y+S(32)},completed?L"已完成 · 撤销标记":L"标记完成",Action::Complete);
+            control({a,y,b,y+S(42)},completed?L"已完成 · 撤销标记":L"标记完成",Action::Complete);
             if (pad) {
                 y-=S(49);
                 c.Label({a,y,b,y+S(20)},L"LS / B 退出聚焦回到游戏 · X 放大图片 · LB/RB 翻图",S(12),muted);
@@ -146,7 +172,7 @@ class Window {
             const auto& text=detail.description;
             int body=Measure(c.dc,text,b-a,S(15));
             line=S(20);
-            const auto extent=body+(count?S(392):0)+(detail.link.empty()?0:S(48));
+            const auto extent=body+(count?S(304):0)+(detail.link.empty()?0:S(48));
             const int view=viewport.bottom-viewport.top;
             if (view<line) throw std::runtime_error("guide viewport");
             limit=std::max(0,extent-view);
@@ -158,22 +184,30 @@ class Window {
             Measure(c.dc,text,b-a,S(15),&paragraph);
             y+=body+S(16);
             if (count) {
-                RECT box{a,y,b,y+S(230)};
+                // One rounded gallery. Keep controls outside the photo so annotations at
+                // the bottom of an image stay readable, including on narrow displays.
+                RECT box{a,y,b,y+S(240)};
+                RECT gallery{a,y,b,y+S(288)};
+                c.Box(gallery,RGB(18,24,34),S(10));
+                const int clip=SaveDC(c.dc);
+                auto round=CreateRoundRectRgn(a,y,b+1,gallery.bottom+1,S(20),S(20));
+                if (round) { ExtSelectClipRgn(c.dc,round,RGN_AND); DeleteObject(round); }
                 photo(box);
+                RestoreDC(c.dc,clip);
                 if (thumb) {
                     RECT hit{};
                     if (IntersectRect(&hit,&box,&viewport)) buttons.emplace_back(hit,Action::Enlarge);
                 }
-                y=box.bottom+S(34);
-                control({center-S(88),y,center-S(22),y+S(32)},L"上一张",Action::Back,page>0);
-                c.Label({center-S(22),y,center+S(22),y+S(32)},num+L" / "+total,S(14),ink,false,true);
-                control({center+S(22),y,center+S(88),y+S(32)},L"下一张",Action::Forward,page+1<count);
+                const int mid=box.bottom+S(24);
+                control({center-S(70),mid-S(18),center-S(30),mid+S(18)},L"",Action::Back,page>0);
+                c.Label({center-S(30),mid-S(18),center+S(30),mid+S(18)},num+L" / "+total,S(14),ink,false,true);
+                control({center+S(30),mid-S(18),center+S(70),mid+S(18)},L"",Action::Forward,page+1<count);
                 const auto keys=RuntimeHotkeys::Snapshot();
-                if (y+S(55)<=viewport.bottom)
-                    c.Label({a,y+S(40),b,y+S(59)},pad?L"LB 上一张 · RB 下一张":
-                        Wide("上一张："+RuntimeHotkeys::Label(keys.guidePreviousImageKey)+" · 下一张："+RuntimeHotkeys::Label(keys.guideNextImageKey)),S(12),muted,false,true);
-                control({center-S(40),y+S(66),center+S(40),y+S(98)},L"放大图片",Action::Enlarge,!!thumb);
-                y+=S(114);
+                c.Label({a+S(12),mid-S(18),center-S(76),mid+S(18)},pad?L"LB / RB":
+                    Wide(RuntimeHotkeys::Label(keys.guidePreviousImageKey)+" / "+RuntimeHotkeys::Label(keys.guideNextImageKey)),
+                    S(11),RGB(151,163,182));
+                control({b-S(76),mid-S(18),b-S(4),mid+S(18)},L"放大图片",Action::Enlarge,!!thumb,true);
+                y=gallery.bottom+S(16);
             }
             if (!detail.link.empty()) control({a,y,a+S(114),y+S(32)},L"打开攻略链接",Action::Link,true,true);
             RestoreDC(c.dc,savedDc);
@@ -333,7 +367,7 @@ public:
         current=std::move(file);
         if (current.empty()) { photoStatus=L"图片暂时无法加载，可刷新或在库街区查看"; Draw(); return; }
         if (!loader) loader=std::make_unique<Loader>(hwnd);
-        loader->Load(current,expanded?4096:UINT(S(400)),expanded?2880:UINT(S(230)),expanded);
+        loader->Load(current,expanded?4096:UINT(S(400)),expanded?2880:UINT(S(240)),expanded);
         Draw();
     }
     bool Expand(bool open) {

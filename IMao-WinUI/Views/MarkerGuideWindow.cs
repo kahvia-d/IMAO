@@ -36,22 +36,33 @@ public sealed class MarkerGuideWindow : Window
     private readonly TextBlock metadata = new() { FontSize = 12, Opacity = 0.7, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock description = new() { FontSize = 15, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
     private readonly TextBlock status = new() { FontSize = 12, Opacity = 0.8, TextWrapping = TextWrapping.Wrap };
-    private readonly Image picture = new() { Height = 230, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly Image picture = new() { Height = 240, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBlock pictureStatus = new() { HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock picturePage = new() { VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock pagingHint = new() { FontSize = 12, Opacity = 0.7,
-        TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap };
-    private readonly Button previous = new() { Content = "上一张" };
-    private readonly Button next = new() { Content = "下一张" };
+    private readonly TextBlock pagingHint = new() { FontSize = 11, Margin = new Thickness(12,0,4,0),
+        VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+    private readonly Button previous = PageButton("\uE76B", "上一张");
+    private readonly Button next = PageButton("\uE76C", "下一张");
     private readonly Button enlarge = new() { Content = "放大图片" };
-    private readonly Button completion = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly Button completion = new() { HorizontalAlignment = HorizontalAlignment.Stretch,
+        Height = 42, CornerRadius = new CornerRadius(9), FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
     private readonly Button skip = new() { HorizontalAlignment = HorizontalAlignment.Stretch,
         Visibility = Visibility.Collapsed };
     private readonly ProgressBar skipHold = new() { Minimum = 0, Maximum = 1, Height = 5, Visibility = Visibility.Collapsed };
-    private readonly Button refresh = new() { Content = "刷新攻略" };
+    private readonly Button refresh = new() { Content = "刷新", FontSize = 13, MinWidth = 52,
+        Padding = new Thickness(8,4,8,4), CornerRadius = new CornerRadius(7) };
     private readonly HyperlinkButton sourceLink = new() { Content = "在库街区查看" };
     private readonly HyperlinkButton guideLink = new() { Content = "打开攻略链接", Visibility = Visibility.Collapsed };
-    private readonly StackPanel imagePanel = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly StackPanel imagePanel = new() { Visibility = Visibility.Collapsed };
+
+    private static Button PageButton(string glyph, string label)
+    {
+        var button = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 13 },
+            Width = 40, Height = 36, Padding = new Thickness(0), CornerRadius = new CornerRadius(7),
+            Background = new SolidColorBrush(ColorHelper.FromArgb(255,31,40,55)) };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
+        return button;
+    }
     private readonly ScrollViewer contentScroll;
     private CancellationTokenSource? selectionCancellation;
     private CancellationTokenSource? pictureCancellation;
@@ -206,19 +217,7 @@ public sealed class MarkerGuideWindow : Window
 
         var body = new StackPanel { Spacing = 16 };
         body.Children.Add(description);
-        imagePanel.Children.Add(picture);
-        imagePanel.Children.Add(pictureStatus);
-        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center };
-        controls.Children.Add(previous);
-        controls.Children.Add(picturePage);
-        controls.Children.Add(next);
-        imagePanel.Children.Add(controls);
-        imagePanel.Children.Add(pagingHint);
-        SetPagingHotkeys(33, 34);
-        enlarge.HorizontalAlignment = HorizontalAlignment.Center;
-        // Enter 也是这个按钮：攻略窗口里按 Enter 放大，大图里再按 Enter（或 ESC）收起来。
-        ToolTipService.SetToolTip(enlarge, "放大图片（Enter）");
-        imagePanel.Children.Add(enlarge);
+        BuildGallery();
         body.Children.Add(imagePanel);
         body.Children.Add(guideLink);
         contentScroll = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
@@ -232,11 +231,23 @@ public sealed class MarkerGuideWindow : Window
         footer.Children.Add(completion);
         footer.Children.Add(skipHold);
         footer.Children.Add(skip);
-        var links = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var links = new Grid { ColumnSpacing = 8, MinHeight = 32 };
+        links.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        links.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        links.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        sourceLink.FontSize = 13;
+        sourceLink.Padding = new Thickness(0);
+        sourceLink.Foreground = GamepadWindowChrome.Brush("IMaoAccentBrush", 0xE5C17B);
+        status.VerticalAlignment = VerticalAlignment.Center;
+        status.TextAlignment = TextAlignment.Right;
+        Grid.SetColumn(status, 1);
+        Grid.SetColumn(refresh, 2);
+        ToolTipService.SetToolTip(refresh, "刷新攻略");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(refresh, "刷新攻略");
         links.Children.Add(sourceLink);
+        links.Children.Add(status);
         links.Children.Add(refresh);
         footer.Children.Add(links);
-        footer.Children.Add(status);
         Grid.SetRow(footer, 2);
         root.Children.Add(footer);
         scaleHost = new OverlayScaleHost(root, 300, 420);
@@ -292,6 +303,8 @@ public sealed class MarkerGuideWindow : Window
     {
         if (IsClosed) return;
         contentScroll.IsEnabled = true; refresh.IsEnabled = sourceLink.IsEnabled = true;
+        sourceLink.Visibility = refresh.Visibility = selection.IsFree ? Visibility.Collapsed : Visibility.Visible;
+        status.TextAlignment = selection.IsFree ? TextAlignment.Left : TextAlignment.Right;
         CancelLoads();
         HideImageDialog();
         generation = selectionGeneration;
@@ -394,6 +407,49 @@ public sealed class MarkerGuideWindow : Window
             changed(window, wasForeground ? GuideImageStage.ReturnToGuide : GuideImageStage.LeaveForeground);
     }
 
+    private void BuildGallery()
+    {
+        // Keep the whole photo visible. The strip below it owns paging and enlargement.
+        var panel = new StackPanel();
+        var preview = new Grid { Height = 240 };
+        picture.Tapped += async (_, _) => { if (enlarge.IsEnabled) await ShowEnlargedAsync(); };
+        pictureStatus.VerticalAlignment = VerticalAlignment.Center;
+        pictureStatus.IsHitTestVisible = false;
+        preview.Children.Add(picture);
+        preview.Children.Add(pictureStatus);
+        panel.Children.Add(preview);
+        var strip = new Grid { MinHeight = 48 };
+        strip.ColumnDefinitions.Add(new ColumnDefinition());
+        strip.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        strip.ColumnDefinitions.Add(new ColumnDefinition());
+        pagingHint.Foreground = GamepadWindowChrome.Brush("IMaoSecondaryTextBrush", 0x9AA6B8);
+        strip.Children.Add(pagingHint);
+        SetPagingHotkeys(33, 34);
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        picturePage.Width = 60;
+        picturePage.TextAlignment = TextAlignment.Center;
+        controls.Children.Add(previous);
+        controls.Children.Add(picturePage);
+        controls.Children.Add(next);
+        Grid.SetColumn(controls, 1);
+        strip.Children.Add(controls);
+        enlarge.HorizontalAlignment = HorizontalAlignment.Right;
+        enlarge.Margin = new Thickness(0,0,8,0);
+        enlarge.FontSize = 13;
+        enlarge.Padding = new Thickness(4);
+        enlarge.BorderThickness = new Thickness(0);
+        enlarge.Background = new SolidColorBrush(Colors.Transparent);
+        enlarge.Foreground = GamepadWindowChrome.Brush("IMaoAccentBrush", 0xE5C17B);
+        ToolTipService.SetToolTip(enlarge, "放大图片（Enter）");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(enlarge, "放大图片");
+        strip.SizeChanged += (_, e) => enlarge.Content = e.NewSize.Width < 300 ? "放大" : "放大图片";
+        Grid.SetColumn(enlarge, 2);
+        strip.Children.Add(enlarge);
+        panel.Children.Add(strip);
+        imagePanel.Children.Add(new Border { Child = panel, CornerRadius = new CornerRadius(10),
+            Background = GamepadWindowChrome.Brush("IMaoSurfaceBrush", 0x111722) });
+    }
+
     private void SetPictureStatus(string message)
     {
         pictureStatus.Text = message;
@@ -404,7 +460,7 @@ public sealed class MarkerGuideWindow : Window
     {
         string previousLabel = RuntimeConfiguration.HotkeyName(previousKey);
         string nextLabel = RuntimeConfiguration.HotkeyName(nextKey);
-        pagingHint.Text = gamepadMode ? FormatGamepadButtons("LB 上一张 · RB 下一张") : $"上一张：{previousLabel} · 下一张：{nextLabel}";
+        pagingHint.Text = gamepadMode ? FormatGamepadButtons("LB / RB") : $"{previousLabel} / {nextLabel}";
         ToolTipService.SetToolTip(previous, $"上一张（{previousLabel}）");
         ToolTipService.SetToolTip(next, $"下一张（{nextLabel}）");
     }
@@ -798,6 +854,11 @@ public sealed class MarkerGuideWindow : Window
 
     private void UpdateCompletionButton()
     {
+        bool undo = selected?.Completed == true;
+        completion.Background = undo ? GamepadWindowChrome.Brush("IMaoRaisedSurfaceBrush", 0x171F2E)
+            : GamepadWindowChrome.Brush("IMaoAccentBrush", 0xE5C17B);
+        completion.Foreground = undo ? GamepadWindowChrome.Brush("IMaoTextBrush", 0xF2EFE9)
+            : new SolidColorBrush(ColorHelper.FromArgb(255,29,25,20));
         completion.Content = completing ? "正在保存…" : selected?.Completed == true ? "已完成 · 撤销标记" : "标记完成";
         completion.IsEnabled = selected is not null && !completing;
     }
