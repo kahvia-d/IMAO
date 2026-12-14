@@ -44,6 +44,7 @@ struct MapViewportLocalizationRequest {
 #ifdef IMAO_VISUAL_REGRESSION
     // Only replay can substitute a recorded group boundary for elapsed time.
     std::optional<int> replayGroupLimit;
+    bool referenceViewportWork = false;
     std::shared_ptr<ViewportExperimentSample> experiment;
 #endif
 };
@@ -56,6 +57,7 @@ struct MapViewportCosts {
     double candidatesMs = 0, buildMs = 0, searchMs = 0, geometryMs = 0;
     int extractions = 0, builds = 0, hits = 0;
     std::uint64_t keypoints = 0, queryRows = 0;
+    std::uint64_t reusedQueryRows = 0, prefixTiles = 0;
 };
 
 struct MapViewportLocalizationResult {

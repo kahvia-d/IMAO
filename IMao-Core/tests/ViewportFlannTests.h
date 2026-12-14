@@ -10,6 +10,24 @@
 template<class Expect>
 void CheckViewportFlann(Expect expect) {
     const auto saved = cv::theRNG().state;
+#if defined(_MSC_VER) && defined(_M_X64)
+    if (cv::checkHardwareSupport(CV_CPU_AVX2)) {
+        cv::Mat sample(101, 128, CV_32F);
+        cv::RNG(7236).fill(sample, cv::RNG::UNIFORM, -0.583f, 0.746f);
+        int permutation[101];
+        for (int i = 0; i < 101; ++i) permutation[i] = (i * 79 + 17) % 101;
+        bool exact = true;
+        for (int count = 2; count <= 101; ++count) {
+            float mean[128], otherMean[128], variance[128], otherVariance[128];
+            const auto* rows = permutation + 101 - count;
+            ViewportFlann::Moments({sample.ptr<float>(), 101, 128}, rows, count, mean, variance);
+            ViewportFlann::PackedMomentsAvx2(sample.ptr<float>(), rows, count, otherMean, otherVariance);
+            exact &= std::memcmp(mean, otherMean, sizeof(mean)) == 0 &&
+                std::memcmp(variance, otherVariance, sizeof(variance)) == 0;
+        }
+        expect(exact, "all packed subtree sizes preserve split means and variances bit for bit");
+    }
+#endif
     bool sameCandidates = true, sameWords = true, sameState = true, sameDistances = true;
     bool sameBatches = true;
     bool cancelledCleanly = true;

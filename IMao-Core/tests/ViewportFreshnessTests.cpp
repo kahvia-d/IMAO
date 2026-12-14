@@ -33,6 +33,68 @@ int main() {
     check(!MapViewportPredictor::CanRetainRequestFrame(source,unrelated),"unrelated captured terrain cannot witness old results");
     check(!MapViewportPredictor::CanRetainRequestFrame(source,cv::Mat{}) &&
         !MapViewportPredictor::CanRetainRequestFrame(source,cv::Mat::zeros(100,100,CV_8UC1)),"empty and resized frames fail safely");
+
+    // A failed opening preview can still have a perfectly trackable faded
+    // retry. Only the first full request can yield to two clearer images.
+    cv::Mat faint;
+    source.convertTo(faint, CV_8U, .42, 34.);
+    bool appeared = false;
+    const bool related = MapViewportPredictor::CanRetainRequestFrame(faint, source, &appeared);
+    check(related && appeared, "same geometry with widespread new detail is a fading-in map");
+    gate.Reset(true);
+    check(!gate.Observe(related, appeared) && gate.Observe(related, appeared),
+        "opening retry yields after two clearer observations");
+    gate.Reset();
+    check(!gate.Observe(related, appeared) && !gate.Observe(related, appeared),
+        "a replacement or normal search cannot be preempted again by the fade");
+    gate.Reset(true);
+    check(!gate.Observe(true, true) && !gate.Observe(true, false) && !gate.Observe(true, true),
+        "a transient contrast change cannot cancel the opening search");
+    check(!gate.Observe(false) && !gate.Observe(true, true),
+        "one untrackable image must not count as a second clearer image");
+    cv::Mat brighter = faint + 25;
+    check(MapViewportPredictor::CanRetainRequestFrame(faint, brighter, &appeared) && !appeared,
+        "brightness alone does not add terrain");
+    check(MapViewportPredictor::CanRetainRequestFrame(source, moved, &appeared) && !appeared,
+        "a normal pan does not trigger the opening refresh");
+    cv::Mat partial = faint.clone();
+    source(cv::Rect(0,0,64,256)).copyTo(partial(cv::Rect(0,0,64,256)));
+    check(MapViewportPredictor::CanRetainRequestFrame(faint, partial, &appeared) && !appeared,
+        "one changed side panel does not trigger an opening refresh");
+
+    // Project a non-square BGRA crop through both paths. The exact thumbnail
+    // observed by the predictor must outlive the capture and the predictor.
+    const auto fullCrop = [](const cv::Mat& mono) {
+        cv::Mat scaled, color;
+        cv::resize(mono, scaled, cv::Size(2048, 1008));
+        cv::cvtColor(scaled, color, cv::COLOR_GRAY2BGRA);
+        return color;
+    };
+    auto a = fullCrop(source), b = fullCrop(moved);
+    MapViewportPrediction pose, reference, actual;
+    pose.sceneId = 1;
+    pose.centerMapCoordinate = {1000, 2000};
+    pose.captureCorners = {{872, 1872}, {1128, 1872}, {1128, 2128}, {872, 2128}};
+    int oldSupport = 0, newSupport = 0;
+    double oldScale = 0, newScale = 0;
+    check(MapViewportPredictor::TryBridgePrediction(a, b, pose, reference, &oldSupport, &oldScale),
+        "full-resolution control establishes a bridge");
+    MapViewportPredictor predictor;
+    MapViewportPrediction ignored;
+    predictor.ObserveFrame(a, ignored);
+    MapViewportFrame first{a.size(), predictor.TrackingFrame()};
+    predictor.ObserveFrame(b, ignored);
+    MapViewportFrame next{b.size(), predictor.TrackingFrame()};
+    check(first.tracking.u != a.u && first.tracking.total() * first.tracking.elemSize() == 65536,
+        "pending evidence holds a 64 KiB thumbnail without pinning the full crop");
+    a.release(); b.release(); predictor.Reset();
+    check(first.Compatible(next) && !first.Compatible({cv::Size(1280,630), next.tracking}) &&
+        !first.Compatible({}), "equal thumbnail sizes do not conceal a client resize or a lost frame");
+    check(MapViewportPredictor::TryBridgePrediction(first.tracking, next.tracking, pose, actual,
+        &newSupport, &newScale) && oldSupport == newSupport && oldScale == newScale &&
+        actual.centerMapCoordinate.x == reference.centerMapCoordinate.x &&
+        actual.centerMapCoordinate.y == reference.centerMapCoordinate.y &&
+        actual.captureCorners == reference.captureCorners, "shared thumbnails preserve exact motion and geometry");
     if(!failures)std::cout<<"All viewport freshness tests passed.\n";
     return failures?1:0;
 }

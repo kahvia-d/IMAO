@@ -77,6 +77,11 @@ def settings(args, width, height, total):
         raise ValueError(f'Range outside video ({total:g}s)')
     config = dict(width=width, height=height, fps=args.fps, speed=speed, start=start, duration=duration,
                   count=math.ceil(duration * args.fps - 1e-8), matchEvery=args.match_every, profile=args.profile)
+    if getattr(args, 'viewport_slider', False) or getattr(args, 'reference_viewport_work', False):
+        if args.profile != 'map':
+            raise ValueError('Viewport controls require --profile map')
+        config['viewportSlider'] = args.viewport_slider
+        config['referenceViewportWork'] = args.reference_viewport_work
     if getattr(args, 'complete_minimap_search', False):
         if args.profile != 'mixed' or speed:
             raise ValueError('--complete-minimap-search requires --profile mixed --speed max')
@@ -262,6 +267,9 @@ def summarize(config, events, elapsed):
     if len(records) != config['count'] + 3 or [r['event'] for r in (records[0], *records[-2:])] != [
             'ready', 'end', 'released']:
         raise ValueError('Incomplete replay event stream')
+    for option in ('viewportSlider', 'referenceViewportWork'):
+        if records[0].get(option, False) != config.get(option, False):
+            raise ValueError(f'Native worker did not agree to {option}')
     if records[0].get('reuseLayerMatches', False) != config.get('reuseLayerMatches', False):
         raise ValueError('Native worker did not agree to layer distance reuse')
     if records[0].get('fixedViewportWork', False) != ('viewportLimits' in config):
@@ -433,6 +441,8 @@ def layer_report(samples, labels=None):
 
 
 def check_plan(old, config):
+    if old['settings'].get('viewportSlider', False) != config.get('viewportSlider', False):
+        raise ValueError('Viewport slider inputs differ')
     if old['settings'].get('completeMinimapSearch', False) != config.get('completeMinimapSearch', False):
         raise ValueError('Minimap search budgets differ')
     if old['settings'].get('layerTrials') != config.get('layerTrials'):
@@ -444,6 +454,9 @@ def check_plan(old, config):
 
 
 def compare(old, new, tolerance):
+    slider = new['settings'].get('viewportSlider', False)
+    if old['settings'].get('viewportSlider', False) != slider:
+        raise ValueError('Viewport slider inputs differ')
     complete = new['settings'].get('completeMinimapSearch', False)
     if old['settings'].get('completeMinimapSearch', False) != complete:
         raise ValueError('Minimap search budgets differ')
@@ -462,6 +475,9 @@ def compare(old, new, tolerance):
                 math.hypot(va['x'] - vb['x'], va['y'] - vb['y']) > tolerance):
                 fields.append('viewportPosition')
         x, y = a.get('match', {}), b.get('match', {})
+        if slider and (x.get('kind') == 'viewport' or y.get('kind') == 'viewport'):
+            if 'sliderY' not in x or x['sliderY'] != y.get('sliderY'):
+                raise ValueError(f"Different viewport slider at {b['second']}s")
         if 'layer' in x or 'layer' in y:
             la, lb = x.get('layer', {}), y.get('layer', {})
             if any(la.get(k) != lb.get(k) for k in ('scene', 'source', 'x', 'y')):
@@ -658,6 +674,10 @@ def main():
     parser.add_argument('--match-every', type=int, default=4, help='Probe one of every N samples, starting at 0')
     parser.add_argument('--profile', choices=['ui', 'map', 'mixed', 'session', 'layers', 'partitions', 'features'], default='mixed')
     parser.add_argument('--snapshot', type=Path)
+    parser.add_argument('--viewport-slider', action='store_true',
+                        help='Use the detected zoom control for independent map probes')
+    parser.add_argument('--reference-viewport-work', action='store_true',
+                        help='Keep eager plans, duplicate queries and all descriptor matrices for the map control')
     parser.add_argument('--complete-minimap-search', action='store_true',
                         help='Finish each recovery page without its live time limit (mixed, max speed only)')
     parser.add_argument('--reuse-layer-matches', action='store_true',

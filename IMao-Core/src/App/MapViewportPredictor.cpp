@@ -150,6 +150,31 @@ cv::Mat TrackFrameMotion(const cv::Mat& previous, const cv::Mat& current, int& a
     }
     return FitFrameMotion(from, to, accepted);
 }
+
+// During the opening animation, icons and a low-contrast copy of the map
+// can already track perfectly while SURF still sees very little terrain.
+// Require a large, widespread gain in edge contrast at the same zoom and
+// position. A brightness shift, one panel or a patch of animated markers
+// should not preempt a search. This is never used to accept a position.
+bool TerrainAppeared(const cv::Mat& before, const cv::Mat& after, const cv::Mat& transform) {
+    if (std::abs(transform.at<double>(0, 0) - 1.) > .015 ||
+        std::abs(transform.at<double>(0, 2)) > 2. || std::abs(transform.at<double>(1, 2)) > 2.) return false;
+    constexpr int side = kTrackingFrameSize / 4;
+    const auto contrast = [](const cv::Mat& tile) {
+        const auto inner = tile(cv::Rect(0, 0, side - 2, side - 2));
+        return cv::norm(inner, tile(cv::Rect(2, 0, side - 2, side - 2)), cv::NORM_L1) +
+            cv::norm(inner, tile(cv::Rect(0, 2, side - 2, side - 2)), cv::NORM_L1);
+    };
+    int sharper = 0;
+    for (int y = 0; y < kTrackingFrameSize; y += side) {
+        for (int x = 0; x < kTrackingFrameSize; x += side) {
+            const cv::Rect tile(x, y, side, side);
+            const double a = contrast(before(tile)), b = contrast(after(tile));
+            if (b > a * 1.6 && b - a > 2 * (side - 2) * (side - 2) * 2) ++sharper;
+        }
+    }
+    return sharper >= 10;
+}
 }
 
 void MapViewportTrail::Record(const cv::Mat& trackingFrame) {
@@ -400,7 +425,9 @@ bool MapViewportPredictor::ObserveFrame(const cv::Mat& mapCrop,
     return true;
 }
 
-bool MapViewportPredictor::CanRetainRequestFrame(const cv::Mat& requestCrop, const cv::Mat& currentCrop) {
+bool MapViewportPredictor::CanRetainRequestFrame(const cv::Mat& requestCrop, const cv::Mat& currentCrop,
+    bool* openingFade) {
+    if (openingFade) *openingFade = false;
     if (requestCrop.empty() || currentCrop.empty() || requestCrop.size() != currentCrop.size()) return false;
     const auto before = PrepareFrame(requestCrop), after = PrepareFrame(currentCrop);
     // Sparse/flat stationary maps may be localizable by SURF but cannot satisfy
@@ -409,7 +436,10 @@ bool MapViewportPredictor::CanRetainRequestFrame(const cv::Mat& requestCrop, con
     // the unchanged geometric bridge and matching/ambiguity checks.
     if (cv::norm(before, after, cv::NORM_L1) / before.total() <= 1.0) return true;
     int accepted = 0;
-    return !TrackFrameMotion(before, after, accepted).empty();
+    const auto transform = TrackFrameMotion(before, after, accepted);
+    if (transform.empty()) return false;
+    if (openingFade) *openingFade = TerrainAppeared(before, after, transform);
+    return true;
 }
 
 bool MapViewportPredictor::TryBridgePrediction(const cv::Mat& requestCrop, const cv::Mat& currentCrop,

@@ -448,7 +448,7 @@ private:
 		std::uint64_t frameId = 0;
 		std::uint64_t viewportRevision = 0;
 		RECT clientRect{};
-		cv::Mat mapCrop;
+		MapViewportFrame frame;
 		MapViewportTrail trail;
 	};
 	std::optional<MapViewportRequestFrame> mapViewportRequestFrame;
@@ -457,7 +457,7 @@ private:
 		MapViewportLocalizationResult result;
 		int sceneId = 0;
 		std::uint64_t requestFrameId = 0;
-		cv::Mat mapCrop;
+		MapViewportFrame frame;
 	};
 	std::optional<PendingMapViewportAnchor> pendingMapViewportAnchor;
 	std::chrono::steady_clock::time_point lastMapViewportSubmitAt{};
@@ -515,8 +515,8 @@ private:
 	void SuspendPlayerLocationForMapTransition();
 	void BeginMinimapReacquisition();
 	void BeginMapViewportSession();
-	void ProcessMapViewportResult(const CapturePixels& currentSnapshot);
-	bool SubmitMapViewportSearch(const CapturePixels& currentSnapshot, MapViewportSearchScope scope,
+	void ProcessMapViewportResult(const CapturePixels& currentSnapshot, const MapViewportFrame& frame);
+	bool SubmitMapViewportSearch(const CapturePixels& currentSnapshot, const MapViewportFrame& frame, MapViewportSearchScope scope,
 		const std::optional<WorldSearchPrior>& prior);
 	void CommitMapViewportResult(const MapViewportLocalizationResult& result,
 		std::chrono::steady_clock::time_point anchoredAt, const cv::Mat& mapCrop);

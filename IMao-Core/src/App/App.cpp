@@ -514,11 +514,13 @@ winrt::IAsyncAction App::Start() {
 			int predictionInliers = 0;
 			double predictionScale = 1.0;
 			const Mat mapCrop = ImageProcessing::CropToMapCenterArea(currentSnapshot, rect);
+			MapViewportFrame frame;
 			bool framePredictionChanged = false;
 			{
 				std::scoped_lock lock(mapViewportMutex);
 				framePredictionChanged = mapViewportPredictor.ObserveFrame(mapCrop, prediction,
 					&predictionInliers, &predictionScale);
+				if (!mapCrop.empty()) frame = {mapCrop.size(), mapViewportPredictor.TrackingFrame()};
 				// The predictor's answer is "this frame moved", which is what the search gate below
 				// needs and is the only per-frame motion signal that costs nothing: it is computed
 				// from the captured crops the predictor already compares.
@@ -537,14 +539,14 @@ winrt::IAsyncAction App::Start() {
             mapPredictMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - predictStarted).count();
             const auto resultStarted = std::chrono::steady_clock::now();
-			ProcessMapViewportResult(currentSnapshot);
+			ProcessMapViewportResult(currentSnapshot, frame);
 			{
 				std::scoped_lock lock(mapViewportMutex);
 				mapViewportPredictor.GetPrediction(prediction);
 				viewportFrameAnchored = mapViewportPredictor.IsCurrentFrameAnchored();
 				minorMapMotion = mapViewportPredictor.SmallVerifiedMotion();
 				if (mapViewportRequestFrame && mapViewportRequestFrame->frameId < snapshotFrameId)
-					mapViewportRequestFrame->trail.Record(mapViewportPredictor.TrackingFrame());
+					mapViewportRequestFrame->trail.Record(frame.tracking);
 			}
             mapResultMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - resultStarted).count();
@@ -555,13 +557,17 @@ winrt::IAsyncAction App::Start() {
                     std::chrono::duration_cast<std::chrono::milliseconds>(now-mapViewportRequestSubmittedAt).count(),
                     std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count())) {
                 const auto& source = *mapViewportRequestFrame;
+                bool openingFade = false;
                 const bool bridgeable = source.clientRect.right == rect.right && source.clientRect.bottom == rect.bottom &&
-                    MapViewportPredictor::CanRetainRequestFrame(source.mapCrop, mapCrop);
-                if (mapViewportFreshness.Observe(bridgeable)) {
+                    source.frame.Compatible(frame) &&
+                    MapViewportPredictor::CanRetainRequestFrame(source.frame.tracking, frame.tracking,
+                        mapViewportFreshness.AfterOpeningPreview() ? &openingFade : nullptr);
+                if (mapViewportFreshness.Observe(bridgeable, openingFade)) {
                     Diagnostics::Record("map-viewport-cancelled-stale", "request=" +
                         std::to_string(activeMapViewportRequestId) + " frame=" + std::to_string(snapshotFrameId) +
                         " ageMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
-                            now-mapViewportRequestSubmittedAt).count()));
+                            now-mapViewportRequestSubmittedAt).count()) +
+                        (openingFade ? " reason=terrain-appeared" : " reason=bridge-lost"));
                     MapViewportLocalizer::CancelPending();
                     mapViewportRequestInFlight.reset();
                     mapViewportRequestFrame.reset();
@@ -603,7 +609,7 @@ winrt::IAsyncAction App::Start() {
 					if (decision.usePrediction) prior = worldSearchPriorIndex.Build(*featureResources,
 						prediction.centerMapCoordinate, 512.0, prediction.sceneId);
 					else if (decision.usePrior) prior = activeWorldSearchPrior;
-					SubmitMapViewportSearch(currentSnapshot, decision.global() ? MapViewportSearchScope::Global :
+					SubmitMapViewportSearch(currentSnapshot, frame, decision.global() ? MapViewportSearchScope::Global :
 						MapViewportSearchScope::Local512, prior);
 				}
 			}
@@ -2991,7 +2997,7 @@ void App::BeginMapViewportSession() {
 	}
 }
 
-bool App::SubmitMapViewportSearch(const CapturePixels& currentSnapshot, MapViewportSearchScope scope,
+bool App::SubmitMapViewportSearch(const CapturePixels& currentSnapshot, const MapViewportFrame& frame, MapViewportSearchScope scope,
 	const std::optional<WorldSearchPrior>& prior) {
 	if (!viewportWindow.Current(activeViewportWindow) || !MapViewportLocalizer::IsReady()) return false;
     if (mapViewportRequestInFlight.has_value()) return false;
@@ -3023,9 +3029,8 @@ bool App::SubmitMapViewportSearch(const CapturePixels& currentSnapshot, MapViewp
 	if (effectiveScope == MapViewportSearchScope::Global)
 		request.sliderY = MapUiVisualDetector::DetectBigMapControlLayout(currentSnapshot, rect).sliderY;
 	const auto submittedPrior = request.prior;
-	// The crop helper returns a view into the entire captured frame. Freeze the
-    // crop once, then share those immutable pixels with the later bridge check.
-    // Neither the worker nor its source witness needs to retain the full frame.
+	// Only the worker needs full-resolution pixels. Its crop can be released
+	// as soon as matching ends, even if the UI has not consumed the result.
 	{
         FrameStorage::Scope allocationOrigin(FrameStorage::Origin::ViewportRequest);
         request.mapCrop = ImageProcessing::CropToMapCenterArea(currentSnapshot, rect).clone();
@@ -3041,15 +3046,15 @@ bool App::SubmitMapViewportSearch(const CapturePixels& currentSnapshot, MapViewp
 	// A later capture may have moved even when frame prediction failed to
 	// advance its revision.
 	const MapViewportRequestFrame requestFrame{ requestId, request.frameId,
-		viewportRevision, rect, request.mapCrop };
+		viewportRevision, rect, frame };
 	if (request.mapCrop.empty() || !viewportWindow.Submit(activeViewportWindow, std::move(request))) return false;
 	firstViewportRequest = false;
+    mapViewportFreshness.Reset(refreshOpeningPending);
 	refreshOpeningPending = false;
 	mapViewportRequestInFlight = std::make_pair(mapViewportGeneration, snapshotFrameId);
 	mapViewportRequestSubmittedAt = std::chrono::steady_clock::now();
 	activeMapViewportRequestId = requestId;
 	mapViewportRequestFrame = requestFrame;
-    mapViewportFreshness.Reset();
 	mapViewportRequestCapturedAt = snapshotCapturedAt;
 	lastMapViewportSubmitAt = std::chrono::steady_clock::now();
 	lastMapViewportScope = effectiveScope;
@@ -3151,7 +3156,7 @@ void App::CommitMapViewportResult(const MapViewportLocalizationResult& result,
 	RuntimeStatus::SetLocalization("mapTracking", {}, "大地图定位正常");
 }
 
-void App::ProcessMapViewportResult(const CapturePixels& currentSnapshot) {
+void App::ProcessMapViewportResult(const CapturePixels& currentSnapshot, const MapViewportFrame& frame) {
     MapViewportLocalizationResult result;
     if (!MapViewportLocalizer::TryTakeLatestResult(result)) return;
     ReproCapture::Scope reproViewportResult({{"captureRun", result.sessionId}, {"frameId", result.frameId},
@@ -3200,16 +3205,16 @@ void App::ProcessMapViewportResult(const CapturePixels& currentSnapshot) {
 		int bridgeInliers = 0;
 		double bridgeScale = 1.0;
 		const bool sameClientSize = sourceFrame->clientRect.right == rect.right &&
-			sourceFrame->clientRect.bottom == rect.bottom;
-		const Mat currentMapCrop = ImageProcessing::CropToMapCenterArea(currentSnapshot, rect);
-		if (!currentMapCrop.empty()) ReproCapture::Image("map-viewport-current-crop", currentMapCrop);
+			sourceFrame->clientRect.bottom == rect.bottom && sourceFrame->frame.Compatible(frame);
+		if (ReproCapture::Active() && !frame.tracking.empty())
+			ReproCapture::Image("map-viewport-current-crop", ImageProcessing::CropToMapCenterArea(currentSnapshot, rect));
 		const bool direct = sameClientSize && MapViewportPredictor::TryBridgePrediction(
-			sourceFrame->mapCrop, currentMapCrop,
+			sourceFrame->frame.tracking, frame.tracking,
 			requestPrediction, bridgedPrediction, &bridgeInliers, &bridgeScale);
 		const bool bridged = direct || (sameClientSize &&
 			std::chrono::steady_clock::now() - mapViewportRequestSubmittedAt <= ViewportSchedule::MaxBridgeAge &&
 			sourceFrame->trail.TryBridge(
-			sourceFrame->mapCrop, currentMapCrop, requestPrediction, bridgedPrediction, &bridgeInliers, &bridgeScale));
+			sourceFrame->frame.tracking, frame.tracking, requestPrediction, bridgedPrediction, &bridgeInliers, &bridgeScale));
 		Diagnostics::Record("map-viewport-bridge", "accepted=" + std::to_string(bridged) +
 			" viaMiddle=" + std::to_string(bridged && !direct) +
 			" requestFrame=" + std::to_string(requestFrameId) + " currentFrame=" + std::to_string(snapshotFrameId) +
@@ -3254,8 +3259,8 @@ void App::ProcessMapViewportResult(const CapturePixels& currentSnapshot) {
 				pendingPrediction.centerMapCoordinate = pending.result.centerMapCoordinate;
 				pendingPrediction.captureCorners = pending.result.captureCorners;
 				bridgedPrediction.sceneId = resultSceneId;
-				confirmedAcrossFrames = independent && MapViewportPredictor::CanConfirmAfterBridge(
-					pending.mapCrop, currentMapCrop, pendingPrediction, bridgedPrediction,
+				confirmedAcrossFrames = independent && pending.frame.Compatible(frame) && MapViewportPredictor::CanConfirmAfterBridge(
+					pending.frame.tracking, frame.tracking, pendingPrediction, bridgedPrediction,
 					ViewportSchedule::CenterTolerance, ViewportSchedule::ScaleTolerance);
 				Diagnostics::Record("map-viewport-anchor-confirmation", "accepted=" +
 					std::to_string(confirmedAcrossFrames) + " independent=" + std::to_string(independent) +
@@ -3271,9 +3276,8 @@ void App::ProcessMapViewportResult(const CapturePixels& currentSnapshot) {
 				CommitMapViewportResult(result, snapshotCapturedAt, currentSnapshot.Full());
 			}
 			else {
-                FrameStorage::Scope allocationOrigin(FrameStorage::Origin::ViewportAnchor);
 				pendingMapViewportAnchor = PendingMapViewportAnchor{ result, resultSceneId,
-					requestFrameId, currentMapCrop.clone() };
+					requestFrameId, frame };
 				Diagnostics::Record("map-viewport-result", "accepted=false reason=prediction-conflict-awaiting-confirmation revision=" +
 					std::to_string(result.viewportRevision));
 			}
@@ -3306,7 +3310,7 @@ void App::ProcessMapViewportResult(const CapturePixels& currentSnapshot) {
 	// the thing it was avoiding and it almost never worked, because after a region switch the
 	// centre it widens around is known to be wrong - the local search just failed there.
 	if (result.scope != MapViewportSearchScope::Global) {
-		SubmitMapViewportSearch(currentSnapshot, MapViewportSearchScope::Global, std::nullopt);
+		SubmitMapViewportSearch(currentSnapshot, frame, MapViewportSearchScope::Global, std::nullopt);
 	}
 }
 

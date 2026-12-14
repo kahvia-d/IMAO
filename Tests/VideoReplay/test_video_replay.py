@@ -19,6 +19,24 @@ replay = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(replay)
 
 
+class ViewportReplayTests(unittest.TestCase):
+    def test_slider_requires_identical_input_but_permits_reference_work(self):
+        cfg = dict(profile='map', width=256, height=256, start=0, duration=1, fps=1,
+                   count=1, matchEvery=1, viewportSlider=True, referenceViewportWork=True)
+        row = dict(second=0, digest=123, state='BigMap', controls=True, compass=True,
+                   minimap=False, panel=False, match=dict(kind='viewport', sliderY=258))
+        baseline = dict(schema=1, settings=cfg, samples=[row])
+        candidate = copy.deepcopy(baseline)
+        candidate['settings']['referenceViewportWork'] = False
+        replay.check_plan(baseline, candidate['settings'])
+        candidate['samples'][0]['match']['sliderY'] = 256
+        with self.assertRaisesRegex(ValueError, 'Different viewport slider'):
+            replay.compare(baseline, candidate, 0)
+        candidate['settings']['viewportSlider'] = False
+        with self.assertRaisesRegex(ValueError, 'Viewport slider inputs'):
+            replay.check_plan(baseline, candidate['settings'])
+
+
 class LayerReplayTests(unittest.TestCase):
     def test_layer_trials_use_absolute_times_and_bounded_windows(self):
         cfg = dict(profile='layers', start=160, fps=4, count=80, matchEvery=1)
@@ -340,6 +358,10 @@ class VideoReplayTests(unittest.TestCase):
         self.invoke('wrong-mode', '--full', '--complete-minimap-search', code=1)
         self.invoke('paced-minimap', '--full', '--profile', 'mixed', '--speed', 1,
                     '--complete-minimap-search', code=1)
+
+    def test_viewport_controls_require_map_profile(self):
+        self.invoke('slider-mixed', '--full', '--profile', 'mixed', '--viewport-slider', code=1)
+        self.invoke('ref-session', '--full', '--profile', 'session', '--reference-viewport-work', code=1)
 
     def test_partial_interval_and_incompatible_baseline(self):
         result = self.invoke('partial', '--start', .5, '--duration', .6, '--speed', 1)

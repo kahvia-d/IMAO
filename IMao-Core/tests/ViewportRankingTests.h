@@ -43,6 +43,11 @@ void CheckViewportRanking(Check check) {
                 check(prefix.Slice(legacy, budget, cap) == expected, "all budgets match independent distinct-row walks");
             }
             check(tilesRead == prefix.Slice(legacy, 720000, 256).size(), "only the widest prefix visits rows");
+            int previewTiles = 0;
+            auto preview = CountPrefixes(legacy, scratch, 541, 175000, 64,
+                [&](unsigned tile, auto add){ ++previewTiles; rows(tile, add); }, []{});
+            check(preview.Slice(legacy, 175000, 64) == prefix.Slice(legacy, 175000, 64) &&
+                previewTiles <= tilesRead, "a narrow-only preview selects the exact same rows as the full plan");
         }
     }
     struct Stop {};

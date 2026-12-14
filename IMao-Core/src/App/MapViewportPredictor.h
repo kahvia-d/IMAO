@@ -17,6 +17,18 @@ struct MapViewportPrediction {
     std::uint64_t revision = 0;
 };
 
+// ObserveFrame produces a new immutable thumbnail for each capture. Keep its
+// original dimensions as well: resizing to 256x256 must not make a client
+// resize appear to be a valid bridge.
+struct MapViewportFrame {
+    cv::Size cropSize;
+    cv::Mat tracking;
+    bool Compatible(const MapViewportFrame& other) const {
+        return !cropSize.empty() && cropSize == other.cropSize &&
+            !tracking.empty() && tracking.size() == other.tracking.size();
+    }
+};
+
 // Keeps a short-lived, image-only estimate of the currently visible map.
 // Confirmed visual matches remain the authority; this only prevents marker
 // flicker while the user drags, scrolls or waits for the next local match.
@@ -40,7 +52,8 @@ public:
         int* inlierCount = nullptr, double* scale = nullptr);
     // Conservative image-only witness for retaining work, including near-static
     // sparse frames. Supplies no position, geometric acceptance or publication.
-    static bool CanRetainRequestFrame(const cv::Mat& requestCrop, const cv::Mat& currentCrop);
+    static bool CanRetainRequestFrame(const cv::Mat& requestCrop, const cv::Mat& currentCrop,
+        bool* openingFade = nullptr);
     static bool CanConfirmAfterBridge(const cv::Mat& pendingCrop, const cv::Mat& currentCrop,
         const MapViewportPrediction& pendingPrediction, const MapViewportPrediction& currentPrediction,
         double centerTolerance, double scaleRatioTolerance);

@@ -94,7 +94,7 @@ class ViewportSession {
     std::int64_t fixed_ = 0;
     uint64_t generation_ = 0, pending_ = 0;
     Scope scope_ = Scope::Global;
-    cv::Mat source_, conflictFrame_;
+    MapViewportFrame source_, conflictFrame_;
     MapViewportPrediction conflict_;
     std::optional<Result> simulated_;
     bool visible_ = false, first_ = true;
@@ -108,12 +108,12 @@ class ViewportSession {
         if (window_.Open()) MapViewportLocalizer::CancelPending(); // Close already cancelled on exit.
         pending_ = 0;
         trail_ = {};
-        source_.release();
+        source_ = {};
         simulated_.reset();
         submitted_ = {};
     }
 
-    void Receive(const Result& result, const cv::Mat& crop, Time now, Json& event) {
+    void Receive(const Result& result, const MapViewportFrame& frame, Time now, Json& event) {
         if (result.requestId != pending_ || result.frameId != pending_ ||
             result.viewportGeneration != generation_ || result.sessionId != 1 || result.uiGeneration != generation_)
             throw std::runtime_error("stale viewport session result");
@@ -125,6 +125,8 @@ class ViewportSession {
         event["hits"] = result.costs.hits;
         event["groups"] = result.groupsTried;
         event["extractions"] = result.costs.extractions;
+        event["prefixTiles"] = result.costs.prefixTiles;
+        event["reusedQueryRows"] = result.costs.reusedQueryRows;
         event["openingTried"] = result.costs.openingTried;
         event["openingAccepted"] = result.costs.openingAccepted;
         event["scaleTried"] = result.costs.scaleTried;
@@ -140,21 +142,22 @@ class ViewportSession {
         MapViewportPrediction pose{result.sceneId, result.centerMapCoordinate, result.captureCorners};
         MapViewportPrediction bridged, current;
         predictor_.GetPrediction(current);
-        const bool direct = MapViewportPredictor::TryBridgePrediction(source_, crop, pose, bridged);
-        if (!direct && (now - submitted_ > ViewportSchedule::MaxBridgeAge ||
-                       !trail_.TryBridge(source_, crop, pose, bridged))) {
+        const bool compatible = source_.Compatible(frame);
+        const bool direct = compatible && MapViewportPredictor::TryBridgePrediction(source_.tracking, frame.tracking, pose, bridged);
+        if (!direct && (!compatible || now - submitted_ > ViewportSchedule::MaxBridgeAge ||
+                       !trail_.TryBridge(source_.tracking, frame.tracking, pose, bridged))) {
             event["result"] = "bridge-rejected";
             submitted_ = {};
-            conflictFrame_.release();
+            conflictFrame_ = {};
             return;
         }
         event["viaMiddle"] = !direct;
         if (ViewportSchedule::Conflicts(current, bridged) &&
-            (conflictFrame_.empty() || !MapViewportPredictor::CanConfirmAfterBridge(
-                conflictFrame_, crop, conflict_, bridged, ViewportSchedule::CenterTolerance,
+            (!conflictFrame_.Compatible(frame) || !MapViewportPredictor::CanConfirmAfterBridge(
+                conflictFrame_.tracking, frame.tracking, conflict_, bridged, ViewportSchedule::CenterTolerance,
                 ViewportSchedule::ScaleTolerance))) {
             conflict_ = bridged;
-            conflictFrame_ = crop.clone();
+            conflictFrame_ = frame;
             event["result"] = "conflict";
             return;
         }
@@ -163,7 +166,7 @@ class ViewportSession {
             !(cv::norm(bridged.captureCorners[1]-bridged.captureCorners[0]) >= 1) ||
             !(cv::norm(bridged.captureCorners[3]-bridged.captureCorners[0]) >= 1))
             throw std::runtime_error("invalid viewport geometry");
-        conflictFrame_.release();
+        conflictFrame_ = {};
         predictor_.Confirm(bridged.sceneId, bridged.centerMapCoordinate, bridged.captureCorners);
         fixed_ = ViewportSchedule::Millis(now);
         event["result"] = "committed";
@@ -176,7 +179,7 @@ public:
         window_.Observe(ui.current, id);
         if (crop.empty()) {
             Cancel(event, "closed");
-            conflictFrame_.release();
+            conflictFrame_ = {};
             predictor_.Reset();
             return event;
         }
@@ -186,7 +189,7 @@ public:
             ++generation_;
             predictor_.Reset();
             motion_ = submitted_ = deferred_ = {};
-            conflictFrame_.release();
+            conflictFrame_ = {};
             fixed_ = 0;
             first_ = true;
             refreshOpening_ = false;
@@ -205,6 +208,7 @@ public:
         MapViewportPrediction pose;
         double scale = 1;
         const bool moving = predictor_.ObserveFrame(crop, pose, nullptr, &scale);
+        const MapViewportFrame frame{crop.size(), predictor_.TrackingFrame()};
         if (moving) motion_ = now;
         event["moving"] = moving;
         bool fallback = false;
@@ -213,19 +217,24 @@ public:
             const bool ready = simulated ? now >= due_ : MapViewportLocalizer::TryTakeLatestResult(result);
             if (ready) {
                 if (simulated) result = std::move(simulated_.value());
-                Receive(result, crop, now, event);
+                Receive(result, frame, now, event);
                 fallback = !result.accepted && scope_ != Scope::Global;
                 pending_ = 0;
                 trail_ = {};
                 simulated_.reset();
-                source_.release();
+                source_ = {};
             } else {
                 trail_.Record(predictor_.TrackingFrame());
                 const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(now - submitted_).count();
-                if (freshness_.Due(scope_ == Scope::Global, age, ViewportSchedule::Millis(now)) &&
-                    freshness_.Observe(MapViewportPredictor::CanRetainRequestFrame(source_, crop)))
-                    Cancel(event, "stale");
-                else if (age > 20000) Cancel(event, "timeout");
+                if (freshness_.Due(scope_ == Scope::Global, age, ViewportSchedule::Millis(now))) {
+                    bool openingFade = false;
+                    const bool bridgeable = source_.Compatible(frame) &&
+                        MapViewportPredictor::CanRetainRequestFrame(source_.tracking, frame.tracking,
+                            freshness_.AfterOpeningPreview() ? &openingFade : nullptr);
+                    event["freshness"] = openingFade ? "terrain-appeared" : bridgeable ? "retained" : "bridge-lost";
+                    if (freshness_.Observe(bridgeable, openingFade)) Cancel(event, "stale");
+                }
+                if (pending_ && age > 20000) Cancel(event, "timeout");
             }
         }
         predictor_.GetPrediction(pose);
@@ -241,7 +250,8 @@ public:
                 request.viewportGeneration = request.uiGeneration = generation_;
                 request.viewportRevision = pose.revision;
                 request.frameId = request.requestId = id;
-                request.mapCrop = source_ = crop.clone();
+                source_ = frame;
+                request.mapCrop = crop.clone();
                 request.openingFrame = enter && !fallback && d.global();
                 if (request.openingFrame) request.openingHint = hint_;
                 if (!fallback && d.usePrediction)
@@ -250,9 +260,9 @@ public:
                 scope_ = request.scope = request.prior && request.prior->valid ? Scope::Local512 : Scope::Global;
                 if (scope_ == Scope::Global) request.sliderY = sliderY;
                 submitted_ = now;
+                freshness_.Reset(refreshOpening_);
                 refreshOpening_ = false;
                 pending_ = id;
-                freshness_.Reset();
                 event["submit"] = MapViewportLocalizer::ScopeName(scope_);
                 event["requestId"] = id;
                 if (simulated) {
@@ -362,6 +372,7 @@ class Probes {
     std::vector<int> viewportLimits_;
     bool mixed_ = false;
     bool completeMinimap_ = false;
+    bool viewportSlider_ = false, referenceViewportWork_ = false;
     bool layers_ = false, reuseLayerMatches_ = false;
     std::unique_ptr<CtcCoordinateRecognizer> layerOcr_;
     CoordinateHandoff layerHandoff_;
@@ -544,8 +555,10 @@ class Probes {
         return probe;
     }
 
-    Json Viewport(const CapturePixels& image, RECT rect, uint64_t id) {
+    Json Viewport(const CapturePixels& image, RECT rect, uint64_t id, int sliderY) {
         MapViewportLocalizationRequest request;
+        if (viewportSlider_) request.sliderY = sliderY;
+        request.referenceViewportWork = referenceViewportWork_;
         request.frameId = request.requestId = id;
         if (!viewportLimits_.empty()) request.replayGroupLimit = viewportLimits_.at(id - 1);
         // The input Mat is reused after each synchronous result.
@@ -562,6 +575,7 @@ class Probes {
             {"rankMs", result.retrievalMilliseconds}, {"candidatesMs", cost.candidatesMs},
             {"buildMs", cost.buildMs}, {"searchMs", cost.searchMs}, {"geometryMs", cost.geometryMs},
             {"extractions", cost.extractions}, {"keypoints", cost.keypoints}, {"queryRows", cost.queryRows},
+            {"sliderY", viewportSlider_ ? sliderY : -1}, {"prefixTiles", cost.prefixTiles}, {"reusedQueryRows", cost.reusedQueryRows},
             {"builds", cost.builds}, {"cacheHits", cost.hits}, {"groups", result.groupsTried},
             {"acceptedPlan", result.acceptedPlan}, {"plan", result.planMilliseconds},
             {"budgetExhausted", result.budgetExhausted}, {"plansRun", result.plansRun}};
@@ -594,6 +608,10 @@ public:
     Json RunLayerTrials() { return trials_.Run(fps_,resources_); }
     void Start(const Path& root, const Json& config) {
         const auto profile = config.at("profile").get<std::string>();
+        viewportSlider_ = config.value("viewportSlider", false);
+        referenceViewportWork_ = config.value("referenceViewportWork", false);
+        if ((viewportSlider_ || referenceViewportWork_) && profile != "map")
+            throw std::runtime_error("viewport controls require map replay");
         completeMinimap_ = config.value("completeMinimapSearch", false);
         if (completeMinimap_ && (profile != "mixed" || config.at("speed").get<double>() != 0))
             throw std::runtime_error("complete minimap search requires full-speed mixed replay");
@@ -695,7 +713,7 @@ public:
         if (resources_ && index % interval == 0 && (session_ ?
             mini && MapUiStateController::IsStableGameplay(update.current) : map || mini)) {
             const auto matchStart = Clock::now();
-            row["match"] = map ? Viewport(image, rect, index + 1) : Minimap(image, rect, index + 1);
+            row["match"] = map ? Viewport(image, rect, index + 1, controls.sliderY) : Minimap(image, rect, index + 1);
             row["match"]["ms"] = Elapsed(matchStart) * 1000;
             if (session_ && previous_) {
                 lastMini_ = previous_;
@@ -735,6 +753,8 @@ int RunVideoReplay(const Path& root, const Path& configPath, const Path& events)
             output << Json{{"event", "ready"}, {"memory", baseline}, {"threads", cv::getNumThreads()},
                 {"fixedViewportWork", config.contains("viewportLimits")},
                 {"completeMinimapSearch", config.value("completeMinimapSearch", false)},
+                {"viewportSlider", config.value("viewportSlider", false)},
+                {"referenceViewportWork", config.value("referenceViewportWork", false)},
                 {"reuseLayerMatches",config.value("reuseLayerMatches",false)},
                 {"snapshot", ResourceSnapshotContext::Id()}}.dump() << '\n';
             cv::Mat frame(height, width, CV_8UC3);

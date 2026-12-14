@@ -7,6 +7,9 @@
 #include <vector>
 
 namespace ViewportFlann {
+#if defined(_MSC_VER) && defined(_M_X64)
+void PackedMomentsAvx2(const float* sample, const int* rows, int n, float* mean, float* variance);
+#endif
 // Kernel for map resources already stored as 128 byte SURF codes. No
 // requantization: each component is decoded using its original shard scale.
 // Keep the same randomized splits, leaf budget, branch order and distance
@@ -45,6 +48,9 @@ public:
         std::vector<int> order(data.rows);
         std::iota(order.begin(), order.end(), 0);
         Scratch scratch;
+#if defined(_MSC_VER) && defined(_M_X64)
+        if constexpr (Encoded) scratch.avx2 = cv::checkHardwareSupport(CV_CPU_AVX2);
+#endif
         for (int root = 0; root < Trees; ++root) {
             cv::randShuffle(order);
             Build(root, order.data(), data.rows, scratch, checkpoint);
@@ -134,8 +140,8 @@ private:
     struct Scratch {
         alignas(16) float sample[Sample * Width], mean[Width], variance[Width];
         int ids[Sample];
+        bool avx2 = false;
         unsigned splits = 0;
-        Scratch() { std::iota(ids, ids + Sample, 0); }
     };
     cv::Mat data_;
     std::vector<Encoding> encodings_;
@@ -205,7 +211,8 @@ private:
         return top[cvflann::rand_int(5)];
     }
 
-    void Build(int index, int* rows, int count, Scratch& scratch, const std::function<void()>& checkpoint, int depth = 0) {
+    void Build(int index, int* rows, int count, Scratch& scratch, const std::function<void()>& checkpoint,
+        int depth = 0, int* window = nullptr) {
         if (count == 1) {
             maxDepth_ = (std::max)(maxDepth_, depth);
             nodes_[index].row = *rows;
@@ -216,13 +223,26 @@ private:
         auto sample = scratch.sample;
         auto ids = scratch.ids;
         if constexpr (Encoded) {
-            for (int i = 0; i < n; ++i) Decode(rows[i], scratch.sample + i * Width);
+            // Once the whole subtree fits, both children can reference the
+            // same decoded rows. Partition the local indices in lockstep with
+            // the original row IDs so that sums, ties and the next tree's
+            // shuffle still see exactly the original order.
+            if (!window) {
+                std::iota(ids, ids + n, 0);
+                for (int i = 0; i < n; ++i) Decode(rows[i], scratch.sample + i * Width);
+                if (count <= Sample) window = ids;
+            } else ids = window;
         } else {
             sample = data_.ptr<float>();
             ids = rows;
         }
 #if defined(_M_X64) || defined(__SSE2__)
-        Moments({sample, size_t(Encoded ? n : data_.rows), Width}, ids, n, scratch.mean, scratch.variance);
+#if defined(_MSC_VER) && defined(_M_X64)
+        if (Encoded && scratch.avx2)
+            PackedMomentsAvx2(sample, ids, n, scratch.mean, scratch.variance);
+        else
+#endif
+            Moments({sample, size_t(Encoded ? Sample : data_.rows), Width}, ids, n, scratch.mean, scratch.variance);
 #else
         for (int j = 0; j < Width; ++j) {
             float sum = 0, variance = 0;
@@ -237,13 +257,25 @@ private:
 #endif
         const int dim = Choose(scratch.variance);
         const float pivot = scratch.mean[dim];
+        const auto component = [&](int i) {
+            if constexpr (Encoded) {
+                if (window) return sample[window[i] * Width + dim];
+            }
+            return Value(rows[i], dim);
+        };
         // Keep partition swap order identical even when many codes are equal.
         auto partition = [&](int begin, auto before) {
             int end = count;
             while (begin < end) {
-                while (begin < end && before(Value(rows[begin], dim))) ++begin;
-                while (begin < end && !before(Value(rows[end-1], dim))) --end;
-                if (begin < end) std::swap(rows[begin++], rows[--end]);
+                while (begin < end && before(component(begin))) ++begin;
+                while (begin < end && !before(component(end - 1))) --end;
+                if (begin < end) {
+                    --end;
+                    if constexpr (Encoded) {
+                        if (window) std::swap(window[begin], window[end]);
+                    }
+                    std::swap(rows[begin++], rows[end]);
+                }
             }
             return begin;
         };
@@ -254,8 +286,9 @@ private:
         nodes_[index].children = (std::uint32_t(left) << 7) | dim;
         nodes_[index].pivot = pivot;
         nodes_.resize(left + 2);
-        Build(left, rows, split, scratch, checkpoint, depth + 1);
-        Build(left + 1, rows + split, count - split, scratch, checkpoint, depth + 1);
+        Build(left, rows, split, scratch, checkpoint, depth + 1, window);
+        Build(left + 1, rows + split, count - split, scratch, checkpoint, depth + 1,
+            window ? window + split : nullptr);
     }
 };
 using PackedIndex = CompactIndex<true>;

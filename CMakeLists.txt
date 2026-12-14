@@ -714,13 +714,17 @@ set_target_properties(IMaoRuntimeIndexStorageTests PROPERTIES RUNTIME_OUTPUT_DIR
 add_test(NAME IMaoRuntimeIndexStorageTests COMMAND IMaoRuntimeIndexStorageTests)
 
 # Keep CPU dispatch and the rest of the program on the baseline ISA.
-# Only this leaf function may emit AVX2 instructions. CoreHost globs it.
+# Only the isolated leaf kernels may emit AVX2 instructions. CoreHost globs both.
 set(_surf_avx IMao-Core/src/Feature/Match/SurfDistancesAvx2.cpp)
+set(_packed_avx IMao-Core/src/Feature/Match/PackedMomentsAvx2.cpp)
 if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
-    set_source_files_properties(${_surf_avx} PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
+    set_source_files_properties(${_surf_avx} ${_packed_avx} PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
 endif()
 target_sources(IMaoOptimizationTests PRIVATE ${_surf_avx})
 target_sources(IMaoVisualRegression PRIVATE ${_surf_avx})
+foreach(_packed_target IN ITEMS IMaoOptimizationTests IMaoVisualRegression IMaoRuntimeMemoryProbe IMaoOwnedFlannTests)
+    target_sources(${_packed_target} PRIVATE ${_packed_avx})
+endforeach()
 
 # These tools compile production diagnostics/recognition sources directly.
 foreach(_floor_target IN ITEMS IMaoOptimizationTests IMaoLayeredMapTests IMaoVisualRegression)
