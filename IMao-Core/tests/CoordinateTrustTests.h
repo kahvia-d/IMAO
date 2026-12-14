@@ -4,6 +4,7 @@
 #include "Coordinate/IdentifyWorldCoordinates/CoordinateTrust.h"
 #include "Coordinate/IdentifyWorldCoordinates/CoordinateHandoff.h"
 #include "Coordinate/IdentifyWorldCoordinates/OcrCoordinateGate.h"
+#include "App/MinimapResumePolicy.h"
 
 #include <string>
 
@@ -22,6 +23,54 @@ inline void TestCoordinateTrust(void (*check)(bool, const std::string&)) {
 
     Trust trust;
     check(!trust.HasScene(), "no scene is claimed before any certain state happens");
+
+    // 20:10:45, requests 349/350 and 124/125. The old plane remains
+    // reachable after loading. Both reads really do agree on (-56,-45).
+    {
+        using namespace std::chrono_literals;
+        Trust previous;
+        previous.NoteVisualMatch(2, {8206.093141, 2380.576487}, 10);
+        OcrCoordinateGate::Gate gate{OcrCoordinateGate::Config{.minimumScore = .25f}};
+        CoordinateHandoff handoff(750ms);
+        MinimapVisualConfirmation visual;
+        const auto start = CoordinateHandoff::Clock::time_point{} + 32s;
+        const auto read = [&](std::uint64_t frame, std::chrono::milliseconds at, float score) {
+            const auto mapped = previous.Choose(previous.Scene(),
+                {Candidate{{8525.494220, 1354.371280}, score}}, 32. + at.count() / 1000.);
+            if (!mapped) return false;
+            const auto decision = gate.Feed({true, previous.Scene(), mapped->mapCoordinate, score}, {});
+            const bool confirmed = handoff.ConfirmReadout(frame, start + at, previous.Scene(), -56, -45);
+            return decision.Publishable() && confirmed;
+        };
+        check(!read(6180, 0ms, .839963f), "first Tethys projection is pending");
+        const auto t = start + 274ms;
+        const MinimapPosition first{9, -70.5455, -57.1726};
+        const MinimapPosition second{9, -70.8165, -57.3042};
+        check(!visual.Observe(47, 6185, first, t, true), "a strong cross-scene result cannot publish alone");
+        check(read(6185, 274ms, .841555f), "without the scene check both OCR gates would publish scene 2");
+        check(visual.ConflictingScene(47, previous.Scene(), false, t + 69ms) == 9 &&
+            !handoff.ReadoutActive() && previous.Scene() == 2,
+            "defer the unanchored read without trusting the new plane or switching source");
+        check(!visual.ConflictingScene(47, 9, false, t) && !visual.ConflictingScene(47, 2, true, t) &&
+            !visual.ConflictingScene(48, 2, false, t) && !visual.ConflictingScene(47, 2, false, t - 1ms),
+            "same plane, usable lock, different HUD or reversed time do not block OCR");
+        check(!visual.Observe(47, 6185, second, t + 70ms) &&
+            visual.Observe(47, 6186, second, t + 100ms) &&
+            !visual.ConflictingScene(47, 2, false, t + 100ms),
+            "a duplicate cannot confirm but a second consistent independent frame can");
+        visual.Reset();
+        visual.Observe(47, 6190, first, t);
+        check(!visual.ConflictingScene(47, 2, false, t), "marginal evidence does not delay the readout");
+        visual.Observe(47, 6191, {7, 1752., 926.}, t + 100ms, true);
+        visual.Observe(47, 6192, first, t + 700ms, true);
+        check(visual.ConflictingScene(47, 2, false, t + 849ms) == 9 &&
+            !visual.ConflictingScene(47, 2, false, t + 850ms),
+            "disagreeing strong observations cannot extend the 750 ms hold");
+        visual.Reset();
+        visual.Observe(47, 6193, first, t + 900ms, true);
+        visual.Reset();
+        check(!visual.ConflictingScene(47, 2, false, t + 901ms), "failed revalidation releases the readout immediately");
+    }
 
     // 2026-12-13, Tethys -> Jinzhou. Two agreeing reads can still name
     // the wrong coordinate plane if the old display lock survives the map.

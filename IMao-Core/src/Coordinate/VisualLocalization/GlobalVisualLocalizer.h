@@ -85,6 +85,7 @@ struct VisualLocalizationResult {
     std::size_t verifiedCoarseCandidates = 0;
     std::size_t nextCoarseSearchOffset = 0;
     bool usedCandidateHint = false;
+    bool usedReadoutWindow = false;
     std::vector<VisualLocalizationCandidate> candidates;
     std::size_t coarseCandidateCount = 0;
     int bestMutualMatchCount = 0;

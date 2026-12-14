@@ -2082,6 +2082,15 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
                     const bool confirmed = coordinateHandoff.ConfirmReadout(ocrResult.frameId,
                         ocrResult.capturedAt, reading.sceneId, candidate->x, candidate->y, &prior);
                     if (decision.Publishable() && confirmed && lockDoubtful) {
+                        const int conflictingScene = globalVisualConfirmation.ConflictingScene(
+                            coordinateUiGeneration, reading.sceneId, lock.valid, now);
+                        if (conflictingScene != 0) {
+                            Diagnostics::Record("coordinate-readout-deferred", "reason=visual-scene-pending scene=" +
+                                std::to_string(reading.sceneId) + " visualScene=" + std::to_string(conflictingScene) +
+                                " frame=" + std::to_string(ocrResult.frameId) +
+                                " request=" + std::to_string(ocrResult.requestId));
+                            break; // Continue to the visual consumer. Never replay this read later.
+                        }
 						VisualLocalizationCandidate published;
 						published.sceneId = reading.sceneId;
 						published.mapCenter = reading.mapCoordinate;
@@ -2164,9 +2173,14 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 		}
         visualRecoveryHints.SetEpoch(coordinateSessionId, coordinateUiGeneration);
         auto recordRecoveryOutcome = [&](bool rejected, bool supported) {
-            visualRecoveryHints.Complete(result.requestId, result.searchIncomplete, rejected, supported, now);
+            const auto failedWindow = rejected && result.usedReadoutWindow && !result.ambiguous &&
+                !result.candidates.empty() && result.quality != VisualLocalizationQuality::Rejected &&
+                result.hintVersion == visualHintVersion && !latestOcrHints.empty();
+            visualRecoveryHints.Complete(result.requestId, result.searchIncomplete, rejected, supported, now,
+                failedWindow ? result.hintVersion : 0);
             if (rejected && result.hintVersion && visualRecoveryHints.PreserveGlobal(now)) {
-                Diagnostics::Record("visual-recovery-window", "mode=global request=" +
+                const bool retry = visualRecoveryHints.AllowReadoutRetry(visualHintVersion, now);
+                Diagnostics::Record("visual-recovery-window", std::string(retry ? "mode=retry-armed" : "mode=global") + " request=" +
                     std::to_string(result.requestId) + " hintVersion=" + std::to_string(result.hintVersion) +
                     " currentHintVersion=" + std::to_string(visualHintVersion));
             }
@@ -2181,6 +2195,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
             " verifiedRegions=" + std::to_string(result.verifiedCoarseCandidates) +
             " nextSearchOffset=" + std::to_string(result.nextCoarseSearchOffset) +
             " candidateHint=" + std::to_string(result.usedCandidateHint) +
+            " readoutWindow=" + std::to_string(result.usedReadoutWindow) +
             " ambiguous=" + std::to_string(result.ambiguous) +
 			" coarseCandidates=" + std::to_string(result.coarseCandidateCount) +
 			" candidates=" + std::to_string(result.candidates.size()) +
@@ -2278,7 +2293,7 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 					std::to_string(globalCandidate.sceneId) + " request=" + std::to_string(result.requestId));
 				observeVisualFailure(CoordinateHandoff::VisualSource::Global, snapshotFrameId, snapshotCapturedAt);
                 recordRecoveryOutcome(true, false);
-            globalVisualConfirmation.Reset();
+                globalVisualConfirmation.Reset();
 				coordinateRecovery.OnRecognitionFailure();
 				RuntimeStatus::SetLocalization("recovering", {}, "小地图候选位置复核失败，正在重试");
 				return false;
@@ -2300,7 +2315,8 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 		}
         recordRecoveryOutcome(false, true);
 		if (coordinateHandoff.ReadoutActive() || globalVisualConfirmation.Observe(coordinateUiGeneration, snapshotFrameId,
-			{ candidate.sceneId, candidate.mapCenter.x, candidate.mapCenter.y }, now)) {
+			{ candidate.sceneId, candidate.mapCenter.x, candidate.mapCenter.y }, now,
+            globalCandidate.quality == VisualLocalizationQuality::Strong && featureRechecked)) {
 			if (coordinateHandoff.ReadoutActive() && !featureRechecked) {
                 observeVisualFailure(CoordinateHandoff::VisualSource::Global, result.frameId, lastVisualRequestCapturedAt); return false;
             }
@@ -2400,7 +2416,8 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
 		visualRequest.normalizedMinimap = normalizedMinimap;
 		visualRequest.minimapFeatures = minMapFeatureData;
         visualRecoveryHints.SetEpoch(coordinateSessionId, coordinateUiGeneration);
-        const bool preserveGlobal = visualRecoveryHints.PreserveGlobal(now);
+        const bool retryReadout = !latestOcrHints.empty() && visualRecoveryHints.AllowReadoutRetry(visualHintVersion, now);
+        const bool preserveGlobal = visualRecoveryHints.PreserveGlobal(now) && !retryReadout;
         visualRequest.ocrHints = preserveGlobal ? std::vector<VisualMapHint>{} : latestOcrHints;
         std::string scopeKey;
         if (visualRequest.ocrHints.empty() && playerCurrentSceneId == 0 && !preserveGlobal) {
@@ -2421,7 +2438,9 @@ winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapsh
         const auto submittedHintCount = visualRequest.ocrHints.size();
         const auto submittedBounded = visualRequest.requireOcrHint;
 		if (!GlobalVisualLocalizer::Submit(std::move(visualRequest))) return;
-        visualRecoveryHints.Submitted(nextVisualRequestId - 1, scopeKey, submittedBounded);
+        visualRecoveryHints.Submitted(nextVisualRequestId - 1, scopeKey, submittedBounded, retryReadout);
+        if (retryReadout) Diagnostics::Record("visual-recovery-window", "mode=retry-submitted request=" +
+            std::to_string(nextVisualRequestId - 1) + " hintVersion=" + std::to_string(submittedVersion));
 		lastVisualSubmitAt = now;
         lastVisualRequestCapturedAt = snapshotCapturedAt;
 		visualRequestInFlight = std::make_pair(coordinateUiGeneration, snapshotFrameId);

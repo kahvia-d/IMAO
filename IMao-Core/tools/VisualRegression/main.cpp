@@ -1741,6 +1741,7 @@ int wmain(int argumentCount, wchar_t** arguments) {
             {"minimapTemporalMaskApplied", minimapDiagnostics.temporalMaskApplied},
             {"verificationMilliseconds", result.verificationMilliseconds},
             {"coarseCandidateCount", result.coarseCandidateCount},
+            {"usedReadoutWindow", result.usedReadoutWindow},
             {"bestMutualMatchCount", result.bestMutualMatchCount},
             {"bestInlierCount", result.bestInlierCount},
             {"bestObservedScale", result.bestObservedScale},

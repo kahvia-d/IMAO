@@ -32,20 +32,34 @@ public:
         failed_.clear();
         timeouts_.clear();
         globalUntil_ = {};
+        retryVersion_ = 0;
+        retriedSinceGlobal_ = false;
         active_ = 0;
         scope_.clear();
     }
     bool PreserveGlobal(Clock::time_point now) const { return now < globalUntil_; }
+    // A unique, strict window match can fail on the newer live image. Allow
+    // just the next scheduled capture to try the same OCR area again. Keep
+    // the global fallback armed if the text changes or disappears first.
+    bool AllowReadoutRetry(std::uint64_t version, Clock::time_point now) const {
+        return retryVersion_ != 0 && version == retryVersion_ && PreserveGlobal(now);
+    }
     bool AllowScope(const std::string& scope, Clock::time_point now) const {
         return !scope.empty() && !PreserveGlobal(now) && !failed_.contains(scope);
     }
-    void Submitted(std::uint64_t request, std::string scope, bool bounded) {
+    void Submitted(std::uint64_t request, std::string scope, bool bounded, bool readoutRetry = false) {
+        retryVersion_ = 0;
+        if (!bounded) retriedSinceGlobal_ = false;
+        if (readoutRetry) {
+            retriedSinceGlobal_ = true;
+            globalUntil_ = {};
+        }
         active_ = request;
         scope_ = std::move(scope);
         bounded_ = bounded;
     }
     void Complete(std::uint64_t request, bool incomplete, bool rejected,
-        bool hasCandidate, Clock::time_point now) {
+        bool hasCandidate, Clock::time_point now, std::uint64_t failedWindowVersion = 0) {
         if (request != active_ || active_ == 0) return;
         active_ = 0;
         if (!scope_.empty() && rejected && !incomplete) failed_.insert(scope_);
@@ -59,8 +73,12 @@ public:
         }
         // A new OCR read can arrive before every search finishes. Protect a
         // continuous global pass even when the rejected hint has been superseded.
-        else if (scope_.empty() && bounded_ && (incomplete || rejected))
+        else if (scope_.empty() && bounded_ && (incomplete || rejected)) {
             globalUntil_ = now + std::chrono::milliseconds(1500);
+            // A good retry followed by a failed second confirmation must
+            // not start another retry/confirmation loop without a global pass.
+            if (!retriedSinceGlobal_ && !incomplete && rejected) retryVersion_ = failedWindowVersion;
+        }
         else if ((!scope_.empty() && rejected) ||
             (!bounded_ && hasCandidate && !incomplete && !rejected))
             globalUntil_ = now + std::chrono::seconds(2);
@@ -69,6 +87,8 @@ public:
 private:
     std::uint64_t session_ = 0, generation_ = 0, active_ = 0;
     bool bounded_ = false;
+    std::uint64_t retryVersion_ = 0;
+    bool retriedSinceGlobal_ = false;
     std::string scope_;
     std::unordered_set<std::string> failed_;
     std::unordered_map<std::string, unsigned> timeouts_;

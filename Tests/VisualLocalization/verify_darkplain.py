@@ -62,6 +62,10 @@ def main():
     for name, (x, y) in cases.items():
         guided["samples"].append(dict(id=name, session=name, image=image, fullSnapshot=True,
                                       worldHint=dict(x=x, y=y), projectAllScenes=True, mustReject=True))
+    # Same screenshot with the neighbouring readout seen at 20:04:14. It
+    # belongs to a separate session and cannot confirm the first sample.
+    guided["samples"].append(dict(id="adjacent", session="adjacent", image=image, fullSnapshot=True,
+                                  worldHint=dict(x=1455, y=769), projectAllScenes=True, mustReject=True))
     samples = replay("guided", guided)
     for name in cases:
         sample = samples[name]
@@ -70,6 +74,15 @@ def main():
         if name != "observed" and (sample["requiresSecondFrame"] or sample["localTrackingAccepted"]):
             raise SystemExit(f"{name}: wrong readout survived revalidation")
     observed = samples["observed"]
+    adjacent = samples["adjacent"]
+    if not observed["usedReadoutWindow"] or not adjacent["usedReadoutWindow"]:
+        raise SystemExit("Both nearby readouts should take the strict window path")
+    adjacent_distance = math.hypot(adjacent["localTrackingMapX"] - REFERENCE["mapX"],
+                                   adjacent["localTrackingMapY"] - REFERENCE["mapY"])
+    if (adjacent["published"] or adjacent["searchIncomplete"] or not adjacent["requiresSecondFrame"]
+            or adjacent["candidates"][0]["sceneId"] != REFERENCE["sceneId"]
+            or not math.isfinite(adjacent_distance) or adjacent_distance > REFERENCE["tolerance"]):
+        raise SystemExit("Adjacent readout should still need an independent Darkplain capture")
     if not observed["requiresSecondFrame"] or not observed["localTrackingAccepted"] or observed["coarseCandidateCount"]:
         raise SystemExit("Expected revalidated geometry in the small windows, pending confirmation")
     pose = observed["candidates"][0]

@@ -24,19 +24,34 @@ public:
     void Reset() { pending_.reset(); }
     bool Pending() const { return pending_.has_value(); }
 
+    // Two OCR reads can agree on the numbers but still inherit the previous
+    // scene. Give a revalidated strong match one short chance to confirm.
+    // This never supplies a scene or position to the readout.
+    int ConflictingScene(std::uint64_t generation, int readoutScene, bool hasLock,
+        Clock::time_point now) const {
+        if (hasLock || readoutScene <= 0 || !pending_ || pending_->generation != generation ||
+            pending_->position.sceneId == readoutScene || !pending_->holdReadout ||
+            now < pending_->observedAt || now >= pending_->holdUntil) return 0;
+        return pending_->position.sceneId;
+    }
+
     bool Observe(std::uint64_t generation, std::uint64_t frameId,
-        const MinimapPosition& position, Clock::time_point now = Clock::now()) {
+        const MinimapPosition& position, Clock::time_point now = Clock::now(), bool strong = false) {
         if (generation == 0 || frameId == 0 || !position.Valid()) {
             Reset();
             return false;
         }
         if (pending_.has_value() && pending_->generation == generation &&
             frameId <= pending_->frameId) return false;
-        const bool confirmed = pending_.has_value() && pending_->generation == generation &&
-            now >= pending_->observedAt && now - pending_->observedAt <= std::chrono::seconds(2) &&
+        const bool fresh = pending_.has_value() && pending_->generation == generation &&
+            now >= pending_->observedAt && now - pending_->observedAt <= std::chrono::seconds(2);
+        const bool confirmed = fresh &&
             pending_->position.sceneId == position.sceneId &&
             std::hypot(pending_->position.x - position.x, pending_->position.y - position.y) <= 12.0;
-        pending_ = Observation{ generation, frameId, position, now };
+        // Inconsistent candidates must not keep moving the deadline forward.
+        auto until = fresh ? pending_->holdUntil : Clock::time_point{};
+        if (strong && until == Clock::time_point{}) until = now + std::chrono::milliseconds(750);
+        pending_ = Observation{ generation, frameId, position, now, strong && !confirmed, until };
         return confirmed;
     }
 
@@ -46,6 +61,8 @@ private:
         std::uint64_t frameId;
         MinimapPosition position;
         Clock::time_point observedAt;
+        bool holdReadout;
+        Clock::time_point holdUntil;
     };
     std::optional<Observation> pending_;
 };

@@ -545,6 +545,7 @@ public:
         matched.scratch.streamSmallQueries = true;
         if (progress && request.requireOcrHint) progress->verificationStart = totalStart;
         if (auto nearby = CheckReadoutWindows(request, matched, interrupted)) {
+            result.usedReadoutWindow = true;
             result.quality = nearby->quality;
             result.candidates.push_back(*nearby);
             result.bestMutualMatchCount = nearby->mutualMatchCount;

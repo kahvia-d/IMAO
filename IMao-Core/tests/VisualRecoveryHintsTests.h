@@ -54,6 +54,47 @@ inline void TestVisualRecoveryHints(void (*check)(bool, const std::string&)) {
     policy.SetEpoch(1, 7);
     check(!policy.PreserveGlobal(start + 3s), "a HUD change resets OCR cooldown");
 
+    // Darkplain 20:04:14. Request 2 had a unique 10-inlier window hit
+    // on frame 63. Frame 68 failed the nearby and dense rechecks.
+    VisualRecoveryHints retry;
+    retry.SetEpoch(1, 8);
+    retry.Submitted(2, {}, true);
+    retry.Complete(2, false, true, false, start, 8);
+    check(retry.AllowReadoutRetry(8, start + 150ms) && retry.PreserveGlobal(start + 150ms),
+        "one more capture can check the same readout area before the global fallback");
+    check(!retry.AllowReadoutRetry(9, start + 150ms) && !retry.AllowReadoutRetry(0, start + 150ms) &&
+        !retry.AllowReadoutRetry(8, start + 1500ms) && !retry.AllowScope("7/cave/A", start + 150ms),
+        "changed or absent hints and floor scopes cannot use the one-shot retry");
+    auto success = retry;
+    success.Submitted(3, {}, true, success.AllowReadoutRetry(8, start + 150ms));
+    success.Complete(3, false, false, true, start + 200ms);
+    check(!success.PreserveGlobal(start + 250ms) && !success.AllowReadoutRetry(8, start + 250ms),
+        "successful retry permits normal independent-frame confirmation");
+    success.Submitted(4, {}, true);
+    success.Complete(4, false, true, false, start + 350ms, 8);
+    check(success.PreserveGlobal(start + 400ms) && !success.AllowReadoutRetry(8, start + 400ms),
+        "alternating support and rejection cannot launch an endless bounded retry loop");
+    success.Submitted(5, {}, false);
+    success.Complete(5, false, true, false, start + 650ms);
+    success.Submitted(6, {}, true);
+    success.Complete(6, false, true, false, start + 2s, 9);
+    check(success.AllowReadoutRetry(9, start + 2s), "a global pass restores eligibility for a later failure");
+    retry.Submitted(3, {}, true, retry.AllowReadoutRetry(8, start + 150ms));
+    retry.Complete(2, false, true, false, start + 160ms, 8);
+    retry.Complete(3, false, true, false, start + 200ms, 8);
+    check(!retry.AllowReadoutRetry(8, start + 350ms) && retry.PreserveGlobal(start + 1699ms) &&
+        !retry.PreserveGlobal(start + 1700ms), "failed retry guarantees the full uninterrupted global window");
+    retry.Submitted(4, {}, true);
+    retry.Complete(4, true, true, false, start + 2s, 8);
+    check(!retry.AllowReadoutRetry(8, start + 2s), "incomplete work cannot authorize a retry");
+    retry.Submitted(5, "7/cave/A", true);
+    retry.Complete(5, false, true, false, start + 4s, 8);
+    check(!retry.AllowReadoutRetry(8, start + 4s), "scoped floor searches cannot authorize OCR retries");
+    retry.Submitted(6, {}, true);
+    retry.Complete(6, false, true, false, start + 7s, 8);
+    retry.SetEpoch(2, 8);
+    check(!retry.AllowReadoutRetry(8, start + 7s), "restarting exploration clears unused retries");
+
     // Reproduce the observed empty-hint requests 2,4,7: each interrupted
     // request must retain the coverage the actual worker keeps by version.
     CoarseSearchCoverage coverage;
