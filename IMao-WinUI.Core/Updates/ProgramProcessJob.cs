@@ -25,7 +25,9 @@ internal sealed class ProgramProcessJob : IDisposable
         if (!OperatingSystem.IsWindows()) return;
         var name = Environment.GetEnvironmentVariable("IMAO_LAUNCH_JOB");
         if (name is null || !name.StartsWith("IMao.ProgramJob.", StringComparison.Ordinal)) throw new IOException("启动器进程保护信息缺失。");
-        using var job = OpenJobObject(0x1, false, name); // JOB_OBJECT_ASSIGN_PROCESS
+        using var job = OpenJobObject(0x1 | 0x4, false, name); // ASSIGN_PROCESS | QUERY
+        // A shell restarted by the core is already in its launcher job.
+        if (!job.IsInvalid && IsProcessInJob(Process.GetCurrentProcess().Handle, job, out bool member) && member) return;
         if (job.IsInvalid || !AssignProcessToJobObject(job, Process.GetCurrentProcess().Handle)) throw new Win32Exception(Marshal.GetLastWin32Error(), "无法加入启动器进程组。");
     }
     public void Dispose() => handle?.Dispose();
@@ -42,5 +44,7 @@ internal sealed class ProgramProcessJob : IDisposable
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateJobObject(IntPtr attributes, string name);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle OpenJobObject(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, string name);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetInformationJobObject(SafeFileHandle job, int infoClass, ref ExtendedLimits info, uint length);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsProcessInJob(IntPtr process, SafeFileHandle job, out bool result);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
 }

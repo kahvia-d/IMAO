@@ -6,6 +6,8 @@ using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Text;
 using System.Text.Json;
 using IMao_WinUI.Core.Updates;
@@ -27,6 +29,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
     internal PerformanceMemoryDiagnostics? MemoryTrace { get; set; }
     internal int? PerformancePid => performancePid is int pid and > 0 ? pid : null;
     internal event Action<string, string, bool>? PerformanceEvent;
+    internal event Action<JsonElement>? RecordingChanged;
     private bool disposed;
     private readonly string hostDirectory;
     private readonly ResourceSnapshotService? resourceSnapshots;
@@ -92,6 +95,8 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         private readonly Queue<string> standardError = new();
         public required Process Process { get; init; }
         public required NamedPipeClientStream Pipe { get; init; }
+        public bool Resumed { get; init; }
+        public bool Parking { get; set; }
         public StreamReader? Reader { get; set; }
         public StreamWriter? Writer { get; set; }
         public Task? ReaderTask { get; set; }
@@ -125,6 +130,81 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
     public string LogDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IMao-WinUI", "Logs");
     public string CrashDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IMao-WinUI", "CrashReports");
     public string LastDiagnosticCaptureDirectory { get; private set; } = "";
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
+
+    // Attach before any page can issue EnsureStartedAsync. Never re-send the startup
+    // configuration, item filter, profile or Start command to a live session.
+    internal async Task ResumeAsync(int pid, Guid ticket, CancellationToken ct)
+    {
+        await lifecycleLock.WaitAsync(ct);
+        try
+        {
+            if (active is not null || disposed) throw new InvalidOperationException("已有核心连接");
+            var guard = Process.GetProcessById(pid);
+            var pipe = new NamedPipeClientStream(".", $"IMao.Resume.{pid}.{ticket:B}",
+                PipeDirection.InOut, PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Identification);
+            try
+            {
+                _ = guard.Handle;
+                if (!string.Equals(guard.MainModule?.FileName, Path.Combine(hostDirectory, "IMao-CoreHost.exe"),
+                    StringComparison.OrdinalIgnoreCase)) throw new IOException("后台核心来源不匹配");
+                await pipe.ConnectAsync(5000, ct);
+                if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var server) || server != pid || guard.HasExited)
+                    throw new IOException("后台核心身份验证失败");
+            }
+            catch { guard.Dispose(); pipe.Dispose(); throw; }
+            var session = new Session { Process = guard, Pipe = pipe, Resumed = true };
+            active = session;
+            performancePid = pid;
+            MemoryTrace?.Attach(session.Process);
+            session.Reader = new StreamReader(pipe, new UTF8Encoding(false), false, 64 * 1024, leaveOpen: true);
+            session.Writer = new StreamWriter(pipe, new UTF8Encoding(false), 64 * 1024, leaveOpen: true);
+            IsConnected = true;
+            session.ReaderTask = ReadEventsAsync(session);
+            if (!await SendLockedAsync(session, "resume", null, ct)) throw new IOException("后台核心拒绝恢复");
+        }
+        finally { lifecycleLock.Release(); }
+    }
+
+    internal async Task RecordPerformanceAsync(string action, int seconds)
+    {
+        await lifecycleLock.WaitAsync();
+        try
+        {
+            var session = active;
+            if (disposed || session is null || !IsConnected ||
+                !await SendLockedAsync(session, "recordPerformance", new()
+                {
+                    ["action"] = action, ["seconds"] = seconds, ["cloud"] = SelectedCaptureTarget is not null
+                }, CancellationToken.None))
+                throw new IOException("无法控制性能采集，请确认识别核心已连接");
+        }
+        finally { lifecycleLock.Release(); }
+    }
+
+    internal async Task<bool> EnterBackgroundAsync()
+    {
+        await lifecycleLock.WaitAsync();
+        try
+        {
+            if (disposed || active is not { } session || !IsConnected || !session.Pipe.IsConnected ||
+                session.ReaderTask?.IsCompleted != false) return false;
+            Dictionary<string, object?> payload = new() { ["key"] = Configuration.ToggleEnabledKey };
+            if (SelectedCaptureTarget is { } target) payload["captureTarget"] = target.ToPayload();
+            session.Parking = true;
+            try
+            {
+                if (!await SendLockedAsync(session, "background", payload, CancellationToken.None)) return false;
+                disposed = true;
+                await CloseLockedAsync(keepAlive: true);
+                return true;
+            }
+            finally { session.Parking = false; }
+        }
+        finally { lifecycleLock.Release(); }
+    }
 
     public async Task EnsureStartedAsync(CancellationToken cancellationToken = default)
     {
@@ -633,7 +713,20 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                     throw new IOException("核心协议版本不兼容");
                 string type = root.GetProperty("type").GetString() ?? string.Empty;
                 if (!ReferenceEquals(active, session)) return;
-                if (type == "markerResult")
+                if (type == "resumeTarget" && session.Resumed)
+                {
+                    var target = root.GetProperty("target");
+                    var selection = new BrowserCaptureSelection(
+                        ulong.Parse(target.GetProperty("hwnd").GetString()!, System.Globalization.CultureInfo.InvariantCulture),
+                        uint.Parse(target.GetProperty("pid").GetString()!, System.Globalization.CultureInfo.InvariantCulture),
+                        ulong.Parse(target.GetProperty("processCreatedAt").GetString()!, System.Globalization.CultureInfo.InvariantCulture));
+                    OnSessionUi(session, () => SelectedCaptureTarget = selection);
+                }
+                else if (type == "recorder")
+                {
+                    RecordingChanged?.Invoke(root);
+                }
+                else if (type == "markerResult")
                 {
                     string id = root.GetProperty("requestId").GetString() ?? string.Empty;
                     if (session.MarkerPending.TryRemove(id, out var pending))
@@ -706,12 +799,12 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                     OnSessionUi(session, () => ApplyFault(message));
                 }
             }
-            if (!session.Stop.IsCancellationRequested)
+            if (!session.Stop.IsCancellationRequested && !session.Parking)
                 OnSessionUi(session, () => ApplyFault("CoreHost 已断开，请查看日志后手动重启"));
         }
         catch (Exception exception)
         {
-            if (!session.Stop.IsCancellationRequested)
+            if (!session.Stop.IsCancellationRequested && !session.Parking)
                 OnSessionUi(session, () => ApplyFault($"CoreHost 通信中断：{exception.Message}"));
         }
         finally
@@ -779,7 +872,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         catch (Exception error) when (error is IOException or ObjectDisposedException or InvalidOperationException) { }
     }
 
-    private async Task CloseLockedAsync()
+    private async Task CloseLockedAsync(bool keepAlive = false)
     {
         Session? session = active;
         if (session is null) return;
@@ -789,18 +882,19 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         // Closing the pipe cancels blocked reads/writes and makes the host shut down.
         session.Pipe.Dispose();
         if (session.ReaderTask is not null) await session.ReaderTask.ConfigureAwait(false);
-        if (session.StandardErrorTask is { } drain) await Task.WhenAny(drain, Task.Delay(1000)).ConfigureAwait(false);
+        if (!keepAlive && session.StandardErrorTask is { } drain) await Task.WhenAny(drain, Task.Delay(1000)).ConfigureAwait(false);
         try { session.Writer?.Dispose(); } catch (IOException) { } catch (ObjectDisposedException) { }
         session.Reader?.Dispose();
         try
         {
-            if (!session.Process.HasExited)
+            if (!keepAlive && !session.Process.HasExited)
             {
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
                 try { await session.Process.WaitForExitAsync(deadline.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException)
                 {
-                    session.Process.Kill(entireProcessTree: true);
+                    // On restore this UI is a child of the core. Never kill the new shell.
+                    session.Process.Kill(entireProcessTree: !session.Resumed);
                     await session.Process.WaitForExitAsync().ConfigureAwait(false);
                 }
             }

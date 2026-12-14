@@ -58,6 +58,7 @@ public sealed class ResourceSnapshotService
     /// contains a required package.
     /// </summary>
     public IReadOnlyList<string> DeselectedPackageIds => DeselectedFor(PendingOrDefault());
+    public bool CanResume => _initialized && _state.Attempt is null && _state.ActivePath == _selectedStoredPath;
     public bool HasPending => !string.IsNullOrEmpty(_state.PendingPath);
     public bool CanRollback => !string.IsNullOrEmpty(_state.PreviousPath) && _state.PreviousPath != _state.ActivePath;
     public string LastNotice { get; private set; } = "";
@@ -66,6 +67,25 @@ public sealed class ResourceSnapshotService
     /// diagnosis must not be thrown away: "recovered the bundled resources" hides which check failed.
     /// </summary>
     public string LastFailure { get; private set; } = "";
+
+    // A new shell for a live core is not a program restart. In particular it must
+    // neither try a pending resource update nor sweep the active runtime snapshot.
+    public async Task ResumeAsync(string descriptorName, CancellationToken ct = default)
+    {
+        await using var gate = await UpdateStorage.LockAsync(Root, ct).ConfigureAwait(false);
+        if (_initialized) throw new InvalidOperationException("资源会话已初始化。");
+        UpdateStorage.RejectLink(Root);
+        _state = UpdateStorage.Read<ActivationState>(_statePath);
+        if (_state.BaselineId != _bundled.BaselineId || string.IsNullOrEmpty(_state.ActivePath) || _state.Attempt != null)
+            throw new InvalidDataException("当前资源状态不允许恢复后台会话。");
+        _selection = ReadSelection();
+        _selectedStoredPath = _state.ActivePath;
+        Current = await ReadAndValidateAsync(_selectedStoredPath, ct, resume: true).ConfigureAwait(false);
+        await ApplySelectionAsync(ct).ConfigureAwait(false);
+        if (!string.Equals(Path.GetFileName(CurrentPath), descriptorName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("后台使用的资源选择已变化，请从托盘完全退出后再启动。");
+        _initialized = true;
+    }
 
     public async Task InitializeAsync(CancellationToken ct = default)
     {
@@ -665,7 +685,7 @@ public sealed class ResourceSnapshotService
         JsonSerializer.SerializeToUtf8Bytes(
             right.Packages.Select(p => p with { Directory = "" }).OrderBy(p => p.Id, StringComparer.Ordinal).ToList(), UpdateJson.Options));
 
-    private async Task<ResourceSnapshot> ReadAndValidateAsync(string path, CancellationToken ct, IEnumerable<string>? enabling = null)
+    private async Task<ResourceSnapshot> ReadAndValidateAsync(string path, CancellationToken ct, IEnumerable<string>? enabling = null, bool resume = false)
     {
         var snapshotRoot = Path.GetFullPath(Path.Combine(Root, "snapshots")) + Path.DirectorySeparatorChar;
         if (!Path.GetFullPath(path).StartsWith(snapshotRoot, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("资源快照路径超出安装目录。");
@@ -720,7 +740,7 @@ public sealed class ResourceSnapshotService
         if (featurePackages.Count > 1) throw new InvalidDataException("资源快照包含多个基础地图特征包。");
         if (!string.IsNullOrEmpty(runtime.MapFeatureRoot) && (featurePackages.Count != 1 || runtime.MapFeatureRoot != featurePackages[0].Directory))
             throw new InvalidDataException("基础地图特征目录与资源快照不一致。");
-        if (_preflight is not null)
+        if (!resume && _preflight is not null)
         {
             // The trial validates exactly what the native host will be given: the signed snapshot
             // narrowed to the selected packages, written with absolute paths.

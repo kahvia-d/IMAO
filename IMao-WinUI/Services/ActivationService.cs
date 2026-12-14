@@ -39,7 +39,7 @@ public class ActivationService : IActivationService
         cancellationToken.ThrowIfCancellationRequested();
 
         // Activate the MainWindow.
-        App.MainWindow.Activate();
+        if (Program.Resume is not { Show: false }) App.MainWindow.Activate();
 
         // Execute tasks after activation.
         await StartupAsync();

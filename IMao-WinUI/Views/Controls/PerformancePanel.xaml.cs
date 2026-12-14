@@ -79,6 +79,8 @@ public sealed partial class PerformancePanel : UserControl
         Live.Text = $"界面 {Value(point.Ui?.Cpu)}% / {Value(point.Ui?.WorkingMiB)} MiB    核心 {Value(point.Core?.Cpu)}% / {Value(point.Core?.WorkingMiB)} MiB\n" +
             $"私有内存 {Value(point.TotalPrivate)} MiB    近期工作集峰值 {Value(samples.Max(x => x.TotalWorking))} MiB\n" +
             $"坐标延迟 {Value(e.OcrAge.Mean)} ms    跟踪成功率 {Value(e.TrackingPercent)}%    大地图匹配 {Value(e.Map.Mean)} ms";
+        if (running && point.Recorder is { } recorder)
+            Live.Text += $"\n独立采集器 {Value(recorder.Cpu)}% / {Value(recorder.WorkingMiB)} MiB（已计入合计）";
         if (running) Live.Text += $"\n游戏 CPU {Value(point.Game?.Cpu)}%    游戏 GPU {Value(point.Game?.Gpu)}%    核心 GPU {Value(point.Core?.Gpu)}%";
         Disk.Text = point.Storage is { } d
             ? $"日志 {Value(d.LogsMiB)} MiB    攻略缓存 {Value(d.GuidesMiB)} MiB    诊断录像 {Value(d.DiagnosticsMiB)} MiB    性能目录 {Value(d.PerformanceMiB)} MiB" : "正在等待存储统计";
@@ -86,12 +88,12 @@ public sealed partial class PerformancePanel : UserControl
             .Where(x => x.Length != 0));
     }
 
-    private void Start_Click(object sender, RoutedEventArgs e)
+    private async void Start_Click(object sender, RoutedEventArgs e)
     {
         try
         {
             Problem.IsOpen = false;
-            Monitor.Start(Duration.SelectedIndex switch
+            await Monitor.StartRecordingAsync(Duration.SelectedIndex switch
             {
                 0 => TimeSpan.FromMinutes(5), 1 => TimeSpan.FromMinutes(15),
                 2 => TimeSpan.FromMinutes(30), _ => null
@@ -109,15 +111,16 @@ public sealed partial class PerformancePanel : UserControl
         {
             Notice.Text = "正在生成报告…";
             Update();
-            await Monitor.StopAsync();
+            await Monitor.StopRecordingAsync();
         }
         catch (Exception ex) { ShowError(ex.Message); }
         finally { stopping = false; Update(); }
     }
 
-    private void Marker_Click(object sender, RoutedEventArgs e)
+    private async void Marker_Click(object sender, RoutedEventArgs e)
     {
-        Monitor.MarkTeleport();
+        try { await Monitor.MarkRecordingAsync(); }
+        catch (Exception ex) { ShowError(ex.Message); return; }
         Notice.Text = $"已在 {DateTime.Now:HH:mm:ss} 标记传送。";
     }
 

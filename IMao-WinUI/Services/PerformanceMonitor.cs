@@ -103,6 +103,75 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
         }
     }
 
+    // Only an explicitly started capture needs a process independent of the shell.
+    // The live five-second panel remains local. Resume receives the latest sample.
+    internal Func<string, int, Task>? RemoteCommand { get; set; }
+    private TaskCompletionSource? remote;
+    private DateTimeOffset lastRemotePoint;
+
+    public async Task StartRecordingAsync(TimeSpan? limit)
+    {
+        if (RemoteCommand is null) { Start(limit); return; }
+        if (IsRecording) throw new InvalidOperationException("已有采集正在进行");
+        await RemoteCommand("start", (int)(limit?.TotalSeconds ?? 0));
+    }
+
+    public Task MarkRecordingAsync()
+    {
+        if (RemoteCommand is not null) return RemoteCommand("mark", 0);
+        MarkTeleport();
+        return Task.CompletedTask;
+    }
+
+    internal void AcceptRecording(JsonElement value)
+    {
+        lock (gate)
+        {
+            if (value.GetProperty("active").GetBoolean())
+            {
+                if (remote is null)
+                {
+                    remote = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    completion = remote.Task;
+                    int seconds = value.GetProperty("seconds").GetInt32();
+                    Limit = seconds == 0 ? null : TimeSpan.FromSeconds(seconds);
+                    error = "";
+                }
+            }
+            else
+            {
+                error = value.GetProperty("error").GetString() ?? "";
+                remote?.TrySetResult();
+                remote = null;
+            }
+            if (value.TryGetProperty("point", out var sample) && sample.Deserialize<PerformancePoint>() is { } point &&
+                point.At > lastRemotePoint)
+            {
+                lastRemotePoint = point.At;
+                Publish(point);
+            }
+        }
+    }
+
+    internal void DisconnectRecording()
+    {
+        lock (gate)
+        {
+            if (remote is null) return;
+            error = "与采集进程断开，请检查本地报告";
+            remote.TrySetResult();
+            remote = null;
+        }
+    }
+
+    public async Task StopRecordingAsync()
+    {
+        if (RemoteCommand is null) { await StopAsync(); return; }
+        if (!IsRecording) return;
+        await RemoteCommand("stop", 0);
+        await Completion.WaitAsync(TimeSpan.FromSeconds(15));
+    }
+
     public Task StopAsync()
     {
         lock (gate)
@@ -115,6 +184,7 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         lifetime.Cancel();
+        if (RemoteCommand != null) DisconnectRecording();
         await Task.WhenAll(background, StopAsync()).ConfigureAwait(false);
         stop?.Dispose();
         lifetime.Dispose();
@@ -137,6 +207,8 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
         var trace = new PerformanceTrace();
         var windows = new PerformanceWindow();
         var cpu = new Measurement();
+        var recorderCpu = new Measurement();
+        var recorderWorking = new Measurement();
         var uiCpu = new Measurement();
         var coreCpu = new Measurement();
         var uiGpu = new Measurement();
@@ -165,6 +237,8 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
             if (!final || elapsed - last >= TimeSpan.FromMilliseconds(250))
             {
                 cpu.Add(point.TotalCpu);
+                recorderCpu.Add(point.Recorder?.Cpu);
+                recorderWorking.Add(point.Recorder?.WorkingMiB);
                 uiCpu.Add(point.Ui?.Cpu);
                 coreCpu.Add(point.Core?.Cpu);
                 uiGpu.Add(point.Ui?.Gpu);
@@ -228,6 +302,7 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
         var report = new PerformanceReport
         {
             Started = start, Version = version, Seconds = length.TotalSeconds, Id = id, Resolution = resolution,
+            RecorderCpu = recorderCpu.Mean, RecorderWorking = recorderWorking.Mean,
             Samples = count, Cpu = cpu.Mean, UiCpu = uiCpu.Mean, CoreCpu = coreCpu.Mean, UiGpu = uiGpu.Mean, CoreGpu = coreGpu.Mean,
             Working = working.Mean, PeakWorking = working.Peak, Private = committed.Mean, GameCpu = gameCpu.Mean, GameGpu = gameGpu.Mean,
             GameFps = total.Fps, LowFps = trace.Frames?.OnePercentLow, Frames = total.Count, DisplaySeconds = total.Milliseconds / 1000,

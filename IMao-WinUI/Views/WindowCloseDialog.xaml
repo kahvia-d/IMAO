@@ -24,7 +24,7 @@
     </ContentDialog.TitleTemplate>
     <StackPanel Spacing="12">
         <TextBlock Style="{StaticResource IMaoSecondaryTextStyle}"
-                   Text="缩小到托盘后，探索会在后台继续。退出 IMao 会停止探索。" />
+                   Text="缩小到托盘后，探索会继续。界面空闲时将释放内存，重新打开会回到首页。退出 IMao 会停止探索。" />
         <CheckBox x:Name="RememberChoiceBox" Content="记住我的选择"
                   Foreground="{StaticResource IMaoTextBrush}" />
     </StackPanel>

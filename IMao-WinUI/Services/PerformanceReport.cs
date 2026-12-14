@@ -15,6 +15,8 @@ internal sealed record PerformanceReport
     public string Resolution { get; init; } = "";
     public long Samples { get; init; }
     public double? Cpu { get; init; }
+    public double? RecorderCpu { get; init; }
+    public double? RecorderWorking { get; init; }
     public double? UiCpu { get; init; }
     public double? CoreCpu { get; init; }
     public double? UiGpu { get; init; }
@@ -85,6 +87,7 @@ internal sealed record PerformanceReport
         ("超过 50 ms 的帧 / 分钟", r => r.DisplaySeconds > 0 ? 60 * r.Stutters / r.DisplaySeconds : null),
         ("游戏 CPU %", r => r.GameCpu), ("游戏 GPU %", r => r.GameGpu),
         ("IMao CPU %", r => r.Cpu), ("界面 CPU %", r => r.UiCpu), ("核心 CPU %", r => r.CoreCpu),
+        ("采集器 CPU %", r => r.RecorderCpu), ("采集器工作集 MiB", r => r.RecorderWorking),
         ("界面 GPU %", r => r.UiGpu), ("核心 GPU %", r => r.CoreGpu),
         ("平均工作集 MiB", r => r.Working), ("工作集峰值 MiB", r => r.PeakWorking),
         ("平均私有内存 MiB", r => r.Private), ("采集 FPS", r => r.CaptureFps),
@@ -187,7 +190,7 @@ internal sealed record PerformanceReport
         foreach (var (label, read) in Metrics) html.Append($"<tr><td>{label}</td><td>{Value(read(this))}</td></tr>");
         html.Append($"</table><p>小地图跟踪 {TrackCount} 次，连续失配触发恢复 {Lost} 次，重新定位请求 {Reacquired} 次。OCR 采样 {OcrCount} 次，大地图匹配 {MapCount} 次。手动标记传送 {Teleports} 次，核心错误 {Errors} 条。</p>");
         html.Append($"<p>日志 {Value(Storage?.LogsMiB)} MiB · 攻略缓存 {Value(Storage?.GuidesMiB)} MiB · 诊断录像 {Value(Storage?.DiagnosticsMiB)} MiB · 性能目录 {Value(Storage?.PerformanceMiB)} MiB</p>");
-        html.Append("<small>横线表示没有可用样本。CPU 按逻辑处理器归一化，GPU 取各进程最忙引擎。IMao 合计为界面与核心的进程读数之和，工作集可能包含共享内存。帧率来自前台采样窗口中显示帧最多的交换链，1% Low 按最慢 1% 显示间隔的均值换算，精度约 0.1 ms。耗时为有效样本均值，开图耗时从收到开图事件算起。逐窗口明细见 timeline.jsonl。</small></html>");
+        html.Append("<small>横线表示没有可用样本。CPU 按逻辑处理器归一化，GPU 取各进程最忙引擎。IMao 合计包含核心、界面和独立采集器。轻量后台的界面读数为零，工作集可能包含共享内存。帧率来自前台采样窗口中显示帧最多的交换链，1% Low 按最慢 1% 显示间隔的均值换算，精度约 0.1 ms。耗时为有效样本均值，开图耗时从收到开图事件算起。逐窗口明细见 timeline.jsonl。</small></html>");
         File.WriteAllText(Path.Combine(directory, "report.html"), html.ToString());
         // The summary is the last file published. History cannot pick up a half-written report.
         var temp = Path.Combine(directory, "summary.tmp");

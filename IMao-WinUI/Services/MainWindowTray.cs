@@ -54,6 +54,14 @@ internal sealed class MainWindowTray : IDisposable
         return false;
     }
 
+    internal void ExplainRetention(string reason)
+    {
+        if (hiddenContent == null) return;
+        data.Tip = "IMao · 普通托盘 · " + reason;
+        EnsureIcon();
+    }
+
+    internal bool Hidden => hiddenContent is not null;
     internal bool CanHide() => EnsureIcon();
 
     internal bool TryHide()
@@ -63,8 +71,8 @@ internal sealed class MainWindowTray : IDisposable
         if (window.Content is not UIElement shell) return false;
         hiddenContent = shell;
         window.AppWindow.Hide();
-        // Unloaded stops page timers/subscriptions. Reuse the same shell and navigation
-        // stack on restore; input, CoreHost and the game overlay outlive this visual tree.
+        // Stop page timers now. A quick restore or an active UI service keeps this
+        // navigation stack until the core acknowledges the native tray handoff.
         window.Content = null;
         return true;
     }
@@ -77,6 +85,7 @@ internal sealed class MainWindowTray : IDisposable
             window.Content = hiddenContent;
             hiddenContent = null;
         }
+        if (data.Tip != "IMao") { data.Tip = "IMao"; EnsureIcon(); }
         window.AppWindow.Show();
         if (window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
             presenter.Restore();

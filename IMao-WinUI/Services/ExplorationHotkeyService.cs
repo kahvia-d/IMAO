@@ -8,8 +8,7 @@ namespace IMao_WinUI.Services;
 /// 键盘侧的「开始探索 / 停止探索」快捷键（默认 F9，可在设置里改；手柄那一半是 LB+按下RS，
 /// 由 GamepadInputService 走同一份 CoreHostService.ToggleExplorationAsync）。
 ///
-/// 为什么轮询放在**外壳**而不是核心：快捷键要能"开始探索"，而核心停止时它内部的轮询线程也一起停了，
-/// 那样关掉之后就再也没人能把工具打开。外壳始终在运行，所以它是唯一能同时负责开与关的地方。
+/// 前台由界面轮询。轻量后台由 CoreHost 的原生托盘接管，探索停止后仍可重新开启。
 /// 用 GetAsyncKeyState 的"当前是否按下"位自己做边沿检测：低位的"自上次调用后按过"是按线程算的，
 /// 在被别的线程反复调用的进程里不可靠。
 /// </summary>
@@ -27,6 +26,7 @@ public sealed class ExplorationHotkeyService : IDisposable
         timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         timer.Interval = TimeSpan.FromMilliseconds(50);
         timer.Tick += OnTick;
+        lastPressed = coreHost.Configuration.ToggleEnabledKey is > 0 and var key && (GetAsyncKeyState(key) & 0x8000) != 0;
         timer.Start();
         coreHost.PropertyChanged += OnCoreHostPropertyChanged;
     }

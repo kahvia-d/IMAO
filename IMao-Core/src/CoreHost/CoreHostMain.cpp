@@ -30,6 +30,7 @@
 #include "../Runtime/GamepadWorldActions.h"
 #include "../Runtime/IsolationSwitches.h"
 #include "MemoryLifecycle.h"
+#include "BackgroundSession.h"
 
 #include <Windows.h>
 
@@ -290,6 +291,126 @@ private:
     std::optional<json> latestRoutePlanning;
     std::deque<json> events;
     std::jthread writer;
+};
+
+// The optional recorder belongs to the live session. It has a separate pipe:
+// it can receive telemetry but cannot issue any command to the game or UI.
+class SessionRecorder {
+    struct Capture {
+        wil::unique_handle child;
+        PipeConnection pipe;
+        PipeEventDispatcher events;
+        std::atomic_bool finished{false};
+        std::jthread reader;
+        std::jthread heartbeat;
+        explicit Capture(HANDLE process, HANDLE stream) : child(process), pipe(stream), events(pipe) {}
+        ~Capture() {
+            if (heartbeat.joinable()) { heartbeat.request_stop(); heartbeat.join(); }
+            events.Stop();
+            pipe.Disconnect();
+            if (reader.joinable()) reader.join();
+        }
+    };
+    std::mutex mutex;
+    std::shared_ptr<Capture> current;
+    json latest;
+    uint64_t revision = 0;
+    std::atomic<DWORD> ui{0};
+
+    void Update(json value) {
+        std::scoped_lock lock(mutex);
+        latest = std::move(value);
+        ++revision;
+    }
+    std::shared_ptr<Capture> Active() {
+        std::scoped_lock lock(mutex);
+        return current && !current->finished ? current : nullptr;
+    }
+    static json Target(DWORD pid) {
+        const auto state = RuntimeStatus::Snapshot();
+        return {{"type", "target"}, {"ui", pid}, {"scene", state.gameState}, {"localization", state.localization}};
+    }
+public:
+    void SetShell(DWORD pid) { ui = pid; }
+    void Log(const StructuredLogEvent& event) {
+        if (auto capture = Active()) capture->events.PublishEvent(LogEvent(event));
+    }
+    void Publish(PipeEventDispatcher& shell, uint64_t& seen) {
+        std::scoped_lock lock(mutex);
+        if (seen == revision) return;
+        seen = revision;
+        shell.PublishEvent(latest);
+    }
+    bool Control(const std::string& action) {
+        auto capture = Active();
+        if (!capture || (action != "stop" && action != "mark")) return false;
+        capture->events.PublishEvent({{"type", action}});
+        return true;
+    }
+    bool StartCapture(int seconds, bool cloud) {
+        if (Active() || seconds < 0 || seconds > 86400) return false;
+        Finish();
+        GUID guid{};
+        wchar_t id[40]{};
+        if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, id, 40)) return false;
+        const auto owner = std::to_wstring(GetCurrentProcessId());
+        BackgroundSession::Listener listener(L"IMao.Recorder." + owner + L"." + id);
+        const auto root = ResourceSnapshotContext::ExecutableDirectory();
+        const auto exe = (root / L"IMao-WinUI.exe").wstring();
+        auto args = L"\"" + exe + L"\" --session-recorder " + owner + L" " + id;
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION info{};
+        if (!listener.Begin() || !CreateProcessW(exe.c_str(), args.data(), nullptr, nullptr, FALSE,
+            CREATE_NO_WINDOW, nullptr, root.c_str(), &si, &info)) return false;
+        CloseHandle(info.hThread);
+        wil::unique_handle child(info.hProcess);
+        const HANDLE wait[] = {listener.Ready(), child.get()};
+        if (WaitForMultipleObjects(2, wait, FALSE, 5000) != WAIT_OBJECT_0) return false;
+        const auto stream = listener.Accept(info.dwProcessId);
+        if (stream == INVALID_HANDLE_VALUE) return false;
+        auto next = std::make_shared<Capture>(child.release(), stream);
+        auto initial = Target(ui.load());
+        initial["seconds"] = seconds;
+        initial["cloud"] = cloud;
+        if (!next->pipe.Send(initial)) return false;
+        Update({{"version", 1}, {"type", "recorder"}, {"active", true}, {"seconds", seconds}});
+        auto* data = next.get();
+        data->reader = std::jthread([this, data] {
+            std::string line;
+            try {
+                while (data->pipe.ReadLine(line)) {
+                    auto message = json::parse(line);
+                    if (message.value("type", "") != "recorder" || message.value("version", 0) != 1) break;
+                    const bool done = !message.at("active").get<bool>();
+                    Update(std::move(message));
+                    if (done) { data->finished = true; return; }
+                }
+            } catch (const std::exception&) {}
+            Update({{"version", 1}, {"type", "recorder"}, {"active", false}, {"error", "采集进程异常断开，请检查本地报告"}});
+            data->finished = true;
+        });
+        next->heartbeat = std::jthread([this, data](std::stop_token stop) {
+            while (!stop.stop_requested() && !data->finished) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                data->events.PublishStatus(Target(ui.load()));
+            }
+        });
+        std::scoped_lock lock(mutex);
+        current = std::move(next);
+        return true;
+    }
+    void Finish() {
+        std::shared_ptr<Capture> old;
+        {
+            std::scoped_lock lock(mutex);
+            old.swap(current);
+        }
+        if (!old) return;
+        if (!old->finished) old->events.PublishEvent({{"type", "stop"}});
+        if (WaitForSingleObject(old->child.get(), 10000) != WAIT_OBJECT_0)
+            StructuredLogger::Record("warning", "host", "recorder-shutdown-timeout");
+    }
+    ~SessionRecorder() { Finish(); }
 };
 
 void SendAck(PipeEventDispatcher& events, const json& command, bool accepted, std::string message,
@@ -915,6 +1036,7 @@ int wmain(int argc, wchar_t** wideArgv) {
         repository.Shutdown();
         return visualReady && viewportReady ? 0 : 1;
     }
+    std::wstring snapshotName;
     for (int index = 1; index < argc; ++index) {
         if (std::string(argv[index]) != "--resource-snapshot") continue;
         if (++index >= argc) throw std::invalid_argument("--resource-snapshot requires a file path");
@@ -924,6 +1046,7 @@ int wmain(int argc, wchar_t** wideArgv) {
             std::cerr << "resource snapshot rejected: " << error << std::endl;
             return 5;
         }
+        snapshotName = ResourceSnapshotContext::Path(argv[index]).filename().wstring();
         ResourceSnapshotContext::Initialize(std::move(snapshot));
     }
     const auto pipeName = ParsePipeName(argc, argv);
@@ -950,95 +1073,147 @@ int wmain(int argc, wchar_t** wideArgv) {
     // is idempotent when the controller has already stopped the core.
     auto shutdownOnExit = wil::scope_exit([] { Shutdown(); });
 
-    const std::wstring fullPipeName = L"\\\\.\\pipe\\" + *pipeName;
-    const HANDLE handle = CreateNamedPipeW(fullPipeName.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-        1, 64 * 1024, 64 * 1024, 0, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        StructuredLogger::Record("fatal", "host", "named-pipe-create-failed", std::to_string(GetLastError()));
-        return 3;
-    }
-
-    OVERLAPPED connect{};
-    connect.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    bool connected = false;
-    if (connect.hEvent) {
-        connected = ConnectNamedPipe(handle, &connect) != FALSE;
-        if (!connected) {
-            const DWORD error = GetLastError();
-            if (error == ERROR_PIPE_CONNECTED) connected = true;
-            else if (error == ERROR_IO_PENDING) {
-                DWORD transferred = 0;
-                if (WaitForSingleObject(connect.hEvent, 10000) == WAIT_OBJECT_0)
-                    connected = GetOverlappedResult(handle, &connect, &transferred, FALSE) != FALSE;
-                else {
-                    CancelIoEx(handle, &connect);
-                    GetOverlappedResult(handle, &connect, &transferred, TRUE);
-                }
-            }
-        }
-        CloseHandle(connect.hEvent);
-    }
-    if (!connected) {
+    BackgroundSession::Listener initial(*pipeName);
+    if (!initial.Begin() || WaitForSingleObject(initial.Ready(), 10000) != WAIT_OBJECT_0) {
         StructuredLogger::Record("error", "host", "named-pipe-connect-failed", std::to_string(GetLastError()));
-        CloseHandle(handle);
         return 4;
     }
+    HANDLE handle = initial.Accept();
+    if (handle == INVALID_HANDLE_VALUE) return 4;
+    bool shouldExit = false, resuming = false;
+    auto requests = std::make_shared<BackgroundSession::Requests>();
+    json target;
+    wil::unique_hfile launcherLease;
+    auto recorder = std::make_shared<SessionRecorder>();
+    while (handle != INVALID_HANDLE_VALUE) {
+        std::unique_ptr<BackgroundSession::Tray> tray;
+        PipeConnection connection(handle);
+        GetNamedPipeClientProcessId(handle, &controllerProcessId);
+        recorder->SetShell(controllerProcessId);
+        PipeEventDispatcher events(connection);
+        // Publishers copy their callbacks before dropping their own locks. A
+        // detached copy must not touch this stack after the dispatcher is gone.
+        auto gate = std::make_shared<CaptureCallbackGate<PipeEventDispatcher>>(&events);
+        auto detach = wil::scope_exit([&] {
+            gate->StopAndWait();
+            StructuredLogger::SetObserver({});
+            DrawItemBase::SetMarkerEventCallback({});
+            RoutePlanningService::SetEventCallback({});
+        });
+        DrawItemBase::SetMarkerEventCallback([gate](const json& value) {
+            json event = value;
+            event["version"] = kProtocolVersion;
+            gate->Invoke([&](auto& dispatcher) { dispatcher.PublishEvent(std::move(event)); });
+        });
+        RoutePlanningService::SetEventCallback([gate](const json& value) {
+            json event = value;
+            event["version"] = kProtocolVersion;
+            gate->Invoke([&](auto& dispatcher) { dispatcher.PublishRoutePlanning(std::move(event)); });
+        });
+        std::atomic_bool reporterStop = false;
+        StructuredLogger::SetObserver([gate, recorder](const StructuredLogEvent& event) {
+            recorder->Log(event);
+            gate->Invoke([&](auto& dispatcher) { dispatcher.PublishEvent(LogEvent(event)); });
+        });
+        std::jthread reporter([&events, &reporterStop, recorder](std::stop_token stopToken) {
+            uint64_t revision = 0;
+            while (!stopToken.stop_requested() && !reporterStop.load()) {
+                events.PublishStatus(StatusEvent());
+                recorder->Publish(events, revision);
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+        });
 
-    PipeConnection connection(handle);
-    GetNamedPipeClientProcessId(handle, &controllerProcessId);
-    PipeEventDispatcher events(connection);
-    // Publishers copy their callbacks before dropping their own locks. A
-    // detached copy must not touch this stack after the dispatcher is gone.
-    auto gate = std::make_shared<CaptureCallbackGate<PipeEventDispatcher>>(&events);
-    auto detach = wil::scope_exit([&] {
-        gate->StopAndWait();
+        std::string line;
+        while (!shouldExit && connection.ReadLine(line)) {
+            try {
+                const auto command = json::parse(line);
+                const auto type = command.value("type", "");
+                if (command.value("version", 0) == kProtocolVersion && type == "recordPerformance") {
+                    const auto action = command.value("action", "");
+                    const bool accepted = action == "start" ?
+                        recorder->StartCapture(command.value("seconds", 0), command.value("cloud", false)) :
+                        recorder->Control(action);
+                    if (accepted && action == "start") {
+                        uint64_t seen = 0;
+                        recorder->Publish(events, seen);
+                    }
+                    SendAck(events, command, accepted, accepted ? "采集命令已接收" : "性能采集操作未完成");
+                    continue;
+                }
+                if (command.value("version", 0) == kProtocolVersion && type == "background") {
+                    if (!launcherLease && GetEnvironmentVariableW(L"IMAO_LAUNCH_JOB", nullptr, 0)) {
+                        std::wstring path(32768, L'\0');
+                        const auto length = GetEnvironmentVariableW(L"IMAO_LAUNCH_SESSION_LEASE", path.data(), DWORD(path.size()));
+                        if (length && length < path.size())
+                            launcherLease.reset(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                        if (!launcherLease) {
+                            SendAck(events, command, false, "当前启动器不支持轻量后台");
+                            continue;
+                        }
+                    }
+                    auto candidate = std::make_unique<BackgroundSession::Tray>();
+                    if (!requests->wake || !candidate->Open(command)) {
+                        SendAck(events, command, false, "无法建立后台托盘，继续使用原界面");
+                        continue;
+                    }
+                    // The final acknowledgment must reach the client before we retire the writer.
+                    // A pipe failure without an explicit handoff still shuts down the host.
+                    if (connection.Send({{"version", kProtocolVersion}, {"type", "ack"},
+                        {"requestId", command.at("requestId")}, {"accepted", true}, {"message", "轻量后台已就绪"}}))
+                        tray = std::move(candidate);
+                    break;
+                }
+                if (resuming && type == "resume" && command.value("version", 0) == kProtocolVersion) {
+                    resuming = false;
+                    events.PublishStatus(StatusEvent());
+                    if (!target.is_null()) events.PublishEvent({{"version", kProtocolVersion},
+                        {"type", "resumeTarget"}, {"target", target}});
+                    auto route = RoutePlanningService::Command({{"action", "state"}});
+                    if (route.value("accepted", false))
+                        events.PublishRoutePlanning({{"version", kProtocolVersion}, {"type", "routePlanningChanged"},
+                            {"data", route.at("data")}});
+                    for (auto& request : requests->Take()) {
+                        request["version"] = kProtocolVersion;
+                        events.PublishEvent(std::move(request));
+                    }
+                    SendAck(events, command, true, "已恢复后台会话");
+                    continue;
+                }
+                HandleCommand(events, command, shouldExit);
+            }
+            catch (const std::exception& exception) {
+                StructuredLogger::Record("error", "ipc", "invalid-command", exception.what());
+                events.PublishEvent({ { "version", kProtocolVersion }, { "type", "fault" },
+                    { "message", "无效的核心命令" }, { "details", exception.what() } });
+            }
+        }
+
+        reporterStop = true;
+        reporter.request_stop();
+        if (reporter.joinable()) reporter.join();
+        detach.reset();
+        DrawItemBase::SetGuideWindow(nullptr);
+        RouteGamepadBridge::Shared().End(0, "控制界面已断开");
+        MapToolsBridge::Shared().Unregister(0);
+        events.Stop();
+        connection.Close();
+        if (!tray) break;
+
+        controllerProcessId = 0;
+        recorder->SetShell(0);
+        StructuredLogger::SetObserver([recorder](const StructuredLogEvent& event) { recorder->Log(event); });
+        target = tray->Capture();
+        DrawItemBase::SetMarkerEventCallback([requests](const json& value) { requests->Capture(value); });
+        StructuredLogger::Record("info", "host", "background-enter");
+        handle = tray->Run(*requests, snapshotName);
         StructuredLogger::SetObserver({});
         DrawItemBase::SetMarkerEventCallback({});
-        RoutePlanningService::SetEventCallback({});
-    });
-    DrawItemBase::SetMarkerEventCallback([gate](const json& value) {
-        json event = value;
-        event["version"] = kProtocolVersion;
-        gate->Invoke([&](auto& dispatcher) { dispatcher.PublishEvent(std::move(event)); });
-    });
-    RoutePlanningService::SetEventCallback([gate](const json& value) {
-        json event = value;
-        event["version"] = kProtocolVersion;
-        gate->Invoke([&](auto& dispatcher) { dispatcher.PublishRoutePlanning(std::move(event)); });
-    });
-    std::atomic_bool reporterStop = false;
-    StructuredLogger::SetObserver([gate](const StructuredLogEvent& event) {
-        gate->Invoke([&](auto& dispatcher) { dispatcher.PublishEvent(LogEvent(event)); });
-    });
-    std::jthread reporter([&events, &reporterStop](std::stop_token stopToken) {
-        while (!stopToken.stop_requested() && !reporterStop.load()) {
-            events.PublishStatus(StatusEvent());
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        }
-    });
-
-    bool shouldExit = false;
-    std::string line;
-    while (!shouldExit && connection.ReadLine(line)) {
-        try {
-            HandleCommand(events, json::parse(line), shouldExit);
-        }
-        catch (const std::exception& exception) {
-            StructuredLogger::Record("error", "ipc", "invalid-command", exception.what());
-            events.PublishEvent({ { "version", kProtocolVersion }, { "type", "fault" },
-                { "message", "无效的核心命令" }, { "details", exception.what() } });
-        }
+        resuming = handle != INVALID_HANDLE_VALUE;
+        StructuredLogger::Record("info", "host", resuming ? "background-resume" : "background-exit");
     }
-
-    reporterStop = true;
-    reporter.request_stop();
-    if (reporter.joinable()) reporter.join();
-    detach.reset();
-    DrawItemBase::SetGuideWindow(nullptr);
-    RouteGamepadBridge::Shared().End(0, "控制界面已断开");
-    MapToolsBridge::Shared().Unregister(0);
-    events.Stop();
+    recorder->Finish();
     if (!shouldExit) {
         RuntimeStatus::SetCoreState("stopping", "控制界面已断开，正在停止核心");
         Stop();

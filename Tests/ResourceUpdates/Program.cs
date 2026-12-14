@@ -831,6 +831,21 @@ await Test("online install remains pending and old process keeps its snapshot", 
     True(!File.Exists(Path.Combine(f.Root, "packages/map-data/2026.9.9.2/.package.json")));
     True(File.Exists(Path.Combine(f.Root, "packages/map-data/2026.9.9.2.receipt.json")));
 });
+await Test("shell resume keeps the active descriptor and does not start a pending trial", async () =>
+{
+    using var f = New(); await f.Initialize(); f.Publish(f.Catalog());
+    var name = Path.GetFileName(f.Snapshots.CurrentPath);
+    await f.Updates.CheckAsync(); await f.Updates.InstallAsync();
+    var calls = f.PreflightCalls;
+    var resumed = f.NewSnapshots();
+    await resumed.ResumeAsync(name);
+    Equal("bundled", resumed.Current.SnapshotId); True(resumed.HasPending);
+    Equal(f.Snapshots.CurrentPath, resumed.CurrentPath);
+    Equal(calls, f.PreflightCalls);
+    await ThrowsAsync<InvalidDataException>(() => f.NewSnapshots().ResumeAsync("other.json"));
+    var fresh = f.NewSnapshots(); await fresh.InitializeAsync();
+    Equal("snapshot-2", fresh.Current.SnapshotId);
+});
 await Test("healthy startup commits only matching CoreHost snapshot and enables rollback", async () =>
 {
     using var f = New(); await f.Initialize(); f.Publish(f.Catalog()); await f.Updates.CheckAsync(); await f.Updates.InstallAsync();

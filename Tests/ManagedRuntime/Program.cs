@@ -15,6 +15,12 @@ static void Check(bool passed, string message)
     Console.WriteLine("PASS " + message);
 }
 
+if (args.FirstOrDefault() == "--background-session")
+{
+    await BackgroundSessionTests.RunAsync(args[1], Check);
+    return;
+}
+
 if (args.FirstOrDefault() == "cloud-preview")
 {
     await CloudPreviewIpcTests.RunAsync(Path.GetFullPath(args[1]), int.Parse(args[2]));

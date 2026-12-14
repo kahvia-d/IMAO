@@ -105,6 +105,8 @@ public sealed class MarkerGuideCoordinator : IDisposable
     private long returnVersion;
     private readonly DispatcherTimer guideLayoutTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private bool refreshingGuideLayout, guideLayoutFailed;
+    internal bool NeedsShell => guide is { IsGuideVisible: true } || chooser is not null ||
+        openingRequest is not null || gamepadSessionOpen || gamepadOpening || returnWindow is not null;
     public bool IsGamepadReturnPending => returnWindow is not null;
 
     public MarkerGuideCoordinator(CoreHostService core, MarkerDetailService details)

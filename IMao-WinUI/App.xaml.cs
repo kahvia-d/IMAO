@@ -26,6 +26,9 @@ public partial class App : Application
     private bool closing, closeApproved;
     private MainWindowTray? tray;
     private bool handlingWindowClose;
+    private bool programHealthy = !ProgramLaunchSession.IsManaged || Program.Resume is not null;
+    private int trayGeneration;
+    private Task? syncStartup;
     private readonly CancellationTokenSource startupCancellation = new();
     // Reading an App static during construction would also create MainWindow before the host is ready.
     private readonly PerformanceMemoryDiagnostics? memoryTrace;
@@ -175,7 +178,8 @@ public partial class App : Application
             // resolve CoreHostService just to close: its constructor captures the resource session.
             if (!RuntimeServicesInitialized) { closing = true; startupCancellation.Cancel(); }
         };
-        MainWindow.Activate();
+        bool requestedByGame = Program.Resume is { Show: false };
+        if (!requestedByGame) MainWindow.Activate();
         Trace($"startup-window-activated elapsedMs={startupTimer.ElapsedMilliseconds}");
         try
         {
@@ -183,14 +187,16 @@ public partial class App : Application
             var resourceTimer = new Stopwatch();
             var snapshots = await StartupPreparation.RunAsync(async () =>
             {
-                await preparationView.WaitForFirstFrameAsync(startupCancellation.Token);
+                if (!requestedByGame) await preparationView.WaitForFirstFrameAsync(startupCancellation.Token);
                 Trace($"startup-first-frame elapsedMs={startupTimer.ElapsedMilliseconds}");
             }, async ct =>
             {
                 resourceTimer.Start();
                 Trace($"resource-init-start root={installRoot}");
                 var ready = Host.Services.GetRequiredService<ResourceSnapshotService>();
-                await ready.InitializeAsync(ct).ConfigureAwait(false);
+                if (Program.Resume is { } existing)
+                    await ready.ResumeAsync(existing.Snapshot, ct).ConfigureAwait(false);
+                else await ready.InitializeAsync(ct).ConfigureAwait(false);
                 return ready;
             }, startupCancellation.Token);
             ResourceSessionPaths.Initialize(snapshots);
@@ -207,7 +213,11 @@ public partial class App : Application
         catch (Exception error)
         {
             Trace("resource-init-failed " + error);
-            if (!startupCancellation.IsCancellationRequested) preparationView.ShowFailure(error);
+            if (!startupCancellation.IsCancellationRequested)
+            {
+                preparationView.ShowFailure(error);
+                if (requestedByGame) MainWindow.Activate();
+            }
             return;
         }
         try
@@ -232,6 +242,13 @@ public partial class App : Application
                     return new PerformanceTarget(coreHost.PerformancePid, coreHost.SelectedCaptureTarget != null,
                         status.GameState, status.Localization);
                 });
+            performance.RemoteCommand = coreHost.RecordPerformanceAsync;
+            coreHost.RecordingChanged += performance.AcceptRecording;
+            coreHost.PropertyChanged += (_, change) =>
+            {
+                if (change.PropertyName == nameof(CoreHostService.IsConnected) && !coreHost.IsConnected && !closing)
+                    performance.DisconnectRecording();
+            };
             PerformanceMonitor.Current = performance;
             coreHost.PerformanceEvent += performance.Record;
             MainWindow.Closed += (_, _) => { mapTools.Dispose(); explorationHotkey.Dispose(); gamepad.Dispose(); };
@@ -256,6 +273,8 @@ public partial class App : Application
                 }
                 catch (Exception error) { updates.ShowError(error); }
             }
+            if (Program.Resume is { } resume)
+                await coreHost.ResumeAsync(resume.Pid, resume.Ticket, startupCancellation.Token);
             await GetService<IActivationService>().ActivateAsync(args, startupCancellation.Token);
             startupCancellation.Token.ThrowIfCancellationRequested();
             memoryTrace?.Mark("ui-ready");
@@ -266,13 +285,18 @@ public partial class App : Application
             {
                 if (change.PropertyName == "ResourceActivation") updates.Refresh();
             };
+            syncStartup = GetService<KuroAutoSyncService>().InitializeAsync();
+            if (Program.Resume is not null)
+            {
+                if (requestedByGame && !HideToTray()) MainWindow.Activate();
+                return;
+            }
             _ = updates.CheckAsync(automatic: true);
             // Players must not have to run a script: keep the Native Messaging host
             // registered for the current user on every start (best effort, per-user only).
             _ = Task.Run(() => { try { KuroBridgeRegistration.EnsureRegistered(); } catch { } });
             // 若玩家启用了可选的 WebDAV 凭证同步，启动时在后台静默检查云端更新
             _ = GetService<KuroWebDavCredentialSyncService>().PullStartupAsync();
-            _ = GetService<KuroAutoSyncService>().InitializeAsync();
             if (ProgramLaunchSession.IsManaged) _ = ConfirmProgramHealthAsync(updates);
         }
         catch (OperationCanceledException) when (startupCancellation.IsCancellationRequested)
@@ -287,6 +311,7 @@ public partial class App : Application
                 preparationView.ShowFailure(error);
                 MainWindow.Content = preparationView;
                 preparationView.AttachTitleBar(MainWindow);
+                if (requestedByGame) MainWindow.Activate();
                 AppTitlebar = preparationView.TitleBar;
             }
         }
@@ -309,6 +334,7 @@ public partial class App : Application
             }
             startupCancellation.Token.ThrowIfCancellationRequested();
             await ProgramLaunchSession.ReportHealthyAsync(ResourceUpdateBootstrap.ReadBuildInfo().AppVersion, snapshots.Current.SnapshotId, startupCancellation.Token);
+            programHealthy = true;
             updates.Refresh();
         }
         // The last silent path in startup. On the machine this was written for, nothing else had been
@@ -327,7 +353,7 @@ public partial class App : Application
         var settings = GetService<ILocalSettingsService>();
         var action = await WindowCloseSettings.ReadAsync(settings);
         if (closing) return;
-        if (action == WindowCloseAction.Tray && tray.TryHide()) return;
+        if (action == WindowCloseAction.Tray && HideToTray()) return;
         if (action == WindowCloseAction.Exit) { await CloseCleanlyAsync(); return; }
 
         // WinUI allows one modal dialog per XamlRoot. Keep any ongoing edit intact.
@@ -345,10 +371,83 @@ public partial class App : Application
             throw new InvalidOperationException("托盘图标暂不可用，请稍后再试。");
         if (dialog.RememberChoice) await WindowCloseSettings.SaveAsync(settings, action);
         if (action == WindowCloseAction.Exit) await CloseCleanlyAsync();
-        else if (!tray.TryHide()) throw new InvalidOperationException("无法缩小到托盘。");
+        else if (!HideToTray()) throw new InvalidOperationException("无法缩小到托盘。");
     }
 
-    private async Task CloseCleanlyAsync(bool skipUpdateWait = false)
+    private bool HideToTray()
+    {
+        if (tray is null || !tray.TryHide()) return false;
+        _ = ReleaseIdleShellAsync(++trayGeneration);
+        return true;
+    }
+
+    // Keep a short undo window. A guide, controller session, synchronization or
+    // another shell-owned operation must not be interrupted by a tray request.
+    private async Task ReleaseIdleShellAsync(int generation)
+    {
+        try
+        {
+            var core = GetService<CoreHostService>();
+            var updates = GetService<UpdateUiController>();
+            var tools = GetService<MapToolsController>();
+            var guides = GetService<MarkerGuideCoordinator>();
+            var sync = GetService<KuroAutoSyncService>();
+            if (syncStartup is not null) await syncStartup;
+            if (ProgramLaunchSession.IsManaged &&
+                string.IsNullOrEmpty(Environment.GetEnvironmentVariable("IMAO_LAUNCH_SESSION_LEASE")))
+            {
+                tray?.ExplainRetention("启动器不支持轻量后台");
+                Trace("background-deferred launcher-compatibility");
+                return;
+            }
+            string reason = "";
+            string WaitingFor() => !core.IsConnected || !core.Status.ResourcesReady ? "等待核心就绪" :
+                !programHealthy || updates.Busy || !GetService<ResourceSnapshotService>().CanResume ? "等待更新完成" :
+                core.Configuration.GamepadEnabled ? "手柄适配已启用" : sync.IsEnabled ? "自动同步已启用" :
+                tools.NeedsShell || guides.NeedsShell ? "辅助窗口或路线筛选正在使用" : "";
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3), startupCancellation.Token);
+                if (closing || generation != trayGeneration || tray?.Hidden != true) return;
+                string wait = WaitingFor();
+                if (wait.Length > 0)
+                {
+                    if (wait != reason)
+                    {
+                        tray.ExplainRetention(wait);
+                        Trace("background-deferred " + wait);
+                    }
+                    reason = wait;
+                    continue;
+                }
+                if (GetService<ILocalSettingsService>() is LocalSettingsService settings) await settings.FlushAsync();
+                if (closing || generation != trayGeneration || tray?.Hidden != true) return;
+                if (WaitingFor().Length > 0) continue;
+                closing = true;
+                bool parked;
+                try { parked = await core.EnterBackgroundAsync(); }
+                finally { closing = false; }
+                if (!parked)
+                {
+                    tray.ExplainRetention("后台托盘不可用");
+                    Trace("background-handoff-rejected");
+                    return;
+                }
+                Trace("background-handoff-complete");
+                await CloseCleanlyAsync(background: true);
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (startupCancellation.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            Trace("background-handoff-failed " + error);
+            GetService<UpdateUiController>().ShowError(error);
+            tray?.Restore();
+        }
+    }
+
+    private async Task CloseCleanlyAsync(bool skipUpdateWait = false, bool background = false)
     {
         if (closing) return;
         closing = true;
@@ -357,10 +456,16 @@ public partial class App : Application
         {
             if (MainWindow.Content is UIElement content) content.IsHitTestVisible = false;
             if (!skipUpdateWait) await GetService<UpdateUiController>().CancelAndWaitAsync();
-            await GetService<MapToolsController>().CloseAsync("软件正在退出", false);
+            if (!background) await GetService<MapToolsController>().CloseAsync("软件正在退出", false);
             GetService<MapToolsController>().Dispose(); GetService<GamepadInputService>().Dispose();
             if (PerformanceMonitor.Current is { } performance)
             {
+                if (!background && performance.IsRecording)
+                {
+                    try { await performance.StopRecordingAsync(); }
+                    catch (Exception error) { Trace("recording-finalize-failed " + error); }
+                }
+                GetService<CoreHostService>().RecordingChanged -= performance.AcceptRecording;
                 GetService<CoreHostService>().PerformanceEvent -= performance.Record;
                 await performance.DisposeAsync();
                 PerformanceMonitor.Current = null;
@@ -373,9 +478,17 @@ public partial class App : Application
             closeApproved = true;
             // Keep the program lease until process exit, including any final native shutdown work.
             MainWindow.Close();
+            if (background) Exit();
         }
         catch (Exception error)
         {
+            if (background)
+            {
+                Trace("background-shell-cleanup-failed " + error);
+                closeApproved = true;
+                Exit();
+                return;
+            }
             closing = false;
             tray?.Restore();
             if (MainWindow.Content is UIElement content) content.IsHitTestVisible = true;

@@ -248,7 +248,25 @@ map.Record("map-viewport-result", "accepted=true scope=local durationMs=12");
 map.Record("game-state", "state=Gameplay");
 Check(map.Take() is { MapClosed: 1, FirstMap.Count: 1 }, "first accepted match is timed once per map opening");
 
+var liveWindow = new PerformanceWindow();
+liveWindow.Tracking.Add(18); liveWindow.Tracked++;
+var remoteSample = new PerformancePoint(DateTimeOffset.UtcNow, 8, "gameplay", "tracking", new(0, 0, 0, 0),
+    new(4, 500, 320, 1), null, false, "", default, liveWindow, null, "", "", new(0.2, 46, 22, null));
+var roundTrip = JsonSerializer.Deserialize<PerformancePoint>(JsonSerializer.Serialize(remoteSample))!;
+Check(roundTrip.TotalCpu == 4.2 && roundTrip.TotalWorking == 546 && roundTrip.TotalPrivate == 342 &&
+    roundTrip.Events.Tracking.Mean == 18 && roundTrip.Events.TrackingPercent == 100,
+    "recording IPC preserves tracking samples and counts a detached shell as zero and the recorder once");
 var root = Path.Combine(Path.GetFullPath(args[0]), Guid.NewGuid().ToString("N"));
+await using (var shell = new PerformanceMonitor(root, "test", () => new PerformanceTarget(null, true, "", "")))
+{
+    shell.RemoteCommand = (_, _) => Task.CompletedTask;
+    shell.AcceptRecording(JsonSerializer.SerializeToElement(new { active = true, seconds = 60, point = remoteSample }));
+    Check(shell.IsRecording && shell.Limit == TimeSpan.FromMinutes(1) && shell.Snapshot().Last().TotalWorking == 546,
+        "restoring a shell reattaches the active recorder");
+    shell.AcceptRecording(JsonSerializer.SerializeToElement(new { active = false, error = "", point = remoteSample }));
+    Check(!shell.IsRecording && shell.Snapshot().Count(x => x.At == remoteSample.At) == 1,
+        "final recorder update does not double-count the latest sample");
+}
 await using var monitor = new PerformanceMonitor(root, "test", () => new PerformanceTarget(null, true, "gameplay", "NEVER_EXPORT"));
 await Task.Delay(350);
 Check(!Directory.Exists(root), "rolling mode writes no files");

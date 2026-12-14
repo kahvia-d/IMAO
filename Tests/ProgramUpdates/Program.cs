@@ -38,6 +38,14 @@ if (args.FirstOrDefault() == "launcher")
     }).RunAsync();
     return 0;
 }
+if (args.FirstOrDefault() == "resumed-shell")
+{
+    using var lease = ProgramLauncher.AcquireChildLease(args[1]);
+    File.WriteAllText(Path.Combine(args[1], "resumed.pid"), Environment.ProcessId.ToString());
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    while (!File.Exists(Path.Combine(args[1], "exit-resumed"))) await Task.Delay(50, deadline.Token);
+    return 0;
+}
 if (args.FirstOrDefault() == "child")
 {
     var directory = args[1]; var mode = args[2];
@@ -55,6 +63,17 @@ if (args.FirstOrDefault() == "child")
     if (mode == "hang") { await Task.Delay(TimeSpan.FromMinutes(2)); return 0; }
     var build = JsonSerializer.Deserialize<BuildInfo>(File.ReadAllText(Path.Combine(directory, "build-info.json")), UpdateJson.Options)!;
     await ProgramLaunchSession.ReportHealthyAsync(mode == "wrong-version" ? "2000.1.1.1" : build.AppVersion, "fixture-snapshot");
+    if (mode == "handoff")
+    {
+        var root = ProgramUpdateStore.FindInstallRoot(directory);
+        if (Environment.GetEnvironmentVariable("IMAO_LAUNCH_SESSION_LEASE") != Path.Combine(root, "ProgramUpdates", "running.lock")) return 25;
+        var next = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var value in new[] { typeof(Program).Assembly.Location, "resumed-shell", root }) next.ArgumentList.Add(value);
+        using var child = Process.Start(next)!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!File.Exists(Path.Combine(root, "resumed.pid"))) await Task.Delay(50, deadline.Token);
+        File.WriteAllText(Path.Combine(root, "first.pid"), Environment.ProcessId.ToString());
+    }
     if (mode == "hold")
     {
         var root = ProgramUpdateStore.FindInstallRoot(directory);
@@ -1142,6 +1161,23 @@ await Test("launcher crash terminates both application and its native-style desc
         await new ProgramLauncher(store, path => Child(path), TimeSpan.FromSeconds(10)).RunAsync();
     }
     finally { if (!parent.HasExited) parent.Kill(true); }
+});
+if (OperatingSystem.IsWindows())
+await Test("background keeps the launcher job and install lease across shell replacement", async () =>
+{
+    var store = Store();
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var running = new ProgramLauncher(store, path => Child(path, "handoff"), TimeSpan.FromSeconds(10)).RunAsync(deadline.Token);
+    while (!File.Exists(Path.Combine(store.InstallRoot, "first.pid"))) await Task.Delay(50, deadline.Token);
+    using var first = Process.GetProcessById(int.Parse(File.ReadAllText(Path.Combine(store.InstallRoot, "first.pid"))));
+    await first.WaitForExitAsync(deadline.Token);
+    await Task.Delay(500, deadline.Token);
+    Assert(!running.IsCompleted, "launcher closed the job after the first shell exited");
+    using var resumed = Process.GetProcessById(int.Parse(File.ReadAllText(Path.Combine(store.InstallRoot, "resumed.pid"))));
+    Assert(!resumed.HasExited);
+    await Reject(() => new ProgramLauncher(store, path => Child(path)).RunAsync());
+    File.WriteAllText(Path.Combine(store.InstallRoot, "exit-resumed"), "exit");
+    await running.WaitAsync(deadline.Token);
 });
 await Test("user-requested restart waits for old app exit before activating", async () =>
 {

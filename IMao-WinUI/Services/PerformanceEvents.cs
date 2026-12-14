@@ -6,10 +6,10 @@ namespace IMao_WinUI.Services;
 
 internal sealed class Measurement
 {
-    public long Count { get; private set; }
-    public double Sum { get; private set; }
+    [System.Text.Json.Serialization.JsonInclude] public long Count { get; private set; }
+    [System.Text.Json.Serialization.JsonInclude] public double Sum { get; private set; }
     public double? Mean => Count == 0 ? null : Sum / Count;
-    public double? Peak { get; private set; }
+    [System.Text.Json.Serialization.JsonInclude] public double? Peak { get; private set; }
     public void Add(double? value)
     {
         if (value is not double n || !double.IsFinite(n) || n < 0) return;
@@ -27,14 +27,14 @@ internal sealed class Measurement
 
 internal sealed class PerformanceWindow
 {
-    public Measurement CaptureFps { get; } = new();
-    public Measurement CaptureMs { get; } = new();
-    public Measurement Readback { get; } = new();
-    public Measurement OcrAge { get; } = new();
-    public Measurement OcrWork { get; } = new();
-    public Measurement Tracking { get; } = new();
-    public Measurement Map { get; } = new();
-    public Measurement FirstMap { get; } = new();
+    public Measurement CaptureFps { get; init; } = new();
+    public Measurement CaptureMs { get; init; } = new();
+    public Measurement Readback { get; init; } = new();
+    public Measurement OcrAge { get; init; } = new();
+    public Measurement OcrWork { get; init; } = new();
+    public Measurement Tracking { get; init; } = new();
+    public Measurement Map { get; init; } = new();
+    public Measurement FirstMap { get; init; } = new();
     public int Tracked { get; set; }
     public int Lost { get; set; }
     public int Reacquired { get; set; }

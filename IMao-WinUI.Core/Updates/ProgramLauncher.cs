@@ -85,6 +85,7 @@ public sealed class ProgramLauncher
             start.Environment["IMAO_LAUNCH_PIPE"] = name;
             start.Environment["IMAO_LAUNCH_NONCE"] = nonce;
             start.Environment["IMAO_LAUNCH_JOB"] = job.Name;
+            start.Environment["IMAO_LAUNCH_SESSION_LEASE"] = Path.Combine(store.Root, "running.lock");
             start.Environment["IMAO_LAUNCH_TRIAL"] = launch.Trial ? "1" : "0";
             start.Environment["IMAO_LAUNCH_PARENT"] = Environment.ProcessId.ToString();
             start.Environment["IMAO_LAUNCH_PARENT_START"] = Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks.ToString();
@@ -107,6 +108,11 @@ public sealed class ProgramLauncher
                 using (var writer = new StreamWriter(pipe, leaveOpen: true) { AutoFlush = true }) await writer.WriteLineAsync("accepted");
                 await Timing("healthy");
                 await exit;
+                // A parked native session keeps a shared read lease across UI lifetimes.
+                // Retain both the launcher lock and the kill-on-close job until the last
+                // owner leaves. A browser or another unrelated child cannot pin the job.
+                if (OperatingSystem.IsWindows())
+                    await WaitForSessionAsync(Path.Combine(store.Root, "running.lock"), ct);
             }
             catch (Exception error)
             {
@@ -184,6 +190,22 @@ public sealed class ProgramLauncher
         }
         catch (Exception error) when (error is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException) { }
         return tail.ToString();
+    }
+
+    internal static async Task WaitForSessionAsync(string path, CancellationToken ct)
+    {
+        while (true)
+        {
+            try
+            {
+                using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+                return;
+            }
+            catch (IOException ex) when ((ex.HResult & 0xffff) == 32)
+            {
+                await Task.Delay(350, ct);
+            }
+        }
     }
 
     public static FileStream AcquireChildLease(string installRoot)

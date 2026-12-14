@@ -45,6 +45,7 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     /// is exactly the annoyance this avoids. The canvas tool is deliberately not remembered.
     /// </summary>
     private string lastPage = "home";
+    internal bool NeedsShell => opening || closing || window is not null || handoff || RouteFilterActive;
     public bool IsOpen => window is not null;
     public bool IsReturning => closing;
     public bool ReturnFailed => returnFailed;
