@@ -68,7 +68,8 @@ if (Test-Path -LiteralPath $scopeReceipt) { [IO.File]::Delete($scopeReceipt) }
 # fails while the application is running from the run root.
 $copiedBinaries = 0
 $skippedBinaries = 0
-foreach ($entry in @(Get-ChildItem -LiteralPath $BinaryRoot -Force)) {
+. (Join-Path $PSScriptRoot 'MapTestRuntime.ps1')
+foreach ($entry in @(Get-MapTestProgramEntries -BinaryRoot $BinaryRoot)) {
     if ($entry.Name -in @('Assets','maptest-build-receipt.json','.maptest-state')) { continue }
     $destination = Join-Path $RunRoot $entry.Name
     if (-not $RefreshBinaries) {

@@ -171,14 +171,6 @@ try {
     $xmlFeatures = Join-Path $outputDirectory 'Assets\FeaturesDatas\Map_features.yml'
     if (Test-Path -LiteralPath $xmlFeatures) { throw "Release staging must not contain the base map XML: $xmlFeatures" }
 
-    $paddleDllDirectory = Join-Path $PaddleLib 'paddle\lib'
-    $paddleRuntime = 'paddle_inference.dll', 'common.dll'
-    $mklRuntimeDirectory = Join-Path $PaddleLib 'third_party\install\mklml\lib'
-    $oneDnnRuntimeDirectory = Join-Path $PaddleLib 'third_party\install\onednn\lib'
-    foreach ($file in $paddleRuntime) { Copy-Item -LiteralPath (Join-Path $paddleDllDirectory $file) -Destination $outputDirectory -Force }
-    foreach ($file in 'mklml.dll', 'libiomp5md.dll') { Copy-Item -LiteralPath (Join-Path $mklRuntimeDirectory $file) -Destination $outputDirectory -Force }
-    Copy-Item -LiteralPath (Join-Path $oneDnnRuntimeDirectory 'mkldnn.dll') -Destination $outputDirectory -Force
-
     $opencvRuntime = Get-ChildItem -Path $OpenCvDir -Recurse -Filter 'opencv_world*.dll' -File | Sort-Object FullName | Select-Object -First 1
     if ($null -eq $opencvRuntime) { throw 'Unable to find an opencv_world*.dll below OPENCV_DIR.' }
     Copy-Item -LiteralPath $opencvRuntime.FullName -Destination $outputDirectory -Force

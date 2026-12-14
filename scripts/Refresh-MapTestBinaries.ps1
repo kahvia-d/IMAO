@@ -82,7 +82,10 @@ Sync-MapTestModels -ModelsRoot $modelSource -RunRoot $RunRoot -DryRun:$DryRun
 # 同步顶层程序二进制、resources.pri 以及 Styles/Views 下的编译期 XBF 界面二进制与 .kuro-bridge 子目录
 $copied = New-Object System.Collections.ArrayList
 $syncCandidates = New-Object System.Collections.Generic.List[System.IO.FileInfo]
-foreach ($f in @(Get-ChildItem -LiteralPath $binaryRoot -Force -File)) { $syncCandidates.Add($f) }
+. (Join-Path $PSScriptRoot 'MapTestRuntime.ps1')
+foreach ($f in @(Get-MapTestProgramEntries -BinaryRoot $binaryRoot)) {
+    if (-not $f.PSIsContainer) { $syncCandidates.Add($f) }
+}
 foreach ($sub in @('Styles', 'Views', '.kuro-bridge')) {
     $subPath = Join-Path $binaryRoot $sub
     if (Test-Path -LiteralPath $subPath) {
