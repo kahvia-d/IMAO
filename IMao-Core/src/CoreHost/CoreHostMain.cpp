@@ -1139,6 +1139,16 @@ __declspec(noinline) static void ProfileFixture(MemoryLifecycle::Recorder& recor
     recorder.Probe("probe-committed");
     for (size_t i = 0; i < bytes; i += 4096) pages[i] = 1;
     recorder.Probe("probe-held");
+    // Two committed runs separated by reserved pages. Both should describe
+    // the same 32 MiB extent without counting that extent as resident.
+    constexpr size_t mib = 1024 * 1024;
+    auto* arena = static_cast<unsigned char*>(VirtualAlloc(nullptr, 32 * mib, MEM_RESERVE, PAGE_READWRITE));
+    if (!arena) throw std::runtime_error("probe reserve");
+    auto freeArena = wil::scope_exit([&] { VirtualFree(arena, 0, MEM_RELEASE); });
+    if (!VirtualAlloc(arena + mib, 8 * mib, MEM_COMMIT, PAGE_READWRITE) ||
+        !VirtualAlloc(arena + 16 * mib, 12 * mib, MEM_COMMIT, PAGE_READWRITE))
+        throw std::runtime_error("probe split commit");
+    recorder.Probe("probe-split");
     if (buffer.back() != 42 || image.at<unsigned char>(0, 0) != 5) throw std::runtime_error("profile probe");
 }
 #endif

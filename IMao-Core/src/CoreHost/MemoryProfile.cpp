@@ -196,6 +196,8 @@ struct LargeRegion {
     std::array<Addr, 3> key;
     DWORD protection;
     uint64_t resident, mat, cpp, heap, unknown;
+    uint64_t allocationBytes = 0, allocationCommit = 0, allocationParts = 0;
+    bool otherHeapRoot = false;
 };
 struct Partition {
     uint64_t mat = 0, cpp = 0, heapBusy = 0, heapFree = 0, probe = 0, executable = 0;
@@ -217,7 +219,11 @@ struct Partition {
             const auto last = previous.find(r.key);
             const auto id = last == previous.end() ? ++nextId : last->second;
             current.emplace(r.key, id);
+            // A size and offset describe the reservation without logging an address.
             records.push_back({{"id", id}, {"committed", r.key[2]}, {"protect", r.protection},
+                {"allocationBytes", r.allocationBytes}, {"allocationCommit", r.allocationCommit},
+                {"allocationParts", r.allocationParts}, {"allocationOffset", r.key[1] - r.key[0]},
+                {"otherHeapRoot", r.otherHeapRoot},
                 {"resident", r.resident}, {"unknown", r.unknown}, {"mat", r.mat}, {"cpp", r.cpp}, {"heap", r.heap}});
         }
         previous.swap(current);
@@ -290,6 +296,22 @@ struct Partition {
                 }
             }
         }
+        // VirtualQuery splits one reservation at changes in page protection
+        // or commitment. Attribute neighboring ranges in this same walk so a
+        // large committed run is not mistaken for a standalone allocation.
+        void* allocation = nullptr;
+        size_t firstLarge = 0;
+        uint64_t allocationBytes = 0, allocationCommit = 0, allocationParts = 0;
+        const auto finishAllocation = [&] {
+            for (size_t j = firstLarge; j < largeCount; ++j) {
+                auto& part = largeRanges[j];
+                part.allocationBytes = allocationBytes;
+                part.allocationCommit = allocationCommit;
+                part.allocationParts = allocationParts;
+            }
+            firstLarge = largeCount;
+            allocationBytes = allocationCommit = allocationParts = 0;
+        };
         Addr base = 0;
         size_t i = 0;
         SYSTEM_INFO si{};
@@ -299,6 +321,15 @@ struct Partition {
             MEMORY_BASIC_INFORMATION r{};
             if (!VirtualQuery(reinterpret_cast<void*>(base), &r, sizeof(r)) || !r.RegionSize) { ++errors; break; }
             const auto end = base + r.RegionSize;
+            if (r.AllocationBase != allocation) {
+                finishAllocation();
+                allocation = r.AllocationBase;
+            }
+            if (allocation) {
+                ++allocationParts;
+                allocationBytes += r.RegionSize;
+                if (r.State == MEM_COMMIT) allocationCommit += r.RegionSize;
+            }
             const bool own = r.State == MEM_COMMIT && r.Type == MEM_PRIVATE;
             bool heapRoot = false;
             if (r.State == MEM_RESERVE && r.Type == MEM_PRIVATE) privateReserved += r.RegionSize;
@@ -318,11 +349,12 @@ struct Partition {
                 if (largeCount < largeRanges.size()) {
                     largeRanges[largeCount++] = {{reinterpret_cast<Addr>(r.AllocationBase), base, r.RegionSize},
                         r.Protect, privateResident - wasResident, mat - wasMat, cpp - wasCpp,
-                        heapBusy + heapFree - wasHeap, unknownLarge - wasUnknown};
+                        heapBusy + heapFree - wasHeap, unknownLarge - wasUnknown, 0, 0, 0, heapRoot};
                 } else ++omittedLarge;
             }
             base = end;
         }
+        finishAllocation();
     }
 };
 // Per-process video memory on each adapter's first node. Local and non-local

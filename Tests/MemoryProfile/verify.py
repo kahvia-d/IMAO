@@ -16,6 +16,7 @@ for file in files:
     if not region_detail:
         print("WARNING: no large-region detail in this recording")
         assert "--require-regions" not in sys.argv
+        assert "--require-reservations" not in sys.argv
     for r in records:
         assert not (r["dropped"] or r["trackingFailures"] or r["mappingErrors"])
         p = r["profile"]
@@ -25,6 +26,11 @@ for file in files:
             assert p["omittedLargeRegions"] == 0
             regions = p["largeRegions"]
             assert len({x["id"] for x in regions}) == len(regions)
+            for x in regions:
+                if "allocationBytes" in x or "--require-reservations" in sys.argv:
+                    assert x["allocationBytes"] >= x["allocationOffset"] + x["committed"]
+                    assert x["allocationBytes"] >= x["allocationCommit"] >= x["committed"]
+                    assert x["allocationParts"] >= 1 and type(x["otherHeapRoot"]) is bool
             assert sum(x["resident"] for x in regions) <= p["privateResident"]
             assert sum(x["unknown"] for x in regions) <= p["private"]["unclassifiedLarge"]
             for x in regions:
@@ -50,6 +56,16 @@ for file in files:
             region = next(x for x in held["largeRegions"] if x["committed"] == size and x["unknown"] >= size * 0.99)
             assert any(x["id"] == region["id"] and x["resident"] < 1024**2 for x in cold["largeRegions"])
             assert not any(x["id"] == region["id"] for x in after["largeRegions"])
+            if "allocationBytes" in region or "--require-reservations" in sys.argv:
+                assert region["allocationBytes"] == region["allocationCommit"] == size
+                assert region["allocationOffset"] == 0 and region["allocationParts"] == 1
+                split = next(r["profile"] for r in records if r["stage"] == "probe-split")
+                mib = 1024**2
+                parts = [x for x in split["largeRegions"] if x["allocationBytes"] == 32 * mib and
+                         x["allocationCommit"] == 20 * mib and x["allocationParts"] == 5]
+                assert {(x["allocationOffset"], x["committed"]) for x in parts} == {
+                    (mib, 8 * mib), (16 * mib, 12 * mib)}
+                assert not any(x["id"] == y["id"] for x in parts for y in after["largeRegions"])
         assert held["private"]["mat"] >= 4 * 1024**2
         assert held["private"]["cpp"] >= 8 * 1024**2
         site = next(t for t in held["sites"] if t["bytes"] >= 8 * 1024**2)
