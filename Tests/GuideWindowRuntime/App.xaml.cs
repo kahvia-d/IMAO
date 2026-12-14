@@ -31,6 +31,19 @@ public partial class App : Application
         nint originalForeground = readerProbe ? GamepadReaderProbe.CurrentForeground : 0;
         // Keep the dispatcher alive while each tested guide is disposed. This window is never activated.
         lifetimeWindow = new Window { Title = "Guide integration test lifetime" };
+        var command = Environment.GetCommandLineArgs();
+        int benchmark = Array.IndexOf(command, "--guide-benchmark");
+        if (benchmark >= 0)
+        {
+            try { await GuideBenchmark.RunAsync(command[benchmark + 1]); }
+            catch (Exception ex)
+            {
+                Environment.ExitCode = 1;
+                File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "guide-benchmark-error.log"), ex.ToString());
+            }
+            finally { lifetimeWindow.Close(); Exit(); }
+            return;
+        }
         bool preview = Environment.GetCommandLineArgs().Contains("--preview");
         string logPath = Path.Combine(AppContext.BaseDirectory, readerProbe ? "gamepad-reader-probe.jsonl" :
             serviceTest ? "gamepad-service-tests.log" :

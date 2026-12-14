@@ -152,6 +152,7 @@ public sealed class CoreHostService : INotifyPropertyChanged
 public sealed class MarkerDetailService
 {
     internal string[] Pictures { get; set; } = [];
+    internal string? BenchmarkDirectory { get; init; }
     internal List<string> PictureRequests { get; } = [];
     internal HashSet<string> FailedPictures { get; } = [];
     internal Queue<TaskCompletionSource<MarkerDetail>> LocalReplies { get; } = new();
@@ -174,6 +175,12 @@ public sealed class MarkerDetailService
         if (!Pictures.Contains(url)) throw new InvalidOperationException("Unexpected image URL; test never accesses the network");
         PictureRequests.Add(url);
         if (FailedPictures.Contains(url)) throw new IOException("Controlled image load failure");
+        if (BenchmarkDirectory is not null)
+        {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(url, @"\A[a-f0-9]{64}\.(png|jpg|gif|webp)\z"))
+                throw new InvalidDataException("Invalid benchmark image key");
+            return Path.Combine(BenchmarkDirectory, url);
+        }
         string folderPath = Path.Combine(AppContext.BaseDirectory, "test-pictures");
         Directory.CreateDirectory(folderPath);
         int index = Array.IndexOf(Pictures, url);
