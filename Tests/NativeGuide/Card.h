@@ -1,7 +1,7 @@
 #pragma once
 // Standalone offline lab. A card receives an opaque point identity, text and approved local
 // image keys. This executable cannot contact the game, the network or a user's record book.
-#include "Decode.h"
+#include "../../IMao-Core/src/CoreHost/Guide/Canvas.h"
 #include "../../IMao-Core/src/Runtime/OverlayUiScale.h"
 #include <windowsx.h>
 #include <dwmapi.h>
@@ -28,14 +28,6 @@ void Require(bool ok, const char* reason) {
     if (!ok) throw std::runtime_error(reason);
 }
 
-std::wstring Wide(const std::string& text) {
-    if (text.empty()) return {};
-    const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), nullptr, 0);
-    Require(count > 0, "invalid UTF-8");
-    std::wstring result(count, 0);
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), result.data(), count);
-    return result;
-}
 
 std::vector<Entry> Read(const fs::path& dir) {
     const auto file = dir / "guides.json";
@@ -79,74 +71,6 @@ inline double CardScale(int width, int height, int dpi, int gameWidth, int gameH
                      width / 422., (height-height/4) / 500.});
 }
 
-struct Canvas {
-    HDC dc;
-    HBITMAP surface;
-    HGDIOBJ original;
-    BITMAPINFO spec{};
-    void* bits{};
-    int w, h;
-    Canvas(int width, int height) : dc(CreateCompatibleDC(nullptr)), w(width), h(height) {
-        spec.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB};
-        surface = CreateDIBSection(dc, &spec, DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (!dc || !surface) {
-            if (surface) DeleteObject(surface);
-            if (dc) DeleteDC(dc);
-            throw std::runtime_error("surface allocation failed");
-        }
-        original = SelectObject(dc, surface);
-        SetBkMode(dc, TRANSPARENT);
-        SelectObject(dc, GetStockObject(NULL_PEN));
-        SelectObject(dc, GetStockObject(DC_BRUSH));
-    }
-    ~Canvas() { SelectObject(dc, original); DeleteObject(surface); DeleteDC(dc); }
-    Canvas(const Canvas&) = delete;
-    void Box(RECT r, COLORREF color, int radius = 0) {
-        SetDCBrushColor(dc, color);
-        RoundRect(dc, r.left, r.top, r.right+1, r.bottom+1, radius*2, radius*2);
-    }
-    void Label(RECT r, const std::wstring& value, int px, COLORREF color, bool bold = false, bool center = false) {
-        const auto font = Font(px, bold);
-        HGDIOBJ old = SelectObject(dc, font);
-        SetTextColor(dc, color);
-        DrawTextW(dc, value.c_str(), int(value.size()), &r, DT_SINGLELINE | DT_NOPREFIX |
-                  DT_VCENTER | DT_END_ELLIPSIS | (center ? DT_CENTER : DT_LEFT));
-        SelectObject(dc, old);
-        DeleteObject(font);
-    }
-    static HFONT Font(int px, bool bold) {
-        return CreateFontW(-px, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-    }
-    void Photo(RECT r, const Pixels& p, double zoom, int& panX, int& panY) {
-        int width = r.right-r.left, height = r.bottom-r.top;
-        const double ratio = std::min(double(width)/p.width, double(height)/p.height)*zoom;
-        const int sw = std::max(1, int(std::lround(ratio*p.width)));
-        const int sh = std::max(1, int(std::lround(ratio*p.height)));
-        int mx = std::max(0, (sw-width)/2), my = std::max(0, (sh-height)/2);
-        panX = std::clamp(panX, -mx, mx);
-        panY = std::clamp(panY, -my, my);
-        BITMAPINFO image{};
-        image.bmiHeader = {sizeof(BITMAPINFOHEADER), LONG(p.width), -LONG(p.height), 1, 32, BI_RGB};
-        SaveDC(dc);
-        IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
-        SetStretchBltMode(dc, HALFTONE);
-        SetBrushOrgEx(dc, 0, 0, nullptr);
-        StretchDIBits(dc, r.left+(width-sw)/2+panX, r.top+(height-sh)/2+panY, sw, sh,
-                      0,0,p.width,p.height,p.data.data(),&image,DIB_RGB_COLORS,SRCCOPY);
-        RestoreDC(dc, -1);
-    }
-    void Save(const fs::path& file) {
-        GdiFlush();
-        std::ofstream out(file, std::ios::binary);
-        DWORD offset = sizeof(BITMAPFILEHEADER)+sizeof(BITMAPINFOHEADER);
-        BITMAPFILEHEADER header{0x4D42, offset+DWORD(w*h*4), 0, 0, offset};
-        out.write(reinterpret_cast<char*>(&header), sizeof(header));
-        out.write(reinterpret_cast<char*>(&spec.bmiHeader), sizeof(spec.bmiHeader));
-        out.write(static_cast<char*>(bits), w*h*4);
-        Require(out.good(), "could not save preview");
-    }
-};
 
 struct Card {
     std::vector<Entry>& entries;

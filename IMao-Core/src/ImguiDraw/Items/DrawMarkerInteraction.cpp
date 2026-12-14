@@ -415,9 +415,13 @@ LRESULT CALLBACK KeyboardProcedure(int code, WPARAM message, LPARAM value) {
         guideKeys[info.vkCode].Handle(down, false, false, false); // 只用于跟踪自动重复
         if (!AutoRoute::GuideKeyOwnedNow(guideKeyOwnership.picture))
             return CallNextHookEx(keyboardHook, code, message, value);
-        if (down && pictureFirstDown && guideRequests.size() < 32)
-            guideRequests.push_back({{"type", "markerGuidePictureKey"}, {"key", static_cast<int>(info.vkCode)},
-                {"profileId", DrawItemBase::MarkerProfile()}});
+        if (down && pictureFirstDown && guideRequests.size() < 32) {
+            auto event = pictureGuide;
+            event["type"] = "markerGuidePictureKey";
+            event["key"] = static_cast<int>(info.vkCode);
+            event["profileId"] = DrawItemBase::MarkerProfile();
+            guideRequests.push_back(std::move(event));
+        }
         return 1; // 攻略窗口拥有这个键时不再传给游戏
     }
     if (info.vkCode != VK_ESCAPE) {
@@ -460,9 +464,13 @@ LRESULT CALLBACK KeyboardProcedure(int code, WPARAM message, LPARAM value) {
             // 会一直跑下去。按下那一次则永远转交。
             if (!down && !AutoRoute::GuideSkipReleaseDelivered(guideVisible, guideIdentity))
                 return CallNextHookEx(keyboardHook, code, message, value);
-            if ((down ? skipFirstDown : true) && guideRequests.size() < 32)
-                guideRequests.push_back({{"type", "markerGuideSkip"}, {"down", down},
-                    {"profileId", DrawItemBase::MarkerProfile()}});
+            if ((down ? skipFirstDown : true) && guideRequests.size() < 32) {
+                auto event = guideWindow;
+                event["type"] = "markerGuideSkip";
+                event["down"] = down;
+                event["profileId"] = DrawItemBase::MarkerProfile();
+                guideRequests.push_back(std::move(event));
+            }
             return 1; // 攻略窗口拥有这个键时不再传给游戏
         }
         const bool completeGuide = kind == AutoRoute::GuideHotkeyKind::CompleteShownPoint && owned;

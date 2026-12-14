@@ -24,12 +24,36 @@ internal static class GuideBenchmark
         owner.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(owner) as T
             ?? throw new InvalidOperationException("Missing guide field " + field);
 
+    // Reference runs are separate from timings. Render the real production visual tree
+    // without taking a screenshot of the user's desktop.
+    private static async Task ReferenceAsync(Microsoft.UI.Xaml.Window window, string path)
+    {
+        var bitmap = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+        await Task.Delay(200);
+        await bitmap.RenderAsync(window.Content);
+        using var output = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+        var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(
+            Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, output);
+        var pixels = await bitmap.GetPixelsAsync();
+        using var reader = Windows.Storage.Streams.DataReader.FromBuffer(pixels);
+        var buffer = new byte[pixels.Length];
+        reader.ReadBytes(buffer);
+        encoder.SetPixelData(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,
+            Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied, (uint)bitmap.PixelWidth,
+            (uint)bitmap.PixelHeight, 96, 96, buffer);
+        await encoder.FlushAsync();
+        output.Seek(0);
+        using var file = File.Create(path);
+        await output.AsStreamForRead().CopyToAsync(file);
+    }
+
     public static async Task RunAsync(string directory)
     {
         directory = Path.GetFullPath(directory);
         var entries = JsonSerializer.Deserialize<Entry[]>(File.ReadAllBytes(Path.Combine(directory, "guides.json")))!;
         if (entries.Length != 100 || entries[0].Pictures.Length == 0) throw new InvalidDataException("Incomplete workload");
-        using var log = new StreamWriter(Path.Combine(directory, "winui.csv"), false) { AutoFlush = true };
+        bool reference = Environment.GetCommandLineArgs().Contains("--reference");
+        using var log = new StreamWriter(Path.Combine(directory, reference ? "reference.csv" : "winui.csv"), false) { AutoFlush = true };
         log.WriteLine("cycle,index,stage,ms,working,commit,handles,gdi,user,tick_ms");
         using var process = Process.GetCurrentProcess();
         void Sample(int cycle, int index, string stage, long start = 0)
@@ -76,6 +100,7 @@ internal static class GuideBenchmark
                     await Task.Delay(40);
                     if (i == 0)
                     {
+                        if (reference) await ReferenceAsync(guide, Path.Combine(directory, "original.png"));
                         if (row.Pictures.Length > 1)
                         {
                             begin = Stopwatch.GetTimestamp();
@@ -90,6 +115,11 @@ internal static class GuideBenchmark
                         window.AppWindow.Move(new PointInt32(-16000, -16000));
                         await WaitForImageAsync(Field<BitmapImage>(window, "currentBitmap"), () => true);
                         Sample(cycle, i, "large", begin);
+                        if (reference)
+                        {
+                            await ReferenceAsync(window, Path.Combine(directory, "original-large.png"));
+                            return;
+                        }
                         await Task.Delay(160);
                         guide.CloseGamepadImage();
                         guide.SetGamepadMode(false);

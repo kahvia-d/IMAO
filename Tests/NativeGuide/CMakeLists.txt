@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(IMaoGuideLab LANGUAGES CXX)
-add_executable(NativeGuide WIN32 NativeGuide.cpp Decode.h)
+add_executable(NativeGuide WIN32 NativeGuide.cpp)
 target_include_directories(NativeGuide PRIVATE ../../IMao-Core/packages/nlohmann)
 target_compile_features(NativeGuide PRIVATE cxx_std_20)
 target_compile_definitions(NativeGuide PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)

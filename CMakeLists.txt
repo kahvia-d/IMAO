@@ -165,6 +165,7 @@ source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/IMao-Core/src PREFIX "" FILES ${Cp
 add_executable(${DEMO_NAME}
     ${CppFiles} ${HppFiles} ${ResourceFiles}
     "${CMAKE_SOURCE_DIR}/IMao-Core/src/CoreHost/CoreHostMain.cpp"
+    "${CMAKE_SOURCE_DIR}/IMao-Core/src/CoreHost/Guide/NativeGuide.cpp"
 )
 
 # WinUI owns controller polling. Keep the bundled ImGui backend from reading
@@ -188,7 +189,7 @@ set_target_properties(${DEMO_NAME} PROPERTIES
 
 target_include_directories(${DEMO_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
-target_link_libraries(${DEMO_NAME} PRIVATE ${DEPS})
+target_link_libraries(${DEMO_NAME} PRIVATE ${DEPS} windowscodecs ole32 shell32 winhttp gdi32 dwmapi bcrypt)
 
 # Keep the profiling host and its matching symbols out of normal builds and release payloads.
 option(IMAO_MEMORY_PROFILE "Build a separate optimized CoreHost with local allocation diagnostics" OFF)

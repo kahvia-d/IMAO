@@ -31,6 +31,7 @@
 #include "../Runtime/IsolationSwitches.h"
 #include "MemoryLifecycle.h"
 #include "BackgroundSession.h"
+#include "Guide/NativeGuide.h"
 
 #include <Windows.h>
 
@@ -942,6 +943,7 @@ bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shoul
 // the child is authenticated and ready. Its narrow protocol never configures,
 // shuts down or replaces the recognition host.
 class BackgroundWorker {
+    std::shared_ptr<guide::NativeGuide> native;
     BackgroundSession::Tray& tray;
     std::shared_ptr<BackgroundSession::Requests> requests;
     wil::unique_handle child, ready{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
@@ -977,6 +979,11 @@ class BackgroundWorker {
                 if (pad && type == "serviceToggle") {
                     if (!stopping) tray.ToggleFromPad(command.value("canStart", false));
                     SendAck(*events, command, !stopping, "启停探索");
+                } else if (pad && type == "serviceGuide") {
+                    const auto current = ReadGamepadContext().data;
+                    const bool valid = !stopping && current.at("profileId") == command.at("profileId") &&
+                        current.at("gameHwnd") == command.at("gameHwnd") && native->Enqueue(command);
+                    SendAck(*events, command, valid, valid ? "攻略输入" : "攻略窗口已变化");
                 } else if (pad && type == "serviceOpen") {
                     const auto action = command.value("action", "");
                     const auto current = ReadGamepadContext().data;
@@ -1041,7 +1048,8 @@ public:
         const auto now = GetTickCount64();
         return now < until && WaitForMultipleObjects(2, wait, FALSE, DWORD(until - now)) == WAIT_OBJECT_0 && !failed;
     }
-    void Begin() {
+    void Begin(std::shared_ptr<guide::NativeGuide> window) {
+        native = std::move(window);
         started = true;
         if (failed || !pipe->Send({{"version", kProtocolVersion}, {"type", "serviceBegin"}})) {
             failed = true;
@@ -1051,8 +1059,10 @@ public:
     void Input() {
         if (!pad || failed || GetTickCount64() < nextContext) return;
         nextContext = GetTickCount64() + 200;
+        auto context = ReadGamepadContext().data;
+        native->AppendPadContext(context);
         events->PublishStatus({{"version", kProtocolVersion}, {"type", "serviceInput"},
-            {"context", ReadGamepadContext().data}});
+            {"context", std::move(context)}});
     }
     void Forward(const json& value) {
         if (!synced || stopping || failed || value.value("type", "") != "markerCompletionChanged" ||
@@ -1377,21 +1387,27 @@ int wmain(int argc, wchar_t** wideArgv) {
         recorder->SetShell(0);
         StructuredLogger::SetObserver([recorder](const StructuredLogEvent& event) { recorder->Log(event); });
         target = tray->Capture();
-        std::function<void()> tick;
-        if (services) {
-            services->Begin();
-            if (services->UsesPad()) tick = [&] { services->Input(); };
-        }
+        auto native = std::make_shared<guide::NativeGuide>(tray->Window(),
+            [requests](const json& value) { requests->Capture(value); }, [] { return ReadGamepadContext().data; });
+        if (services) services->Begin(native);
+        auto tick = [&] {
+            native->Pump();
+            if (services && services->UsesPad()) services->Input();
+        };
         auto retire = wil::scope_exit([&] {
             markers->Switch();
             if (services) services->Stop();
         });
-        markers->Switch([requests, services](const json& value) {
-            requests->Capture(value);
+        markers->Switch([requests, services, native](const json& value) {
+            if (!native->Enqueue(value)) requests->Capture(value);
             if (services) services->Forward(value);
         });
         StructuredLogger::Record("info", "host", "background-enter");
-        handle = tray->Run(*requests, snapshotName, tick, [&](DWORD pid) { recorder->SetShell(pid); });
+        handle = tray->Run(*requests, snapshotName, tick, [&](DWORD pid) {
+            native->Suspend(pid != 0);
+            recorder->SetShell(pid);
+        });
+        native->Suspend(true);
         retire.reset();
         if (services) {
             serviceReturn = services->Result();

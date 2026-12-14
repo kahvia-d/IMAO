@@ -138,23 +138,41 @@ internal sealed class BackgroundServices
                     core.SendServiceCommandAsync("serviceToggle", new() { ["canStart"] = GameWindow.CheckGameWindowSize() },
                         CancellationToken.None).GetAwaiter().GetResult();
                 }
-                else if (result.Action is { } action && dispatch.IsCompleted)
-                    dispatch = DispatchAsync(action, context);
+                else if (result.Action is { } action)
+                {
+                    if (dispatch.IsCompleted || action is GamepadAction.Complete or GamepadAction.SkipGuideStop
+                        or GamepadAction.CloseGuide or GamepadAction.ToggleGuideFocus)
+                        dispatch = DispatchAsync(action, context);
+                }
+                else if (context.ValueKind == JsonValueKind.Object && context.TryGetProperty("nativeGuide", out _) &&
+                    dispatch.IsCompleted && (Math.Abs(input.Progress - sentProgress) >= .08 ||
+                        (input.Progress == 0 && sentProgress != 0)))
+                {
+                    sentProgress = input.Progress;
+                    dispatch = DispatchAsync(null, context);
+                }
             }
             stop.Token.WaitHandle.WaitOne((int)Math.Clamp(nextScan - Environment.TickCount64, 1, 50));
         }
         dispatch.GetAwaiter().GetResult();
     }
 
-    private async Task DispatchAsync(GamepadAction action, JsonElement context)
+    private double sentProgress;
+    private async Task DispatchAsync(GamepadAction? action, JsonElement context)
     {
         try
         {
             var profileId = context.GetProperty("profileId").GetString();
             var contextGeneration = context.GetProperty("contextGeneration").GetUInt64();
             var gameHwnd = context.GetProperty("gameHwnd").GetUInt64();
-            core.ReportGamepadDiagnostic("background-action", action.ToString());
-            if (action is GamepadAction.CompleteCurrent or GamepadAction.ToggleGuide)
+            if (action.HasValue) core.ReportGamepadDiagnostic("background-action", action.Value.ToString());
+            if (action != GamepadAction.CompleteCurrent && context.TryGetProperty("nativeGuide", out var guide))
+                await core.SendServiceCommandAsync("serviceGuide", new()
+                {
+                    ["action"] = action?.ToString() ?? "Hold", ["token"] = guide.GetProperty("token").GetUInt64(),
+                    ["profileId"] = profileId, ["gameHwnd"] = gameHwnd, ["progress"] = sentProgress
+                }, stop.Token);
+            else if (action is GamepadAction.CompleteCurrent or GamepadAction.ToggleGuide)
                 await core.ExecuteConnectedMarkerAsync("markerGamepadWorldAction", new
                 {
                     profileId, contextGeneration, gameHwnd,

@@ -219,6 +219,7 @@ public:
         return icon.hIcon && AddIcon();
     }
     const Json& Capture() const { return capture; }
+    HWND Window() const { return icon.hWnd; }
     void ToggleFromPad(bool canStart) {
         controllerToggle = canStart ? 1 : 2;
         PostMessageW(icon.hWnd, WM_NULL, 0, 0);
