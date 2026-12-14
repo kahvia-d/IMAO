@@ -106,6 +106,36 @@ inline bool Signature(const std::string& data) {
         data.starts_with("GIF") || (data.starts_with("RIFF") && data.substr(8,4)=="WEBP"));
 }
 
+// One immutable lookup per snapshot and thread. Lists and details run on
+// separate threads and use the same floor names, with no guide or network I/O.
+inline std::wstring FloorName(const fs::path& root,const std::string& level,bool compact=false) {
+    if (level.empty() || level=="0") return {};
+    struct Floor { std::wstring full,layer; };
+    thread_local fs::path loaded;
+    thread_local std::map<std::string,Floor> floors;
+    if (root!=loaded) {
+        loaded=root;
+        floors.clear();
+        try {
+            const auto packs=root.parent_path()/"FeaturesDatas"/"KuroTilePacks";
+            if (fs::exists(packs)) for (const auto& f:fs::recursive_directory_iterator(packs)) {
+                if (f.path().filename()!="floor-index.json") continue;
+                auto index=ReadJson(f.path(),8*1024*1024);
+                if (index.contains("floors")) for (const auto& item:index.at("floors"))
+                    floors[Text(item,"floorId")]={Wide(Text(item,"floorName")),Wide(Text(item,"layerName"))};
+            }
+        } catch (...) { Note("floor-label-failed"); }
+    }
+    const auto it=floors.find(level);
+    if (it==floors.end()) return {};
+    const auto& [full,layer]=it->second;
+    if (compact && !layer.empty() && full.starts_with(layer)) {
+        const auto i=full.find_first_not_of(L" ·-—",layer.size());
+        if (i!=std::wstring::npos) return full.substr(i);
+    }
+    return full;
+}
+
 class Content {
     static constexpr size_t detailLimit=2*1024*1024, imageLimit=12*1024*1024;
     fs::path root, cache;
@@ -151,26 +181,12 @@ class Content {
         Need(!image || Signature(data));
         return data;
     }
-    std::map<std::string,std::string> floors;
     decltype(&Fetch) download;
-    bool floorsRead=false;
     std::wstring Metadata(const Json& p) {
         const auto level=Text(p,"level");
-        if (!floorsRead && !level.empty() && level!="0") {
-            floorsRead=true;
-            try {
-                const auto packs=root.parent_path()/"FeaturesDatas"/"KuroTilePacks";
-                if (fs::exists(packs)) for (const auto& f: fs::recursive_directory_iterator(packs)) {
-                    if (f.path().filename()!="floor-index.json") continue;
-                    auto index=ReadJson(f.path(),8*1024*1024);
-                    if (index.contains("floors")) for (const auto& item:index.at("floors"))
-                        floors[Text(item,"floorId")]=Text(item,"floorName");
-                }
-            } catch (...) { Note("floor-label-failed"); }
-        }
         std::wstring label;
         if (!level.empty() && level!="0") {
-            if (auto it=floors.find(level); it!=floors.end()) label=Wide(it->second);
+            label=FloorName(root,level);
             if (label.empty()) {
                 auto number=level.substr(0,level.find('/'));
                 int floor=0;

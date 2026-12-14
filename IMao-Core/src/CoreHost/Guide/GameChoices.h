@@ -1,5 +1,6 @@
 #pragma once
 #include "ChoiceWindow.h"
+#include <unordered_set>
 #include "Content.h"
 #include "../../ImguiDraw/Items/DrawItemBase.h"
 #include "../../Runtime/RoutePlanningService.h"
@@ -11,6 +12,9 @@ class GameChoices {
     enum class Origin { Cursor, Route, Nearby, Choice };
     struct Entry { Origin origin; Json point; };
     std::vector<Entry> entries;
+    // The core can complete points beyond the loaded page. Remember those
+    // identities only until this chooser closes.
+    std::unordered_set<std::string> completed;
     Json data, route;
     std::uint64_t registration=0, retryAt=0;
     unsigned retries=0;
@@ -22,8 +26,11 @@ class GameChoices {
         return Text(p,"stateId")+":"+(Text(p,"stopKind")=="free"?"free-route:"+Text(p,"routeId")+":" : "")+Text(p,"pointId");
     }
     static std::wstring Name(const Json& p) {
-        auto name=Text(p,"localName");
-        if (name.empty()) name=RoutePlanningService::PointName(Text(p,"nameId"));
+        if (Text(p,"stopKind")=="free") {
+            const auto local=Text(p,"localName");
+            return local.empty()?L"自由点":Wide(local);
+        }
+        const auto name=RoutePlanningService::PointName(Text(p,"nameId"));
         return name.empty()?L"点位":Wide(name);
     }
     void Add(const Json& p,Origin source,const wchar_t* tag) {
@@ -33,11 +40,22 @@ class GameChoices {
         if (std::any_of(entries.begin(),entries.end(),[&](const Entry& row){return Key(row.point)==key;})) return;
         std::wstring meta=tag;
         const auto level=Text(p,"level");
-        if (!level.empty() && level!="0") meta+=L"  ·  "+Wide(level);
+        if (!level.empty() && level!="0") {
+            const auto floor=FloorName(ResourceSnapshotContext::MapDataRoot(),level,!assistant);
+            if (assistant) meta+=L"  ·  图层 "+(floor.empty()?Wide(level):floor+L" ("+Wide(level)+L")");
+            else meta=floor.empty()?Wide(level):floor;
+        } else if (!assistant) meta.clear();
         auto id=Text(p,"pointId");
-        meta+=L"  ·  #"+Wide(id.size()>8?id.substr(id.size()-8):id);
+        auto suffix=Wide(id.size()>6?id.substr(id.size()-6):id);
         const bool done=p.value("completed",false);
-        window.rows.push_back({(done?L"已完成  ·  ":L"")+Name(p),meta,"point"+std::to_string(entries.size()),!done || !collect});
+        std::wstring label=(done?L"已完成  ·  ":L"")+Name(p);
+        if (assistant) meta+=L"  ·  点位 "+suffix;
+        else {
+            if (!meta.empty()) label+=L"  ·  "+meta;
+            label+=L"  ·  "+suffix;
+            meta.clear();
+        }
+        window.rows.push_back({label,meta,"point"+std::to_string(entries.size()),!done || !collect});
         entries.push_back({source,p});
     }
     Json Nearby(const char* type,Json cmd=Json::object()) const {
@@ -62,26 +80,40 @@ class GameChoices {
         route=nullptr;
         confirm=false;
         if (assistant) {
+            window.assistantControls=true;
             window.title=L"地图助手";
             window.hint=L"↑ ↓ 选择     A 查看攻略     Y 路线     B 返回游戏";
             for (auto& p:data.at("cursorCandidates")) Add(p,Origin::Cursor,L"光圈内");
             const auto count=entries.size();
             window.notice=!data.value("cursorAvailable",false)?Wide(Text(data,"cursorMessage")):
-                count?L"光圈内有 "+std::to_wstring(count)+L" 个点位。打开攻略后可长按 A 完成或撤销。":
+                count?L"光圈内有 "+std::to_wstring(count)+L" 个点位。详情页按住 A 0.6 秒完成或撤销。":
                 L"光圈内没有可见标记。返回地图对准点位后再按 RB。";
             Add(data.at("routeTarget"),Origin::Route,L"当前路线目标");
             if (data.value("nearbyAvailable",false))
                 for (auto& p:data.at("candidates")) Add(p,Origin::Nearby,L"开图前附近");
             if (entries.empty()) window.rows.push_back({L"当前没有可查看的点位",L"可返回地图重新对准光圈","",false});
         } else {
-            window.title=collect?L"选择要完成的点位":L"查看点位攻略";
+            window.compact=true;
+            window.title=L"选择点位";
             window.hint=!pad?L"滚轮选择     单击确认     Esc 返回游戏":
                 collect?L"A 收集     长按 X 一键收集     B 返回游戏":L"↑ ↓ 选择     A 查看攻略     B 返回游戏";
-            window.notice=collect?L"可连续收集多个点位。离开范围的点位会自动跳过。":L"请选择要查看的点位。";
-            for (auto& p:data.at("candidates")) Add(p,Origin::Choice,nearby?L"附近":L"地图点位");
+            window.notice=collect?L"选择一个点位并确认完成，每次只保存所选的一个点。":
+                nearby?L"选择附近点位查看攻略。":L"选择地图点位查看攻略。";
+            for (auto& p:data.at("candidates")) {
+                if (collect) {
+                    if (p.value("completed",false)) completed.insert(Key(p));
+                    else if (completed.contains(Key(p))) p["completed"]=true;
+                }
+                Add(p,Origin::Choice,L"");
+            }
             if (data.value("hasMore",false)) window.rows.push_back({L"加载更多点位",L"","more"});
-            if (collect) window.rows.push_back({L"一键收集本组全部点位",L"含后续页内仍在范围的点位","CompleteAll",
-                data.value("hasMore",false) || std::any_of(entries.begin(),entries.end(),[](auto& e){return !e.point.value("completed",false);})});
+            const auto total=data.at("total").get<size_t>();
+            window.summary=L"已显示 "+std::to_wstring(entries.size())+L" / "+std::to_wstring(total)+L" 个点位";
+            if (collect) {
+                const auto remaining=total-std::min(total,completed.size());
+                window.rows.push_back({remaining?L"一键收集本组全部点位（还有 "+std::to_wstring(remaining)+L" 个）":
+                    L"本组点位已全部完成",L"","CompleteAll",remaining>0});
+            }
         }
         window.Select(index);
     }
@@ -124,8 +156,7 @@ class GameChoices {
     }
     void Mark(const Json& keys) {
         const auto index=window.selected;
-        for (auto& p:data.at("candidates"))
-            if (std::find(keys.begin(),keys.end(),Json(Key(p)))!=keys.end()) p["completed"]=true;
+        for (const auto& key:keys) completed.insert(key.get<std::string>());
         Render(index);
     }
 public:
@@ -158,6 +189,8 @@ public:
         return !assistant || (context.value("bigMap",false) && request.at("contextGeneration")==context.at("contextGeneration"));
     }
     void Refresh() {
+        std::string anchor;
+        if (!InMenu() && size_t(window.selected)<entries.size()) anchor=Key(entries[window.selected].point);
         auto result=query(request);
         Need(result.value("accepted",false));
         data=std::move(result.at("data"));
@@ -165,6 +198,8 @@ public:
         const bool available=data.value("cursorAvailable",false);
         retryAt=!available && retries<3 ? GetTickCount64()+80 : 0;
         Render();
+        for (size_t i=0;i<entries.size();++i)
+            if (Key(entries[i].point)==anchor) { window.Select(int(i)); break; }
         StructuredLogger::Record("info","gamepad","native-map-cursor",std::string("available=")+(available?"1":"0")+
             " count="+std::to_string(data.at("cursorCandidates").size())+" retry="+std::to_string(retries));
     }
@@ -190,7 +225,7 @@ public:
             list.insert(list.end(),page.at("candidates").begin(),page.at("candidates").end());
             data["hasMore"]=page.at("hasMore");
             Render(window.selected);
-        } else if (action=="CompleteAll" && collect) {
+        } else if (action=="CompleteAll" && collect && completed.size()<data.at("total").get<size_t>()) {
             auto saved=Nearby("markerCompleteNearbyAll");
             Mark(saved.at("completed"));
             window.notice=L"已收集 "+std::to_wstring(saved.at("completed").size())+L" 个，跳过 "+

@@ -38,6 +38,8 @@ inline const char* CategoryLabel(FreePointCategory value) {
     return value == FreePointCategory::Collectible ? "收集物" : "非收集物（每日刷新）";
 }
 inline std::string FreePointName(const ItemDatas& item, int order = 0) {
+    // A catalog point also has a default numeric icon. It never owns a local label.
+    if (item.layer.stopKind != StopKind::Free) return {};
     if(order<=0)order=item.freeDisplayOrder;
     const auto label = item.freeIcon == FreePointIcon::Number ? "数字" : FreePointLabel(item.freeIcon,order);
     return "自由点 · " + label + (order > 0 ? " · 第 " + std::to_string(order) + " 个点" : "");

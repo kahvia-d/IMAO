@@ -6,6 +6,7 @@
 #include "../../IMao-Core/src/CoreHost/BackgroundSession.h"
 #include "../../IMao-Core/src/ImguiDraw/Items/DrawItemBase.h"
 #include "../../IMao-Core/src/Runtime/RuntimeStatus.h"
+#include "../../IMao-Core/src/Runtime/GamepadContext.h"
 #include <iostream>
 #include <psapi.h>
 #include "../../IMao-Core/src/CoreHost/Guide/ChoiceWindow.h"
@@ -161,6 +162,9 @@ int wmain(int argc, wchar_t** argv) try {
     const auto gameId=reinterpret_cast<uintptr_t>(game);
     Json context={{"gameHwnd",gameId},{"bigMap",true},{"available",true},{"profileId",DrawItemBase::MarkerProfile()},
         {"contextGeneration",12}};
+    // Older payloads filled localName even for catalog points.
+    point["stopKind"]="catalog";
+    point["localName"]="自由点 · 数字";
     int queries=0, resolves=0;
     bool ringMoved=false;
     auto ring=[&](const Json& request) -> Json {
@@ -197,6 +201,9 @@ int wmain(int argc, wchar_t** argv) try {
     auto choices=reinterpret_cast<guide::ChoiceWindow*>(GetWindowLongPtrW(menu,GWLP_USERDATA));
     Check(menu!=game && choices && queries==2 && choices->rows.size()==2,"fresh retry and deduplicated list");
     Capture(menu,out/"assistant.bmp");
+    Check(choices->rows[0].label==L"精密奇藏箱" && choices->rows[1].label==L"风鸣遗迹 · 补给",
+        "ignore stale catalog localName while preserving a real free point");
+    Check(choices->rows[0].meta.find(L"505856")!=std::wstring::npos,"six digit suffix");
     auto accept=input("Accept");
     ringMoved=true;
     map.Enqueue(accept); tick(30);
@@ -209,6 +216,17 @@ int wmain(int argc, wchar_t** argv) try {
     Check(resolves==2 && detailWindow!=menu && detailWindow!=game && window(detailWindow)->assistant,"assistant into gallery");
     map.Enqueue(input("Back")); tick(65);
     Check(GetActiveWindow()==menu && !IsWindow(detailWindow),"back to list");
+    RECT menuArea{};
+    GetClientRect(menu,&menuArea);
+    auto clickButton=[&](int x) {
+        auto scale=menuArea.right/430.;
+        auto pos=MAKELPARAM(int(x*scale),menuArea.bottom-int(80*scale));
+        SendMessageW(menu,WM_LBUTTONDOWN,MK_LBUTTON,pos);
+        SendMessageW(menu,WM_LBUTTONUP,0,pos);
+        tick(45);
+    };
+    clickButton(192);
+    Check(GetActiveWindow()==menu && choices->notice==L"当前没有活动路线。","mouse route operation");
     map.Enqueue(input("Back")); tick(45);
     Check(GetActiveWindow()==game && !IsWindow(menu),"back to game");
     map.Enqueue(show); tick(45);
@@ -216,7 +234,8 @@ int wmain(int argc, wchar_t** argv) try {
     Check(GetActiveWindow()==game && DrawItemBase::VisibleGuideWindow().empty(),"map change dismisses assistant");
     Check(WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT,"normal list events must not wake WinUI");
     auto another=point;
-    another["pointId"]="789";
+    another["pointId"]="1409980210964264704";
+    another["nameId"]="sx";
     auto choicesBefore=queries;
     Json published;
     relay.Switch([&](const Json& event) { if (event.at("type")=="markerCandidates") published=event; });
@@ -227,6 +246,9 @@ int wmain(int argc, wchar_t** argv) try {
     Check(chooser!=game && DrawItemBase::VisibleGuideWindow().value("hwnd",uint64_t{})==reinterpret_cast<uintptr_t>(chooser),
         "register multi-point chooser");
     Capture(chooser,out/"chooser.bmp");
+    auto picker=reinterpret_cast<guide::ChoiceWindow*>(GetWindowLongPtrW(chooser,GWLP_USERDATA));
+    Check(picker->rows.size()==2 && picker->rows[0].label.find(L"精密奇藏箱")!=std::wstring::npos &&
+        picker->rows[1].label.find(L"声匣")!=std::wstring::npos,"catalog names in multi-point chooser");
     SendMessageW(chooser,WM_KEYDOWN,VK_RETURN,0);
     tick(120);
     Check(!IsWindow(chooser) && GetActiveWindow()!=game && !window(GetActiveWindow())->assistant && queries==choicesBefore,
@@ -238,6 +260,50 @@ int wmain(int argc, wchar_t** argv) try {
         if (event.at("type")=="markerCompletionChanged") ++updates;
         if (!native.Enqueue(event)) requests.Capture(event);
     });
+    auto& snapshot=GamepadContextSnapshot::Shared();
+    snapshot.Begin(77,gameId,GetCurrentProcessId());
+    auto observation=snapshot.ReadNearby(DrawItemBase::MarkerProfile());
+    observation.sceneName="MengshuTianluo";
+    for (const auto& candidate:{point,another}) {
+        ItemDatas item;
+        item.nameId=candidate.at("nameId");
+        item.itemId=candidate.at("pointId");
+        item.layer.stateId=912;
+        observation.candidates.push_back({item,1,1});
+    }
+    for (auto intent:{NearbySelection::Intent::Guide,NearbySelection::Intent::Complete}) {
+        auto event=DrawItemBase::PublishNearbyCandidates(observation,intent,true,false);
+        Check(event.at("total")==2 && event.at("candidates")[0].at("localName")=="","catalog wire labels");
+        Check(map.Enqueue(event),"nearby multi-select");
+        tick(65);
+        auto dialog=GetActiveWindow();
+        Check(dialog!=game && IsWindow(dialog),"nearby list foreground");
+        auto list=reinterpret_cast<guide::ChoiceWindow*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
+        const bool complete=intent==NearbySelection::Intent::Complete;
+        Check(list && list->rows.size()==(complete?3:2) && list->rows[0].label.find(L"精密奇藏箱")!=std::wstring::npos &&
+            list->rows[1].label.find(L"声匣")!=std::wstring::npos,"native nearby names");
+        if (complete) Check(list->rows.back().action=="CompleteAll","batch completion entry");
+        Capture(dialog,out/(complete?"collect.bmp":"nearby.bmp"));
+        map.Enqueue(input("Back")); tick(60);
+        Check(GetActiveWindow()==game && WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT,"dismiss without desktop");
+    }
+    for (int n=2;n<103;++n) {
+        auto candidate=observation.candidates.front();
+        candidate.item.itemId=std::to_string(n);
+        observation.candidates.push_back(candidate);
+    }
+    auto pages=DrawItemBase::PublishNearbyCandidates(observation,NearbySelection::Intent::Guide,true,false);
+    Check(map.Enqueue(pages),"paged guide"); tick(60);
+    auto dialog=GetActiveWindow();
+    auto longList=reinterpret_cast<guide::ChoiceWindow*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
+    Check(dialog!=game && longList && longList->rows.size()==101 && longList->rows.back().action=="more",
+        "first 100 choices and load more");
+    longList->Select(100);
+    map.Enqueue(input("Accept")); tick(60);
+    Check(GetActiveWindow()==dialog && longList->rows.size()==103 && longList->selected==100 &&
+        longList->summary.find(L"103 / 103")!=std::wstring::npos,"load remaining points without losing focus");
+    map.Enqueue(input("Back")); tick(50);
+    snapshot.End(77);
     DestroyWindow(game);
     std::cout<<"PASS native map assistant, ring retry, stale selection, focus return and no wake"<<std::endl;
     relay.Publish({{"type","markerCandidates"},{"intent","guide"},{"total",2}});
