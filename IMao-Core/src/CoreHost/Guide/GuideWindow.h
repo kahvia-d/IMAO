@@ -165,7 +165,7 @@ class Window {
             if (pad) {
                 y-=S(49);
                 c.Label({a,y,b,y+S(20)},padLabels.Format(assistant?L"B 返回点位列表 · X 放大图片 · LB/RB 翻图":L"LS 切换聚焦 · B 回到游戏 · X 放大图片 · LB/RB 翻图"),S(12),muted);
-                std::wstring actions=assistant?L"长按 A 完成／取消完成 · Y 路线":L"LB+X 收起攻略 · 长按 A 完成／取消完成";
+                std::wstring actions=assistant?L"长按 A 完成／取消完成 · Y 路线":L"LB+X 收起 · 长按 A 完成／取消 · Y 路线";
                 if (skip) actions+=L" · 长按 Y 跳过";
                 c.Label({a,y+S(20),b,y+S(40)},padLabels.Format(actions),S(12),muted);
                 if (padProgress>0) c.Box({a,y-S(4),a+int((b-a)*padProgress),y},accent);
@@ -190,12 +190,9 @@ class Window {
                 // the bottom of an image stay readable, including on narrow displays.
                 RECT box{a,y,b,y+S(240)};
                 RECT gallery{a,y,b,y+S(288)};
-                c.Box(gallery,RGB(18,24,34),S(10));
-                const int clip=SaveDC(c.dc);
-                auto round=CreateRoundRectRgn(a,y,b+1,gallery.bottom+1,S(20),S(20));
-                if (round) { ExtSelectClipRgn(c.dc,round,RGN_AND); DeleteObject(round); }
+                c.Box(gallery,RGB(18,24,34));
                 photo(box);
-                RestoreDC(c.dc,clip);
+                c.Corners(gallery,S(10),paper,true);
                 if (thumb) {
                     RECT hit{};
                     if (IntersectRect(&hit,&box,&viewport)) buttons.emplace_back(hit,Action::Enlarge);

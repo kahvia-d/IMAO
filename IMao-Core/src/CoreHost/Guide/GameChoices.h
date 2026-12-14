@@ -161,7 +161,8 @@ class GameChoices {
             window.Draw();
             return;
         }
-        Refresh();
+        if (standalone) returnToDetail=true;
+        else Refresh();
     }
     void Mark(const Json& keys) {
         const auto index=window.selected;
@@ -171,10 +172,10 @@ class GameChoices {
 public:
     ChoiceWindow window;
     Json request;
-    bool assistant=false, pad=false, collect=false, nearby=false, close=false, returnToDetail=false;
+    bool assistant=false, standalone=false, pad=false, collect=false, nearby=false, close=false, returnToDetail=false;
     bool InMenu() const { return !route.is_null(); }
     bool BeginMenu(const Json& result) {
-        if (!assistant || InMenu()) return false;
+        if ((!assistant && !standalone) || InMenu()) return false;
         if (!result.value("accepted",false) || Text(result.at("data"),"profileId")!=profile ||
             !result.at("data").at("active").is_object()) {
             window.Notice(L"当前没有活动路线。"); window.Draw(); return false;
@@ -190,7 +191,8 @@ public:
     GameChoices(Json req,std::uint64_t id,std::function<Json(const Json&)> lookup,decltype(&GetForegroundWindow) current)
         :registration(id),query(std::move(lookup)),foreground(current),request(std::move(req)) {
         assistant=Text(request,"action")=="OpenAssistant";
-        pad=assistant || request.value("gamepad",false);
+        standalone=Text(request,"action")=="GuideRouteMenu";
+        pad=assistant || standalone || request.value("gamepad",false);
         profile=Text(request,"profileId");
         nearby=request.value("nearbySession",uint64_t{})!=0;
         collect=nearby && Text(request,"intent")=="complete";
@@ -237,7 +239,7 @@ public:
         retryAt=0;
         if (action=="Back") {
             if (confirm) Menu(false);
-            else if (InMenu()) { returnToDetail=true; Render(listIndex); }
+            else if (InMenu()) { returnToDetail=true; if (!standalone) Render(listIndex); }
             else close=true;
         } else if (action=="OpenRouteMenu" && assistant && !InMenu()) OpenMenu();
         else if (action=="check" && InMenu()) Menu(true);

@@ -17,6 +17,7 @@ internal sealed class GameServicePump(CoreHostService core) : SynchronizationCon
     // immutable names, groups and paths; never cache selections or bitmaps.
     private MapFilterCatalog? catalog;
     private long nextTick, idleSince, lastInput;
+    private bool reclaimPending;
     internal void ObserveActivity(long now) => lastInput=now;
     private string lastPage="home";
     private bool disposed, closing;
@@ -72,12 +73,20 @@ internal sealed class GameServicePump(CoreHostService core) : SynchronizationCon
         filters?.Dispose();
         filters=null;
         idleSince=0;
-        // Release the large, short-lived parsing buffers once after an idle
-        // session. Never collect on close, on active input or on every tick.
+        reclaimPending |= used;
+        StartupLog.Write($"background-game-tools-retired cached={catalog!=null} pending={reclaimPending}");
+    }
+    // Retirement may coincide with an active guide. Retry after the next quiet
+    // interval, outside the disposal stack, at most once per retired session.
+    private void ReclaimIdleBuffers(long now)
+    {
+        if (!reclaimPending || closing || tools!=null || now-lastInput<=1500 || !callbacks.IsEmpty) return;
+        reclaimPending=false;
         long start=System.Diagnostics.Stopwatch.GetTimestamp();
-        bool reclaim=used && now-lastInput>1000 && GC.GetTotalMemory(false)>=6*1024*1024;
+        long before=GC.GetGCMemoryInfo().TotalCommittedBytes;
+        bool reclaim=GC.GetTotalMemory(false)>=6*1024*1024 || before>=16*1024*1024;
         if (reclaim) GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking:true, compacting:true);
-        StartupLog.Write($"background-game-tools-retired cached={catalog!=null} reclaimed={reclaim} elapsedMs={System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1}");
+        StartupLog.Write($"background-game-tools-reclaim reclaimed={reclaim} committedBefore={before} committedAfter={GC.GetGCMemoryInfo().TotalCommittedBytes} elapsedMs={System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1}");
     }
     internal void Run(Action? processMessages = null, GamepadSample? sample = null)
     {
@@ -93,6 +102,7 @@ internal sealed class GameServicePump(CoreHostService core) : SynchronizationCon
                 nextTick = now+45;
                 tools?.Tick();
                 RetireIdleTools(now);
+                ReclaimIdleBuffers(now);
             }
             if (sample.HasValue && !closing) tools?.Feed(sample.Value,now);
         }

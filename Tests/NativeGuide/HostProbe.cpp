@@ -159,6 +159,21 @@ int wmain(int argc, wchar_t** argv) try {
     auto game=CreateWindowExW(0,L"STATIC",L"Map",WS_POPUP|WS_VISIBLE,20,20,1280,720,nullptr,nullptr,nullptr,nullptr);
     SetActiveWindow(game);
     Check(game && GetActiveWindow()==game,"private game foreground");
+    {
+        guide::Canvas sample(44,44);
+        sample.Box({0,0,44,44},RGB(0,0,0));
+        IntersectClipRect(sample.dc,0,0,44,30);
+        sample.Box({2,2,42,42},RGB(255,255,255),12);
+        // GetPixel outside an active clip returns CLR_INVALID.
+        SelectClipRgn(sample.dc,nullptr);
+        int transitions=0;
+        for (int y=2;y<14;++y) for (int x=2;x<14;++x) {
+            auto v=GetRValue(GetPixel(sample.dc,x,y));
+            transitions+=v>0 && v<255;
+        }
+        Check(transitions>=10 && GetPixel(sample.dc,21,14)==RGB(255,255,255) &&
+            GetPixel(sample.dc,36,40)==RGB(0,0,0),"fractional corners respect scroll clipping");
+    }
     const auto gameId=reinterpret_cast<uintptr_t>(game);
     Json context={{"gameHwnd",gameId},{"bigMap",true},{"available",true},{"profileId",DrawItemBase::MarkerProfile()},
         {"contextGeneration",12}};
@@ -183,11 +198,28 @@ int wmain(int argc, wchar_t** argv) try {
             {"cursorCandidates",queries>1?Json::array({point}):Json::array()},{"nearbyAvailable",true},
             {"candidates",Json::array({point,other})},{"routeTarget",point},{"routeId","route"}}}};
     };
+    static HWND delayedGame=nullptr;
+    static bool rejectReturn=false;
+    static ULONGLONG deliverAt=0;
     guide::NativeGuide map(owner,[&](const Json& value){ requests.Capture(value); },[&]{return context;},ring,
-        {GetActiveWindow,[](HWND h)->BOOL { SetActiveWindow(h); return GetActiveWindow()==h; }});
+        {GetActiveWindow,[](HWND h)->BOOL {
+            if (delayedGame && h==delayedGame) {
+                if (rejectReturn) return FALSE;
+                if (!deliverAt) deliverAt=GetTickCount64()+55;
+                return TRUE;
+            }
+            SetActiveWindow(h); return GetActiveWindow()==h;
+        }});
     auto tick=[&](unsigned ms) {
         const auto until=GetTickCount64()+ms;
-        do { pump(5); map.Pump(); } while (GetTickCount64()<until);
+        do {
+            pump(5);
+            if (deliverAt && GetTickCount64()>=deliverAt) {
+                SetActiveWindow(delayedGame);
+                deliverAt=0;
+            }
+            map.Pump();
+        } while (GetTickCount64()<until);
     };
     auto input=[&](const char* action) {
         auto session=context; map.AppendPadContext(session);
@@ -295,6 +327,15 @@ int wmain(int argc, wchar_t** argv) try {
         Check(routeList.InMenu() && view.rows.size()==3,"cancel skip keeps menu");
         routeList.Act("Back");
         Check(!routeList.InMenu() && view.selected==1,"route menu keeps previous selection");
+        auto standalone=show;
+        standalone["action"]="GuideRouteMenu";
+        guide::GameChoices direct(standalone,732,{},GetActiveWindow);
+        auto gameplay=context; gameplay["bigMap"]=false;
+        Check(direct.Current(gameplay) && direct.BeginMenu(state),"standalone menu outside big map");
+        direct.Act("check"); direct.Act("Back");
+        Check(!direct.returnToDetail,"cancel skip first");
+        direct.Act("Back");
+        Check(direct.returnToDetail,"standalone route returns without a ring lookup");
     }
     auto viaPad=published;
     viaPad["gamepad"]=true;
@@ -303,17 +344,45 @@ int wmain(int argc, wchar_t** argv) try {
     Check(map.Enqueue(viaPad),"gamepad chooser request");tick(75);
     auto padList=GetActiveWindow();
     Check(padList!=game && IsWindow(padList),"pad list open");
+    delayedGame=game;
     map.Enqueue(input("Accept")); tick(140);
     auto shown=reinterpret_cast<HWND>(DrawItemBase::VisibleGuideWindow().value("hwnd",uint64_t{}));
     Check(IsWindow(shown) && shown!=padList && shown!=game && window(shown)->pad,"pad detail open");
     Check(GetActiveWindow()==game && !window(shown)->assistant && IsWindowVisible(shown),"pad detail starts passive");
     map.Enqueue(input("ToggleGuideFocus")); tick(50);
     Check(GetActiveWindow()==shown,"left stick focuses a passive guide");
+    map.Enqueue(input("OpenRouteMenu")); tick(50);
+    Check(GetActiveWindow()==shown && window(shown)->detail.status==L"当前没有活动路线。",
+        "short Y acknowledges unavailable route on standalone card");
+    rejectReturn=true;
+    map.Enqueue(input("Back")); tick(600);
+    Check(GetActiveWindow()==shown && IsWindowVisible(shown),"denied return keeps interactive card");
+    rejectReturn=false;
+    delayedGame=nullptr;
     map.Enqueue(input("Back")); tick(55);
     Check(GetActiveWindow()==game && IsWindowVisible(shown),"back leaves the card visible");
     map.Enqueue(input("CloseGuide")); tick(65);
     Check(!IsWindow(shown) && GetActiveWindow()==game && WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT,
         "close passive guide without desktop");
+    Check(map.Enqueue(viaPad),"second controller choice");
+    tick(60);
+    delayedGame=game;
+    rejectReturn=true;
+    map.Enqueue(input("Accept")); tick(500);
+    const auto retained=GetActiveWindow();
+    Check(retained!=game && IsWindowVisible(retained) &&
+        DrawItemBase::VisibleGuideWindow().value("hwnd",uint64_t{})==reinterpret_cast<uintptr_t>(retained) &&
+        window(retained)->pad,"refused handoff preserves the selected foreground card");
+    map.Enqueue(input("Back")); tick(20);
+    auto unrelated=CreateWindowExW(0,L"STATIC",L"Other",WS_POPUP|WS_VISIBLE,0,0,120,120,nullptr,nullptr,nullptr,nullptr);
+    SetActiveWindow(unrelated);
+    rejectReturn=false;
+    delayedGame=nullptr;
+    tick(450);
+    Check(GetActiveWindow()==unrelated && !IsWindow(retained) && DrawItemBase::VisibleGuideWindow().empty(),
+        "never pull focus back after switching applications");
+    DestroyWindow(unrelated);
+    SetActiveWindow(game);
     relay.Switch([&](const Json& event) {
         if (event.at("type")=="markerCompletionChanged") ++updates;
         if (!native.Enqueue(event)) requests.Capture(event);

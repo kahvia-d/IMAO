@@ -63,9 +63,43 @@ struct Canvas {
     }
     ~Canvas() { SelectObject(dc, original); DeleteObject(surface); DeleteDC(dc); }
     Canvas(const Canvas&) = delete;
+    // Only the four corners need fractional coverage. The DIB is top-down
+    // BGRX. Flush GDI before touching its pixels; respect the scrolling clip.
+    void Corners(RECT r, int radius, COLORREF color, bool outside=false) {
+        RECT clip{}, bounds{0,0,w,h};
+        if (!GetClipBox(dc,&clip) || !IntersectRect(&clip,&bounds,&clip) || !IntersectRect(&clip,&r,&clip)) return;
+        GdiFlush();
+        auto tint=[&](int x,int y,int n) {
+            if (!n || x<clip.left || y<clip.top || x>=clip.right || y>=clip.bottom) return;
+            auto* p=static_cast<BYTE*>(bits)+4*(y*w+x);
+            auto mix=[&](int old,int next){ return BYTE((old*(64-n)+next*n+32)/64); };
+            p[0]=mix(p[0],GetBValue(color));
+            p[1]=mix(p[1],GetGValue(color));
+            p[2]=mix(p[2],GetRValue(color));
+        };
+        const int rr=radius*radius*256;
+        for (int j=0;j<radius;++j) for (int i=0;i<radius;++i) {
+            int n=0;
+            for (int y=j*16+1;y<j*16+16;y+=2)
+                for (int x=i*16+1;x<i*16+16;x+=2) n+=x*x+y*y<=rr;
+            if (outside) n=64-n;
+            const int l=r.left+radius-1-i, t=r.top+radius-1-j;
+            const int right=r.right-radius+i, bottom=r.bottom-radius+j;
+            tint(l,t,n); tint(right,t,n);
+            tint(l,bottom,n); tint(right,bottom,n);
+        }
+    }
     void Box(RECT r, COLORREF color, int radius = 0) {
-        SetDCBrushColor(dc, color);
-        RoundRect(dc, r.left, r.top, r.right+1, r.bottom+1, radius*2, radius*2);
+        radius=std::min<int>({radius,int(r.right-r.left)/2,int(r.bottom-r.top)/2});
+        if (radius<0) return;
+        SetDCBrushColor(dc,color);
+        const auto brush=static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+        auto fill=[&](RECT area){ FillRect(dc,&area,brush); };
+        fill({r.left,r.top+radius,r.right,r.bottom-radius});
+        if (!radius) return;
+        fill({r.left+radius,r.top,r.right-radius,r.top+radius});
+        fill({r.left+radius,r.bottom-radius,r.right-radius,r.bottom});
+        Corners(r,radius,color);
     }
     void Label(RECT r, const std::wstring& value, int px, COLORREF color, bool bold = false, bool center = false) {
         if (value.empty()) return;

@@ -11,6 +11,8 @@ internal sealed partial class GameToolsWindow
     [ThreadStatic] private static GameToolsWindow? active;
     private readonly Dictionary<string,nint> images = new(StringComparer.OrdinalIgnoreCase);
     private nint imaging, edit, editFont, backgroundBrush;
+    private int iconPixels;
+    private bool reportedShapeFailure;
     private double scale = 1;
     private int width, height, fontPixels, hover = -1;
     private string? pressed;
@@ -292,10 +294,22 @@ internal sealed partial class GameToolsWindow
         var oldFont=SelectObject(dc,GetStockObject(17));
         SelectObject(dc,GetStockObject(8)); SelectObject(dc,GetStockObject(18)); SetBkMode(dc,1);
         const uint gold=0xe5c17b, ink=0xf2f3f5, dim=0x9baec2, canvas=0x090c12, card=0x171f2e;
-        void Box(Slot r,uint color,int radius=0)
+        void Box(Slot r,uint color,int radius=0,int inset=0)
         {
+            // Quantize the outer bounds once. Both sides use the same physical
+            // border width even at fractional DPI or a custom game UI scale.
+            int border=inset>0?Math.Max(1,S(inset)):0;
+            int x=S(r.X)+border,y=S(r.Y)+border,end=S(r.End)-border,bottom=S(r.Bottom)-border;
+            if (end<=x || bottom<=y) return;
+            int round=Math.Min(S(radius)-border,Math.Min(end-x,bottom-y)/2);
+            if (round>0)
+            {
+                if (SmoothBox(dc,x,y,end,bottom,round,color)) return;
+                if (!reportedShapeFailure) core.ReportGamepadDiagnostic("game-tools-smoothing-unavailable");
+                reportedShapeFailure=true;
+            }
             SetDCBrushColor(dc,Color(color));
-            RoundRect(dc,S(r.X),S(r.Y),S(r.End)+1,S(r.Bottom)+1,S(radius)*2,S(radius)*2);
+            RoundRect(dc,x,y,end+1,bottom+1,Math.Max(0,round*2),Math.Max(0,round*2));
         }
         void Text(string value,Slot area,int size,uint color,bool center=false,bool bold=false,bool wrap=false)
         {
@@ -316,7 +330,7 @@ internal sealed partial class GameToolsWindow
         {
             Box(r,active?gold:0x677283u,4);
             if (active) Text("✓",r,15,canvas,true,true);
-            else Box(Inset(r,1),canvas,3);
+            else Box(r,canvas,4,1);
         }
         void EditBox(Slot r,bool focus)
         {
@@ -337,11 +351,11 @@ internal sealed partial class GameToolsWindow
                 item && e.Active?0x1d222cu:Page is "home" or "route" || item ? 0x111721u:card;
             uint color=!e.Enabled?0x747c89u:bright?canvas:ink;
             Box(r,focus?gold:hot?0x536378u:0x202a3bu,item?12:9);
-            Box(Inset(r,focus?2:1),fill,item?11:8);
+            Box(r,fill,item?12:9,focus?2:1);
             if (bright && focus)
             {
-                Box(Inset(r,2),canvas,7);
-                Box(Inset(r,3),fill,6);
+                Box(r,canvas,9,2);
+                Box(r,fill,9,3);
             }
             if (item)
             {
@@ -424,11 +438,15 @@ internal sealed partial class GameToolsWindow
                 int y=item.Bottom+84<=LogicalHeight?item.Bottom+3:Math.Max(4,item.Y-84);
                 var box=new Slot(x,y,w,80);
                 Box(box,0x586578,8);
-                Box(Inset(box,1),0x222c3c,7);
+                Box(box,0x222c3c,8,1);
                 Text(detail,Inset(box,9),14,ink,wrap:true);
             }
             if (IsAnimating && GetClientRect(Handle,out var area))
+            {
+                int mode=SetStretchBltMode(target,4);
                 StretchBlt(target,0,0,area.Right,area.Bottom,dc,0,0,width,height,0xcc0020);
+                if (mode!=0) SetStretchBltMode(target,mode);
+            }
             else BitBlt(target,0,0,width,height,dc,0,0,0xcc0020);
         }
         finally
@@ -445,21 +463,85 @@ internal sealed partial class GameToolsWindow
     [DllImport("gdi32.dll")] private static extern int IntersectClipRect(nint dc,int x,int y,int end,int bottom);
     [DllImport("gdi32.dll")] private static extern bool StretchBlt(nint dest,int x,int y,int w,int h,nint source,int sx,int sy,int sw,int sh,uint op);
 
+    [DllImport("gdi32.dll")] private static extern int SetStretchBltMode(nint dc,int mode);
+    [DllImport("gdi32.dll")] private static extern int GetClipBox(nint dc,out Rect area);
+    [DllImport("gdiplus.dll")] private static extern int GdipSetClipRectI(nint g,int x,int y,int w,int h,int mode);
+    [DllImport("gdiplus.dll")] private static extern int GdipSetSmoothingMode(nint g,int mode);
+    [DllImport("gdiplus.dll")] private static extern int GdipSetPixelOffsetMode(nint g,int mode);
+    [DllImport("gdiplus.dll")] private static extern int GdipCreatePath(int mode,out nint path);
+    [DllImport("gdiplus.dll")] private static extern int GdipAddPathArcI(nint path,int x,int y,int w,int h,float start,float sweep);
+    [DllImport("gdiplus.dll")] private static extern int GdipClosePathFigure(nint path);
+    [DllImport("gdiplus.dll")] private static extern int GdipCreateSolidFill(uint argb,out nint brush);
+    [DllImport("gdiplus.dll")] private static extern int GdipFillPath(nint g,nint brush,nint path);
+    [DllImport("gdiplus.dll")] private static extern int GdipDeletePath(nint path);
+    [DllImport("gdiplus.dll")] private static extern int GdipDeleteBrush(nint brush);
+    [DllImport("gdiplus.dll")] private static extern int GdipCreateBitmapFromScan0(int w,int h,int stride,int format,nint data,out nint image);
+    [DllImport("gdiplus.dll")] private static extern int GdipGetImageGraphicsContext(nint image,out nint g);
+    [DllImport("gdiplus.dll")] private static extern int GdipSetInterpolationMode(nint g,int mode);
+
+    private bool ImagingReady()
+    {
+        if (imaging!=0) return true;
+        Startup input=new() { Version=1 };
+        return GdiplusStartup(out imaging,ref input,0)==0;
+    }
+    private static bool Clip(nint dc,nint g) => GetClipBox(dc,out Rect r)!=0 &&
+        GdipSetClipRectI(g,r.X,r.Y,r.Right-r.X,r.Bottom-r.Y,0)==0;
+
+    private bool SmoothBox(nint dc,int x,int y,int end,int bottom,int radius,uint rgb)
+    {
+        if (!ImagingReady() || GdipCreateFromHDC(dc,out var g)!=0) return false;
+        nint path=0,brush=0;
+        try
+        {
+            int d=radius*2;
+            return Clip(dc,g) && GdipSetSmoothingMode(g,4)==0 && GdipSetPixelOffsetMode(g,4)==0 &&
+                GdipCreatePath(0,out path)==0 && GdipCreateSolidFill(rgb|0xff000000,out brush)==0 &&
+                GdipAddPathArcI(path,x,y,d,d,180,90)==0 && GdipAddPathArcI(path,end-d,y,d,d,270,90)==0 &&
+                GdipAddPathArcI(path,end-d,bottom-d,d,d,0,90)==0 && GdipAddPathArcI(path,x,bottom-d,d,d,90,90)==0 &&
+                GdipClosePathFigure(path)==0 && GdipFillPath(g,brush,path)==0;
+        }
+        finally
+        {
+            if (brush!=0) GdipDeleteBrush(brush);
+            if (path!=0) GdipDeletePath(path);
+            GdipDeleteGraphics(g);
+        }
+    }
+    // Keep only the destination pixels, never the full decoded source or a file lock.
+    private static nint Thumbnail(string path,int size)
+    {
+        if (GdipLoadImageFromFile(path,out var source)!=0) return 0;
+        nint image=0,g=0;
+        bool ok=false;
+        try
+        {
+            const int pargb32=0xe200b;
+            ok=GdipCreateBitmapFromScan0(size,size,0,pargb32,0,out image)==0 &&
+                GdipGetImageGraphicsContext(image,out g)==0 && GdipSetInterpolationMode(g,7)==0 &&
+                GdipSetPixelOffsetMode(g,4)==0 && GdipDrawImageRectI(g,source,0,0,size,size)==0;
+            return ok?image:0;
+        }
+        finally
+        {
+            if (g!=0) GdipDeleteGraphics(g);
+            if (!ok && image!=0) GdipDisposeImage(image);
+            GdipDisposeImage(source);
+        }
+    }
     private bool Icon(nint dc,string path,int x,int y,int size)
     {
-        if (imaging==0)
-        {
-            Startup input=new() { Version=1 };
-            if (GdiplusStartup(out imaging,ref input,0)!=0) return false;
-        }
+        if (!ImagingReady()) return false;
+        if (iconPixels!=S(size)) { ReleaseImages(); iconPixels=S(size); }
         if (!images.TryGetValue(path,out var image))
         {
-            if (images.Count>=80) ReleaseImages();
-            if (GdipLoadImageFromFile(path,out image)!=0) { core.ReportGamepadDiagnostic("game-tools-icon-unavailable");image=0; }
+            if (images.Count>=80 || (images.Count+1L)*iconPixels*iconPixels*4>2*1024*1024) ReleaseImages();
+            image=Thumbnail(path,iconPixels);
+            if (image==0) core.ReportGamepadDiagnostic("game-tools-icon-unavailable");
             images[path]=image;
         }
         if (image==0 || GdipCreateFromHDC(dc,out var graphics)!=0) return false;
-        try { return GdipDrawImageRectI(graphics,image,x,y,S(size),S(size))==0; }
+        try { return Clip(dc,graphics) && GdipDrawImageRectI(graphics,image,x,y,iconPixels,iconPixels)==0; }
         finally { GdipDeleteGraphics(graphics); }
     }
 

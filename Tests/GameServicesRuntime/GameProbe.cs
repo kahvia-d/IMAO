@@ -39,6 +39,13 @@ internal sealed partial class GameToolsWindow
         SelectObject(target,old);
         byte[] pixels=new byte[width*height*4];
         Check(GetBitmapBits(image,pixels.Length,pixels)==pixels.Length,"window capture");
+        if (destination.EndsWith("game-home.bmp") && width==800)
+        {
+            var colors=new HashSet<int>();
+            for (int y=90;y<113;y++) for (int x=23;x<46;x++)
+                colors.Add(BitConverter.ToInt32(pixels,(y*width+x)*4)&0xffffff);
+            Check(colors.Count>=12,$"home focus ring has fractional corner coverage, colors={colors.Count}, fallback={reportedShapeFailure}");
+        }
         using var file=new BinaryWriter(File.Create(destination));
         file.Write((ushort)0x4d42);file.Write(pixels.Length+54);file.Write(0);file.Write(54);
         file.Write(40);file.Write(width);file.Write(-height);file.Write((ushort)1);file.Write((ushort)32);
@@ -96,6 +103,19 @@ internal sealed partial class GameToolsWindow
             var fake=CreateWindowExW(0,"STATIC","Map",0x90000000,0,0,2560,1440,0,0,0,0);
             Check(fake!=0,"test game window");
             var core=new CoreHostService();
+            using (var idlePump=new GameServicePump(core))
+            {
+                const System.Reflection.BindingFlags local =
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                var pending=typeof(GameServicePump).GetField("reclaimPending",local)!;
+                var reclaim=typeof(GameServicePump).GetMethod("ReclaimIdleBuffers",local)!;
+                pending.SetValue(idlePump,true);
+                idlePump.ObserveActivity(8000);
+                reclaim.Invoke(idlePump,[9200L]);
+                Check((bool)pending.GetValue(idlePump)!,"retain deferred cleanup while a guide is active");
+                reclaim.Invoke(idlePump,[9700L]);
+                Check(!(bool)pending.GetValue(idlePump)!,"finish one deferred cleanup after guide input stops");
+            }
             using var filters=new FilterSelectionService(core);
             Check(filters.Rows.Count>10,"loaded installed catalog");
             var first=filters.Rows.First(); var second=filters.Rows.Skip(1).First();
