@@ -14,6 +14,28 @@ internal sealed partial class GameToolsWindow
     private double scale = 1;
     private int width, height, fontPixels, hover = -1;
     private string? pressed;
+    private bool tooltip;
+    private bool HasTooltip(int hit) => Filtering && hit>=0 && hit<entries.Count &&
+        (entries[hit].Key=="gapFill" || groupPage.Length==0 && hit>=gridStart);
+    private string TooltipText => !tooltip || !HasTooltip(hover) ? "" :
+        entries[hover].Key=="gapFill" ? GameToolPages.GapFillDescription : byId[visibleIds[hover-gridStart]].Detail;
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseTracking { public uint Size,Flags; public nint Window; public uint Delay; }
+    [DllImport("user32.dll",ExactSpelling=true)] private static extern bool TrackMouseEvent(ref MouseTracking data);
+    private void ClearHover() { hover=-1; tooltip=false; }
+    private void Hover(int hit)
+    {
+        if (hover==hit) return;
+        hover=hit;
+        tooltip=false;
+        var tracking=new MouseTracking
+        {
+            Size=(uint)Marshal.SizeOf<MouseTracking>(), Window=Handle,
+            Flags=HasTooltip(hit)?3u:2u, Delay=450
+        };
+        if (!TrackMouseEvent(ref tracking)) core.ReportGamepadDiagnostic("game-tools-hover-failed");
+        Draw();
+    }
     private bool syncing;
     private Rect position;
     private int S(int value) => (int)Math.Round(value*scale);
@@ -36,7 +58,7 @@ internal sealed partial class GameToolsWindow
     public void Close()
     {
         if (IsClosed) return;
-        filters.Changed -= FilterChanged;
+        if (loaded is not null) loaded.Changed -= FilterChanged;
         var old = Handle;
         Handle = 0;
         active = null;
@@ -173,7 +195,7 @@ internal sealed partial class GameToolsWindow
     private void Wheel(int direction)
     {
         scroll=Math.Clamp(scroll+direction*(Filtering && groupPage.Length==0?96:48),0,maxScroll);
-        hover=-1; pressed=null;
+        ClearHover(); pressed=null;
         PlaceEditor();
         Draw();
     }
@@ -203,10 +225,20 @@ internal sealed partial class GameToolsWindow
                     else self.name=self.EditText();
                     return 0;
                 case 0x200:
-                    var hit=self.Hit(l);
-                    if (self.hover!=hit) { self.hover=hit; self.Draw(); }
+                    self.Hover(self.Hit(l));
                     return 0;
+                case 0x2a1: // WM_MOUSEHOVER
+                    if (self.HasTooltip(self.hover) && self.Hit(l)==self.hover)
+                    {
+                        self.tooltip=true;
+                        self.Draw();
+                    }
+                    return 0;
+                case 0x2a3: // WM_MOUSELEAVE
+                    self.ClearHover(); self.Draw(); return 0;
                 case 0x201:
+                    self.usingPad=false;
+                    self.ClearHover();
                     SetFocus(h);
                     if (self.Hit(l)==-4 && self.CanInteract) { self.ActivateEditor(); return 0; }
                     self.pressed=self.At(self.Hit(l));
@@ -290,7 +322,7 @@ internal sealed partial class GameToolsWindow
         {
             Box(r,0x181f2c,6);
             if (!IsWindowVisible(edit))
-                Text(Filtering?"搜索点位或材料名称":"手绘路线名称",Pad(r,10),14,dim);
+                Text(Filtering?SearchHint:"手绘路线名称",Pad(r,10),14,dim);
             Box(new(r.X+2,r.Bottom-2,r.W-4,2),focus?gold:0x596372u);
         }
         void Button(int i,Slot r)
@@ -361,8 +393,8 @@ internal sealed partial class GameToolsWindow
                     if (c.Accent) Box(Inset(r,3),0x30291e,13);
                     if (c.Icon is {Length:>0} path && Icon(dc,path,S(r.X),S(r.Y+1),22))
                         r=r with {X=r.X+25,W=r.W-25};
-                    bool pending=Filtering && c.Size==13 && !c.Accent && (filters.HasSaveError || filters.IsSyncPending);
-                    Text(c.Text,r,c.Size,c.Accent || pending?gold:c.Size<=13?dim:ink,c.Accent,c.Accent,!pinned && r.H>30);
+                    bool pending=Filtering && c.Size==13 && !c.Accent && (filters.HasSaveError || filters.IsSyncPending) && c.Text==filters.Message;
+                    Text(c.Text,r,c.Size,c.Accent || pending?gold:c.Size<=13?dim:ink,c.Accent,c.Accent,r.H>32 || !pinned && r.H>30);
                 }
                 if (editor.W>0 && !Filtering && !pinned) EditBox(Visible(editor),false);
                 if (!pinned) SelectClipRgn(dc,0);
@@ -375,11 +407,26 @@ internal sealed partial class GameToolsWindow
                 Box(new(LogicalWidth-11,clipTop+(track-thumb)*scroll/maxScroll,3,thumb),0x627087,2);
             }
             string hint=notice.Length>0 ? notice : prompt!=null?"左摇杆选择 · A 确认 · B 取消":
-                Filtering && groupPage.Length>0?"左摇杆选择 · A 确认 · B 收起":
-                Filtering && state.GapFillModeEnabled?"查漏补缺点位取自 B 站 UP 主又肝又氪ya，欢迎大家关注催更。":
+                Filtering && groupPage.Length>0?filters.L("左摇杆选择 · A 确认 · B 收起","Move · A confirm · B close"):
+                Filtering && usingPad?FilterHint:
+                Filtering && filters.English && !state.GapFillModeEnabled?"Changes save automatically · Move · A confirm · B back":
                 Page!="route"?GameToolPages.Hint(Page):state.Computing?"正在计算路线，请稍候…":
                 !string.IsNullOrWhiteSpace(state.Message)?state.Message:"左摇杆选择 · A 确认 · B 返回上一级";
-            Text(ButtonsForDevice(hint),new(19,LogicalHeight-43,LogicalWidth-38,31),14,notice.Length>0?gold:dim);
+            bool authored=notice.Length==0 && !(Page=="route" && prompt==null && !string.IsNullOrWhiteSpace(state.Message));
+            var footer=authored?ButtonsForDevice(hint):hint;
+            bool wrapped=Units(footer,14)>LogicalWidth-38;
+            Text(footer,new(19,LogicalHeight-44,LogicalWidth-38,40),wrapped?12:14,notice.Length>0?gold:dim,wrap:wrapped);
+            if (TooltipText is { Length:>0 } detail)
+            {
+                var item=Visible(slots[hover]);
+                int w=Math.Min(Math.Min(LogicalWidth-38,460), Math.Max(160,detail.Split('\n').Max(line=>Units(line,14))+28));
+                int x=Math.Clamp(item.X+26,19,LogicalWidth-w-19);
+                int y=item.Bottom+84<=LogicalHeight?item.Bottom+3:Math.Max(4,item.Y-84);
+                var box=new Slot(x,y,w,80);
+                Box(box,0x586578,8);
+                Box(Inset(box,1),0x222c3c,7);
+                Text(detail,Inset(box,9),14,ink,wrap:true);
+            }
             if (IsAnimating && GetClientRect(Handle,out var area))
                 StretchBlt(target,0,0,area.Right,area.Bottom,dc,0,0,width,height,0xcc0020);
             else BitBlt(target,0,0,width,height,dc,0,0,0xcc0020);

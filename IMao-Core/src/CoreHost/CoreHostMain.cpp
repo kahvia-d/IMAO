@@ -1056,6 +1056,10 @@ class BackgroundWorker {
                 if (pad && type == "serviceToggle") {
                     if (!stopping) tray.ToggleFromPad(command.value("canStart", false));
                     SendAck(*events, command, !stopping, "启停探索");
+                } else if (pad && type == "servicePadLayout") {
+                    const bool valid = !stopping && command.contains("playStation") &&
+                        command.at("playStation").is_boolean() && native->Enqueue(command);
+                    SendAck(*events, command, valid, "手柄按键布局");
                 } else if (pad && type == "serviceGuide") {
                     const auto current = ReadGamepadContext().data;
                     const bool valid = !stopping && current.at("profileId") == command.at("profileId") &&

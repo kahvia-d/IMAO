@@ -137,6 +137,11 @@ internal sealed class BackgroundServices
         var input = new BackgroundPad();
         Task dispatch = Task.CompletedTask;
         long nextScan = 0;
+        // User configuration is stable throughout this handoff. Only the
+        // active controller family can change without restoring the shell.
+        var configured = core.Configuration.GamepadButtonLayout;
+        Task<GamepadButtonLayout?>? layout = null;
+        long retryLayout = 0;
         WaitHandle[] signals = [stop.Token.WaitHandle,pump.Ready];
         while (!stop.IsCancellationRequested)
         {
@@ -146,10 +151,19 @@ internal sealed class BackgroundServices
             {
                 var sample = selection.Read(devices);
                 pump.DetectedLayout = selection.Device?.Layout ?? GamepadButtonLayout.Xbox;
+                var current = configured == GamepadButtonLayout.Auto ? pump.DetectedLayout : configured;
+                if (layout == null || (layout.IsCompletedSuccessfully && layout.Result != current &&
+                    (layout.Result != null || now >= retryLayout)))
+                {
+                    layout = SetLayoutAsync(current);
+                    retryLayout = now + 1500;
+                }
                 nextScan = now + (selection.Handle < 0 ? 1500 : 16);
                 var snapshot = state;
                 var context = snapshot != null && now - snapshot.At < 1200 ? snapshot.Context : default;
                 var active = unchecked((ulong)GetForegroundWindow().ToInt64());
+                if (!sample.Neutral || context.ValueKind==JsonValueKind.Object && context.TryGetProperty("nativeGuide",out _))
+                    pump.ObserveActivity(now);
                 if (pump.Open) pump.Run(sample:sample);
                 var result = input.Observe(sample, pump.Open ? default : context, active, now);
                 if (result.Toggle)
@@ -174,8 +188,21 @@ internal sealed class BackgroundServices
             var sleep = devices == null ? 200 : (int)Math.Clamp(nextScan-Environment.TickCount64,1,50);
             WaitHandle.WaitAny(signals,pump.Open ? Math.Min(sleep,10) : sleep);
         }
-        pump.Finish(dispatch,Messages);
+        pump.Finish(layout == null ? dispatch : Task.WhenAll(dispatch, layout), Messages);
     }
+    private async Task<GamepadButtonLayout?> SetLayoutAsync(GamepadButtonLayout layout)
+    {
+        try
+        {
+            await core.SendServiceCommandAsync("servicePadLayout",
+                new() { ["playStation"] = layout == GamepadButtonLayout.PlayStation }, stop.Token);
+            return layout;
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Exception ex) { core.ReportGamepadDiagnostic("background-layout-failed", ex.GetType().Name); }
+        return null;
+    }
+
     private async Task ToggleAsync(bool canStart)
     {
         try { await core.SendServiceCommandAsync("serviceToggle",new() { ["canStart"]=canStart },stop.Token); }

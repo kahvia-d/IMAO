@@ -7,16 +7,19 @@ namespace IMao_WinUI.Services;
 internal sealed partial class GameToolsWindow : IMapToolsSurface
 {
     private readonly SynchronizationContext? owner=SynchronizationContext.Current;
+    internal void RefreshPadHints() { if (!IsClosed) Render(); }
     private string ButtonsForDevice(string text)
     {
         var layout=core.Configuration.GamepadButtonLayout;
         if (layout==GamepadButtonLayout.Auto && owner is GameServicePump pump) layout=pump.DetectedLayout;
         return GamepadLabels.Format(text,layout);
     }
-    private readonly FilterSelectionService filters;
+    private readonly Func<FilterSelectionService> loadFilters;
+    private FilterSelectionService? loaded;
+    private FilterSelectionService filters => loaded ?? throw new InvalidOperationException("筛选目录尚未初始化");
     private readonly CoreHostService core;
     private readonly Func<string, Task> command;
-    private readonly Dictionary<string, FilterSelectionRow> byId;
+    private Dictionary<string, FilterSelectionRow> byId = [];
     private RoutePlanningState state;
     private List<ToolEntry> entries = [];
     private List<string> visibleIds = [];
@@ -24,6 +27,10 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
     private string mode = "", groupPage = "", query = "", name = "", title = "", subtitle = "", notice = "", loan = "";
     private bool selectedOnly, busy, returnFailed;
     private int selected, columns=1, gridStart;
+    private string gridReturn="categories";
+    private bool usingPad;
+    private string FilterHint => filters.GamepadHint(groupPage.Length==0 && selected>=gridStart ? selected-gridStart : -1,visibleIds.Count);
+    private string SearchHint => mode is "characters" or "weapons" ? filters.PresetSearch : filters.ItemSearch;
     private bool Filtering => Page=="filter" && !returnFailed && prompt==null && CanvasTool=="pan";
     private TaskCompletionSource<bool?>? prompt;
     private bool farmQuestion;
@@ -40,16 +47,15 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
     public long SelectionVersion { get; private set; }
 
     internal GameToolsWindow(FilterSelectionService filters, CoreHostService core, Func<string,Task> command, string page)
+        : this(()=>filters,core,command,page) { }
+    internal GameToolsWindow(Func<FilterSelectionService> loadFilters, CoreHostService core, Func<string,Task> command, string page)
     {
-        this.filters = filters;
+        this.loadFilters = loadFilters;
         this.core = core;
         this.command = command;
         state = core.RoutePlanning;
-        byId = filters.Rows.ToDictionary(r => r.Id, StringComparer.Ordinal);
-        category = filters.Catalog.Categories.FirstOrDefault(g => g.Name=="收集物");
         Page = page;
         CreatePanel();
-        filters.Changed += FilterChanged;
     }
 
     private void FilterChanged(object? sender, EventArgs e)
@@ -103,6 +109,7 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
     private void Render(bool reset = false)
     {
         if (IsClosed) return;
+        ClearHover();
         var before = entries.ElementAtOrDefault(selected)?.Key;
         entries = [];
         if (prompt != null)
@@ -152,7 +159,15 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
     };
     private void RenderFilter()
     {
-        title = GameToolPages.Title("filter");
+        if (loaded is null)
+        {
+            var selection=loadFilters();
+            byId=selection.Rows.ToDictionary(r=>r.Id,StringComparer.Ordinal);
+            category=selection.Catalog.Categories.FirstOrDefault(g=>g.Name=="收集物");
+            loaded=selection;
+            selection.Changed+=FilterChanged;
+        }
+        title = filters.L(GameToolPages.Title("filter"),"Point filter");
         var isPreset = mode is "characters" or "weapons";
         var text = query.Trim();
         var groups = isPreset ? Groups(mode).Where(g => g.Matches(text)).ToArray() : [];
@@ -162,26 +177,26 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
             (category.Name.Contains(text,StringComparison.OrdinalIgnoreCase) ||
              category.Acronym.Contains(text,StringComparison.OrdinalIgnoreCase));
         visibleIds = items.Where(i => (preset || i.Matches(text)) && (!selectedOnly || byId[i.Id].IsEnabled)).Select(i => i.Id).ToList();
-        subtitle = $"已选 {filters.Rows.Count(r => r.IsEnabled)} / {filters.Rows.Count} 类 · 当前 {visibleIds.Count} 类";
-        string label = mode switch { "characters" => "角色预设", "weapons" => "武器预设", _ => category?.Name ?? "全部类型" };
+        subtitle = filters.Summary(visibleIds.Count);
+        string label = mode switch { "characters" => filters.Characters, "weapons" => filters.Weapons, _ => category==null ? filters.AllCategories : filters.CategoryLabel(category.Name) };
         entries.Add(new("categories",label));
-        if (isPreset) entries.Add(new("preset",category?.Name ?? "无匹配预设","",groups.Length > 0,false,category?.IconPath));
-        entries.Add(new("selected","仅看已选","",true,selectedOnly));
-        entries.Add(new("gapFill",state.GapFillModeEnabled ? "查漏补缺：开" : "查漏补缺：关","",true,state.GapFillModeEnabled));
-        entries.Add(new("enable","全选当前结果","",visibleIds.Count > 0));
-        entries.Add(new("disable","取消当前结果","",visibleIds.Count > 0));
-        if (filters.CatalogWarning.Length > 0) entries.Add(new("warning","目录提示"));
-        if (filters.IsSyncPending && !filters.IsSynchronizing) entries.Add(new("retry","重试同步"));
-        entries.Add(new("search","搜索点位或材料名称"));
+        if (isPreset) entries.Add(new("preset",category?.Name ?? filters.L("无匹配预设","No matches"),"",groups.Length > 0,false,category?.IconPath));
+        entries.Add(new("selected",filters.SelectedOnly,"",true,selectedOnly));
+        entries.Add(new("gapFill",state.GapFillModeEnabled ? filters.L("查漏补缺：开","Gap fill on") : filters.L("查漏补缺：关","Gap fill off"),"",true,state.GapFillModeEnabled));
+        entries.Add(new("enable",filters.EnableResults,"",visibleIds.Any(id=>!byId[id].IsEnabled)));
+        entries.Add(new("disable",filters.DisableResults,"",visibleIds.Any(id=>byId[id].IsEnabled)));
+        if (filters.CatalogWarning.Length > 0) entries.Add(new("warning",filters.L("目录提示","Catalog")));
+        if (filters.IsSyncPending && !filters.IsSynchronizing) entries.Add(new("retry",filters.L("重试同步","Retry sync")));
+        entries.Add(new("search",SearchHint));
         if (query.Length > 0) entries.Add(new("clear-search","×"));
         gridStart = entries.Count;
         if (groupPage=="categories")
         {
-            entries.Add(new("all","全部类型","",true,category==null && !isPreset));
+            entries.Add(new("all",filters.AllCategories,"",true,category==null && !isPreset));
             foreach (var group in Groups("categories"))
-                entries.Add(new("group:"+group.Key,group.Name,"",true,category==group));
-            entries.Add(new("characters","角色预设","",true,mode=="characters"));
-            entries.Add(new("weapons","武器预设","",true,mode=="weapons"));
+                entries.Add(new("group:"+group.Key,filters.CategoryLabel(group.Name),"",true,category==group));
+            if (filters.Catalog.CharacterGroups.Count>0) entries.Add(new("characters",filters.Characters,"",true,mode=="characters"));
+            if (filters.Catalog.WeaponGroups.Count>0) entries.Add(new("weapons",filters.Weapons,"",true,mode=="weapons"));
         }
         else if (groupPage=="preset")
         {
@@ -222,9 +237,13 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
             if (selected>=gridStart)
             {
                 int next=selected+delta*(action is GamepadAction.Left or GamepadAction.Right ? 1 : columns);
-                return next<gridStart ? 0 : next;
+                return next<gridStart ? Math.Max(0,entries.FindIndex(e=>e.Key==gridReturn && e.Enabled)) : next;
             }
-            if (action==GamepadAction.Down && entries.Count>gridStart) return gridStart;
+            if (action==GamepadAction.Down && entries.Count>gridStart)
+            {
+                gridReturn=entries[selected].Key;
+                return gridStart;
+            }
             var tools=Enumerable.Range(0,gridStart).Where(i=>entries[i].Enabled && entries[i].Key!="clear-search")
                 .OrderBy(i=>entries[i].Key=="search"?-1:i).ToList();
             return tools[Math.Clamp(tools.IndexOf(selected)+delta,0,tools.Count-1)];
@@ -241,6 +260,8 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
     public Task HandleGamepadAsync(GamepadAction action)
     {
         if (IsClosed || !CanInteract && prompt == null) return Task.CompletedTask;
+        usingPad=true;
+        ClearHover();
         if (GetFocus()==edit) SetFocus(Handle);
         switch (action)
         {
@@ -266,6 +287,7 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
         try
         {
             notice = "";
+            var picker=groupPage;
             switch (key)
             {
                 case "back" when groupPage.Length>0: groupPage=""; break;
@@ -297,8 +319,8 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
                     await command(key); return;
             }
             Render(key!="selected");
-            if (Filtering && groupPage.Length==0 && (key=="back" || key.StartsWith("group:")) && mode.Length>0)
-                Select(entries.FindIndex(e=>e.Key=="preset"));
+            if (Filtering && picker.Length>0 && groupPage.Length==0 && (key=="back" || key.StartsWith("group:") || key is "characters" or "weapons" or "all"))
+                Select(entries.FindIndex(e=>e.Key==picker));
         }
         catch (Exception error) { SetNotice("操作未完成，" + error.Message); core.ReportGamepadDiagnostic("game-tools-ui",error.GetType().Name); }
     }

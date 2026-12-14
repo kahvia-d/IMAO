@@ -200,6 +200,24 @@ int wmain(int argc,wchar_t** argv) try {
         measure("filter");
         PostMessageW(host,WM_CLOSE,0,0);
         ExpectService(wait([&](auto& s){return !s.registered && !IsWindow(host);}),"close filter");
+        // Keep the same process alive across idle intervals, as when a pad
+        // or auto-sync owns the worker. A full restart would hide retention.
+        for (int cycle=1;cycle<=3;++cycle) {
+            const auto until=GetTickCount64()+10200;
+            while (GetTickCount64()<until) { observe(); Sleep(40); }
+            measure(("idle"+std::to_string(cycle)).c_str());
+            if (cycle==3) break;
+            const auto opening=GetTickCount64();
+            worker.Tool(request);
+            ExpectService(wait([](auto& s){return s.interactive && s.page=="filter";}),
+                "idle reopen retains the last page in the same process");
+            std::cout<<"idle reopen ms="<<(GetTickCount64()-opening)<<std::endl;
+            host=reinterpret_cast<HWND>(bridge.Read(profileId).hostHwnd);
+            Sleep(150);
+            measure(("reopened"+std::to_string(cycle)).c_str());
+            PostMessageW(host,WM_CLOSE,0,0);
+            ExpectService(wait([&](auto& s){return !s.registered && !IsWindow(host);}),"idle cycle clean close");
+        }
         ExpectService(worker.CanRetire(GetTickCount64()+9000),"tool release enables idle exit");
         worker.Stop();
         ExpectService(WaitForSingleObject(child.get(),0)==WAIT_OBJECT_0,"owner process released");

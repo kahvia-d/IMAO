@@ -33,7 +33,6 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         await ShowResetDailyDialogAsync(route) == ContentDialogResult.Primary;
 
     private readonly Grid root = new() { Padding = new Thickness(18), RowSpacing = 10 };
-    private const string GapFillDescription = "仅显示当前筛选中已确认无法被探测仪发现的点位。查漏补缺点位取自B站up主：又肝又氪ya，欢迎大家关注催更。";
     private readonly Button gapFillButton;
     private readonly Grid body = new();
     private readonly ContentControl bodyHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
@@ -287,7 +286,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         gapFillButton.Content = next.GapFillModeEnabled ? "查漏补缺：开" : "查漏补缺：关";
         gapFillButton.Background = GamepadWindowChrome.Brush(next.GapFillModeEnabled ? "IMaoAccentBrush" : "IMaoSurfaceBrush", next.GapFillModeEnabled ? 0x63D8E8u : 0x19222Eu);
         gapFillButton.Foreground = GamepadWindowChrome.Brush(next.GapFillModeEnabled ? "IMaoCanvasBrush" : "IMaoTextBrush", next.GapFillModeEnabled ? 0x10151Du : 0xE7F0F7u);
-        ToolTipService.SetToolTip(gapFillButton, GapFillDescription);
+        ToolTipService.SetToolTip(gapFillButton, GameToolPages.GapFillDescription);
         filter.AdditionalStatus = !next.GapFillModeEnabled ? "" : !next.GapFillCatalogAvailable
             ? "查漏补缺名录不可用，已隐藏普通点位；可关闭此模式恢复显示。"
             : next.GapFillVisibleCount == 0 ? "当前筛选下没有已收录的查漏补缺点位" : "";

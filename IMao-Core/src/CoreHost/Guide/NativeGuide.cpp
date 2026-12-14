@@ -149,7 +149,7 @@ struct NativeGuide::State {
     uint64_t routeRevision=0;
     HWND game{};
     DWORD gamePid=0;
-    bool closing=false;
+    bool closing=false, playStation=false;
     State(HWND owner,Fallback f,std::function<Json()> c):
         owner(owner),fallback(std::move(f)),context(std::move(c)),jobs(owner) {}
 
@@ -203,8 +203,15 @@ struct NativeGuide::State {
     // list. Re-read fresh evidence before accepting another selection.
     void BackToList(bool menu=false) {
         if (!card || !list || !Focused() || !list->Current(context())) { Close(); return; }
-        if (menu) detailReturn=point;
-        else detailReturn=nullptr;
+        if (menu) {
+            // Y on a detail must not close it when no route is available.
+            if (!list->OpenMenu()) {
+                card->detail.status=list->window.notice;
+                card->Draw();
+                return;
+            }
+            detailReturn=point;
+        } else detailReturn=nullptr;
         jobs.Reset();
         ShowWindow(list->window.hwnd,SW_SHOWNOACTIVATE);
         list->Register();
@@ -215,8 +222,7 @@ struct NativeGuide::State {
         route=nullptr;
         ++interaction;
         if (focus.current()!=list->window.hwnd) { Close(); return; }
-        list->Refresh();
-        if (menu) list->Input("OpenRouteMenu");
+        if (!menu) list->Refresh();
     }
     void Finish() {
         if (card && list) {
@@ -287,14 +293,18 @@ struct NativeGuide::State {
         card->completed=point.value("completed",false);
         card->free=Text(point,"stopKind")=="free";
         card->pad=pad;
+        card->padLabels.playStation=playStation;
         card->detail.description=L"正在读取点位说明…";
         card->detail.status=L"正在加载";
         card->loading=true;
         card->Show(bounds);
         Register();
         if (fromList) {
-            Focus(card->hwnd,list->window.hwnd);
-            if (focus.current()!=card->hwnd) { Note("choice-detail-focus-denied"); Finish(); return; }
+            // Nearby controller selection opens the same passive card as a
+            // single target. Only RB assistant and mouse details take focus.
+            const auto destination=pad && !list->assistant?game:card->hwnd;
+            Focus(destination,list->window.hwnd);
+            if (focus.current()!=destination) { Note("choice-detail-focus-denied"); Finish(); return; }
             if (list->assistant) {
                 card->assistant=true;
                 ShowWindow(list->window.hwnd,SW_HIDE);
@@ -316,6 +326,7 @@ struct NativeGuide::State {
         if (!LiveGame()) return;
         list=std::make_unique<GameChoices>(event,++generation,targets,focus.current);
         if (!list->Current(current)) { DropList(false); return; }
+        list->window.padLabels.playStation=playStation;
         list->Read();
         RECT bounds{};
         Need(GetClientRect(game,&bounds)!=FALSE);
@@ -357,7 +368,7 @@ struct NativeGuide::State {
         } catch (...) {
             if (!Listing()) throw;
             list->StopRetry();
-            panel.notice=L"画面或点位已变化，操作未确认。请返回游戏重新选择。";
+            panel.Notice(L"画面或点位已变化，操作未确认。请返回游戏重新选择。");
             panel.Draw();
             Note("native-choices-command-rejected");
         }
@@ -508,12 +519,18 @@ struct NativeGuide::State {
         else if (op=="NextPage") Act(Action::Forward);
         else if (op=="ZoomIn" && card->expanded) card->Zoom(1.4);
         else if (op=="ZoomOut" && card->expanded) card->Zoom(1./1.4);
-        else if (op=="Up" || op=="ScrollUp") card->Scroll(0,-48);
-        else if (op=="Down" || op=="ScrollDown") card->Scroll(0,48);
-        else if (op=="Left" || op=="ScrollLeft") card->Scroll(-48,0);
-        else if (op=="Right" || op=="ScrollRight") card->Scroll(48,0);
+        else if (op=="Up" || op=="ScrollUp") card->ScrollPad(0,-90);
+        else if (op=="Down" || op=="ScrollDown") card->ScrollPad(0,90);
+        else if (op=="Left" || op=="ScrollLeft") card->ScrollPad(-80,0);
+        else if (op=="Right" || op=="ScrollRight") card->ScrollPad(80,0);
     }
     void Event(const Json& event) {
+        if (Text(event,"type")=="servicePadLayout") {
+            playStation=event.at("playStation").get<bool>();
+            if (card) { card->padLabels.playStation=playStation; card->Draw(); }
+            if (list) { list->window.padLabels.playStation=playStation; list->window.Draw(); }
+            return;
+        }
         if (Text(event,"type")=="serviceRouteGuide") {
             const auto target=Target(event);
             const auto current=context();
@@ -621,7 +638,7 @@ NativeGuide::NativeGuide(HWND owner,Fallback f,std::function<Json()> context,std
 NativeGuide::~NativeGuide() { state->Close(false); }
 bool NativeGuide::Enqueue(const Json& event) {
     const auto type=Text(event,"type");
-    if (!IsGuideRequest(event) && !IsChoice(event) && type!="serviceRouteGuide" && !type.starts_with("markerGuide") && type!="serviceGuide" &&
+    if (!IsGuideRequest(event) && !IsChoice(event) && type!="servicePadLayout" && type!="serviceRouteGuide" && !type.starts_with("markerGuide") && type!="serviceGuide" &&
         type!="markerProfileChanged" && type!="markerSelectionCleared" && !type.ends_with("CompletionChanged")) return false;
     std::scoped_lock lock(state->mutex);
     if (state->suspended || state->queue.size()>=128) return false;

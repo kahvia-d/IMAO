@@ -3,6 +3,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace guide {
 inline std::wstring Wide(const std::string& text) {
@@ -13,6 +14,32 @@ inline std::wstring Wide(const std::string& text) {
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), result.data(), count);
     return result;
 }
+// Only format authored controller prompts. A route name or a status from
+// the core may also contain a letter like A or X and must remain verbatim.
+struct PadButtons {
+    bool playStation=false;
+    std::wstring Format(std::wstring_view text) const {
+        if (!playStation) return std::wstring(text);
+        static constexpr std::pair<std::wstring_view,std::wstring_view> names[]={
+            {L"A",L"×"},{L"B",L"○"},{L"X",L"□"},{L"Y",L"△"},
+            {L"LB",L"L1"},{L"RB",L"R1"},{L"LT",L"L2"},{L"RT",L"R2"},{L"LS",L"L3"},{L"RS",L"R3"},
+            {L"Start",L"Options"},{L"Back",L"Share / Create"}
+        };
+        std::wstring result;
+        constexpr auto word=L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_";
+        for (size_t i=0;i<text.size();) {
+            const auto at=text.find_first_of(word,i);
+            result.append(text.substr(i,at-i));
+            if (at==text.npos) break;
+            i=text.find_first_not_of(word,at);
+            auto token=text.substr(at,i-at);
+            for (const auto& [key,glyph]:names)
+                if (key==token) { token=glyph; break; }
+            result.append(token);
+        }
+        return result;
+    }
+};
 struct Canvas {
     HDC dc;
     HBITMAP surface;

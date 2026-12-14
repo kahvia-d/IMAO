@@ -51,19 +51,19 @@ public sealed partial class FilterControl : UserControl
         CatalogNotice.Flyout.Closed += (_, _) => catalogNoticeOpen = false;
         FilterDescription.Text = L("按库街区分类查找点位，也可按角色、武器选择养成材料。勾选后自动保存。",
             "Browse categories or choose materials by character and weapon. Changes are saved automatically.");
-        SearchBox.PlaceholderText = L("搜索点位或材料名称", "Search points or materials");
+        SearchBox.PlaceholderText = selection.ItemSearch;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SearchBox, SearchBox.PlaceholderText);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(CategoryPicker, L("点位分类", "Map category"));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PresetPicker, L("角色或武器", "Character or weapon"));
-        SelectedOnly.Content = L("仅看已选", "Selected only");
-        SelectResults.Content = L("全选当前结果", "Select results");
-        ClearResults.Content = L("取消当前结果", "Clear results");
-        EmptyMessage.Text = L("没有符合条件的点位，请切换分类或修改搜索。", "No matching points. Change the category or search.");
+        SelectedOnly.Content = selection.SelectedOnly;
+        SelectResults.Content = selection.EnableResults;
+        ClearResults.Content = selection.DisableResults;
+        EmptyMessage.Text = selection.EmptyResults;
         var catalog = selection.Catalog;
-        var choices = new List<CategoryChoice> { new("all", L("全部类型", "All categories"), catalog.Items) };
-        choices.AddRange(catalog.Categories.Select(group => new CategoryChoice(group.Key, TranslateCategory(group.Name), group.Items)));
-        if (catalog.CharacterGroups.Count > 0) choices.Add(new("characters", L("角色养成", "Character materials"), Array.Empty<MapFilterItem>()));
-        if (catalog.WeaponGroups.Count > 0) choices.Add(new("weapons", L("武器养成", "Weapon materials"), Array.Empty<MapFilterItem>()));
+        var choices = new List<CategoryChoice> { new("all", selection.AllCategories, catalog.Items) };
+        choices.AddRange(catalog.Categories.Select(group => new CategoryChoice(group.Key, selection.CategoryLabel(group.Name), group.Items)));
+        if (catalog.CharacterGroups.Count > 0) choices.Add(new("characters", selection.Characters, Array.Empty<MapFilterItem>()));
+        if (catalog.WeaponGroups.Count > 0) choices.Add(new("weapons", selection.Weapons, Array.Empty<MapFilterItem>()));
         CategoryPicker.ItemsSource = choices;
         CategoryPicker.SelectedItem = choices.FirstOrDefault(choice => choice.Name == L("收集物", "Collectibles")) ?? choices[0];
         FilterWarning.Message = CatalogNoticeText.Text = selection.CatalogWarning;
@@ -91,11 +91,6 @@ public sealed partial class FilterControl : UserControl
     }
     private void Selection_Changed(object? sender, EventArgs e) => RefreshResults();
     private string L(string chinese, string english) => selection.English ? english : chinese;
-    private string TranslateCategory(string name) => !selection.English ? name : name switch
-    {
-        "收集物" => "Collectibles", "探索" => "Exploration", "采集物" => "Gathering", "敌人" => "Enemies",
-        "强敌" => "Elite enemies", "挑战" => "Challenges", "NPC及服务点" => "NPCs and services", "补充分类" => "Other points", _ => name
-    };
     private void FilterControl_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateCompactLayout(e.NewSize.Height);
     private void UpdateCompactLayout(double height)
     {
@@ -142,8 +137,7 @@ public sealed partial class FilterControl : UserControl
             }
         }
         EmptyMessage.Visibility = visibleRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        SelectionSummary.Text = L($"已选 {selection.Rows.Count(row => row.IsEnabled)} / {rows.Count} 类 · 当前 {visibleRows.Count} 类",
-            $"{selection.Rows.Count(row => row.IsEnabled)} / {rows.Count} selected · {visibleRows.Count} shown");
+        SelectionSummary.Text = selection.Summary(visibleRows.Count);
         SelectResults.IsEnabled = visibleRows.Any(row => !row.IsEnabled);
         ClearResults.IsEnabled = visibleRows.Any(row => row.IsEnabled);
         SyncStatus.Text = selection.Message;
@@ -162,7 +156,7 @@ public sealed partial class FilterControl : UserControl
         PresetPicker.Visibility = isPreset ? Visibility.Visible : Visibility.Collapsed;
         PresetPicker.ItemsSource = presets;
         PresetPicker.SelectedItem = previous is not null && presets.Contains(previous) ? previous : presets.FirstOrDefault();
-        SearchBox.PlaceholderText = isPreset ? L("搜索角色、武器或材料", "Search characters, weapons or materials") : L("搜索点位或材料名称", "Search points or materials");
+        SearchBox.PlaceholderText = isPreset ? selection.PresetSearch : selection.ItemSearch;
         ready = true;
     }
     private void CategoryPicker_SelectionChanged(object sender, SelectionChangedEventArgs e) { if (ready) { RefreshPresets(true); RefreshResults(); } }
@@ -305,9 +299,7 @@ public sealed partial class FilterControl : UserControl
     private void UpdateGamepadHint()
     {
         GamepadHint.Visibility = Visibility.Visible;
-        GamepadHint.Text = gamepadInGrid && focusedPointId is not null
-            ? L($"点位 {pointIndex + 1} / {visibleRows.Count} · 方向键移动，A 勾选，↑ 返回工具，B 返回", $"Point {pointIndex + 1}/{visibleRows.Count} · Move, A toggle, Up to tools, B back")
-            : L("←→ 切换工具 · ↓ 进入点位 · A 确认 · B 关闭下拉或返回；搜索支持键盘和输入法", "Left/right tools · Down points · A confirm · B close dropdown or back; search uses keyboard/IME");
+        GamepadHint.Text = selection.GamepadHint(gamepadInGrid && focusedPointId is not null ? pointIndex : -1, visibleRows.Count);
         GamepadHint.Text = FormatGamepadButtons(GamepadHint.Text);
     }
     internal Func<string, string> FormatGamepadButtons { get; set; } = text => text;

@@ -127,6 +127,14 @@ internal sealed partial class GameToolsWindow
                 Check(first.IsEnabled && !second.IsEnabled && !resumed.RouteFilterActive && !File.Exists(RouteFilterSnapshot.Path),
                     "restore original filter after ownership change");
             }
+            int catalogReads=0;
+            var lazy=new GameToolsWindow(()=>{ ++catalogReads; return filters; },core,_=>Task.CompletedTask,"home");
+            lazy.Prepare(fake);
+            lazy.ShowPage("route");
+            Check(catalogReads==0,"toolbar and route stay independent of the catalog");
+            lazy.ShowPage("filter"); lazy.ShowPage("home"); lazy.ShowPage("filter");
+            Check(catalogReads==1,"load catalog once on first use");
+            lazy.Close();
             List<string> sent=[];
             GameToolsWindow Create()
             {
@@ -168,6 +176,28 @@ internal sealed partial class GameToolsWindow
             Check(ui.groupPage=="" && sent.Count==1,"back closes picker without returning to game");
             Pad(GamepadAction.Down);
             Check(ui.selected==ui.gridStart,"down enters results without activating a bulk button");
+            Check(ui.FilterHint.Contains("1") && ui.FilterHint.Contains("A"),"contextual pad hint");
+            Pad(GamepadAction.Up);
+            Pad(GamepadAction.Right);
+            var returnKey=ui.entries[ui.selected].Key;
+            Pad(GamepadAction.Down);
+            Pad(GamepadAction.Up);
+            Check(returnKey!="categories" && ui.entries[ui.selected].Key==returnKey,"return to originating toolbar action");
+            Pad(GamepadAction.Down);
+            var card=ui.Visible(ui.slots[ui.gridStart]);
+            var at=(nint)(ui.S(card.X+24)|(ui.S(card.Y+24)<<16));
+            SendMessageW(ui.Handle,0x200,0,at);
+            SendMessageW(ui.Handle,0x2a1,0,at);
+            Check(ui.tooltip && ui.TooltipText==ui.byId[ui.visibleIds[0]].Detail,"card tooltip includes name, category and id");
+            ui.Capture(Path.Combine(temp,"game-tooltip.bmp"));
+            SendMessageW(ui.Handle,0x2a3,0,0);
+            Check(!ui.tooltip && ui.hover==-1,"clear tooltip on leave");
+            var gap=ui.Visible(ui.slots[ui.entries.FindIndex(e=>e.Key=="gapFill")]);
+            var gapAt=(nint)(ui.S(gap.X+10)|(ui.S(gap.Y+10)<<16));
+            SendMessageW(ui.Handle,0x200,0,gapAt);
+            SendMessageW(ui.Handle,0x2a1,0,gapAt);
+            Check(ui.TooltipText==GameToolPages.GapFillDescription,"gap fill keeps the original explanation");
+            SendMessageW(ui.Handle,0x2a3,0,0);
             Pad(GamepadAction.Right);
             Check(ui.selected==ui.gridStart+1,"left stick moves across results");
             ui.Select(ui.entries.Count-1);
@@ -250,6 +280,20 @@ internal sealed partial class GameToolsWindow
             ui.ShowPage("route");
             CheckLayout();
             ui.Close();
+            using (var english=new FilterSelectionService(filters.Catalog,new Dictionary<string,bool>(),
+                (_,_) => (true,""),(_,_)=>Task.FromResult(true),english:true))
+            {
+                ui=new GameToolsWindow(english,core,_=>Task.CompletedTask,"filter");
+                ui.Prepare(fake);ShowWindow(ui.Handle,5);SetActiveWindow(ui.Handle);
+                Check(ui.entries[0].Label=="Collectibles" && ui.SearchHint=="Search points or materials" &&
+                    !ui.entries.Single(e=>e.Key=="disable").Enabled,"English categories and bulk action state");
+                Pad(GamepadAction.Accept);
+                ui.InvokeAsync("characters").GetAwaiter().GetResult();
+                Check(ui.SearchHint==english.PresetSearch && ui.entries[0].Label=="Character materials","English preset search");
+                ui.Capture(Path.Combine(temp,"game-english.bmp"));
+                CheckLayout();
+                ui.Close();
+            }
             using var process=Process.GetCurrentProcess();
             // Drain asynchronous text-service initialization before taking
             // the baseline. Every measured open/close still owns a new EDIT.

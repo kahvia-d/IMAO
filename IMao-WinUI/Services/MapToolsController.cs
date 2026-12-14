@@ -15,8 +15,29 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     private readonly CoreHostService core;
 #if !GAME_SERVICES
     private readonly MarkerGuideCoordinator guides;
-#endif
     private readonly FilterSelectionService filters;
+#else
+    // A toolbar or route event alone does not need the item catalog.
+    private readonly Func<FilterSelectionService> loadFilters;
+    private FilterSelectionService? loaded;
+    private FilterSelectionService filters
+    {
+        get
+        {
+            if (loaded is null)
+            {
+                loaded=loadFilters();
+                loaded.SelectionChanged+=OnFilterChanged;
+            }
+            return loaded;
+        }
+    }
+    internal string LastPage => lastPage;
+    internal void RefreshPadHints() => (window as GameToolsWindow)?.RefreshPadHints();
+    internal bool CanRetire => !NeedsShell && !RouteFilterActive && !querying && !sending && !commandBusy &&
+        !core.RoutePlanning.HandDrawnActive && !core.RoutePlanning.HandDrawnPending &&
+        (core.RoutePlanning.Active is null || core.RoutePlanning.NavigationStatus=="finished");
+#endif
 #if !GAME_SERVICES
     private readonly DispatcherQueueTimer? timer;
 #endif
@@ -61,8 +82,10 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
 
 #if GAME_SERVICES
     internal MapToolsController(CoreHostService core, FilterSelectionService filters)
+        : this(core, () => filters, "home") { _ = this.filters; }
+    internal MapToolsController(CoreHostService core, Func<FilterSelectionService> loadFilters, string page)
     {
-        this.core = core; this.filters = filters;
+        this.core=core; this.loadFilters=loadFilters; lastPage=page;
 #else
     public MapToolsController(CoreHostService core, MarkerGuideCoordinator guides, FilterSelectionService filters)
     {
@@ -80,11 +103,11 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
         core.MarkerEvent += OnMarkerEvent;
         core.RoutePlanningChanged += OnRouteChanged;
         core.PropertyChanged += OnCoreChanged;
-        filters.SelectionChanged += OnFilterChanged;
 #if GAME_SERVICES
     }
-    private IMapToolsSurface CreateSurface() => new GameToolsWindow(filters,core,CommandAsync,lastPage);
+    private IMapToolsSurface CreateSurface() => new GameToolsWindow(()=>filters, core, CommandAsync, lastPage);
 #else
+        filters.SelectionChanged += OnFilterChanged;
         timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         timer.Interval = TimeSpan.FromMilliseconds(50);
         timer.Tick += OnTimer;
@@ -892,7 +915,11 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
         if (timer is not null) { timer.Stop(); timer.Tick -= OnTimer; }
 #endif
         core.MarkerEvent -= OnMarkerEvent; core.RoutePlanningChanged -= OnRouteChanged; core.PropertyChanged -= OnCoreChanged;
+#if GAME_SERVICES
+        if (loaded is not null) loaded.SelectionChanged -= OnFilterChanged;
+#else
         filters.SelectionChanged -= OnFilterChanged;
+#endif
         _ = CloseAsync("工具台已关闭", true);
     }
 

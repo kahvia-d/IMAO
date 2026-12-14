@@ -14,7 +14,7 @@ class ChoiceWindow {
     double scale=1;
     int hover=-1, pressed=-1, top=0, visible=1;
     int S(int value) const { return int(std::lround(scale*value)); }
-    int Start() const { return S(compact?97:115); }
+    int Start() const { return S(compact?97:141); }
     int Step() const { return S(compact?43:60); }
     int Hit(LPARAM at) const {
         const int x=GET_X_LPARAM(at), y=GET_Y_LPARAM(at);
@@ -24,7 +24,7 @@ class ChoiceWindow {
             GetClientRect(hwnd,&area);
             if (y>=area.bottom-S(98) && y<area.bottom-S(63)) {
                 if (x>=S(20) && x<S(140)) return -3;
-                if (x>=S(149) && x<S(271)) return -4;
+                if (!routeMenu && x>=S(149) && x<S(271)) return -4;
             }
         }
         if (x<S(18) || x>=S(410) || y<Start() || (y-Start())%Step()>=Step()-S(6)) return -1;
@@ -46,7 +46,7 @@ class ChoiceWindow {
             std::to_wstring(rows.size()),S(13),gray,false,true);
         if (hover==-2) c.Box({S(374),S(15),S(410),S(51)},RGB(40,51,68),S(9));
         c.Label({S(373),S(13),S(411),S(53)},L"×",S(22),ink,false,true);
-        Canvas::DrawLabel(c.dc,{S(20),S(58),S(405),Start()-S(4)},notice,S(14),gray,false,DT_WORDBREAK|DT_NOPREFIX|DT_END_ELLIPSIS);
+        Canvas::DrawLabel(c.dc,{S(20),S(58),S(405),Start()-S(4)},(prompt?padLabels.Format(notice):notice)+supplement,S(14),gray,false,DT_WORDBREAK|DT_NOPREFIX|DT_END_ELLIPSIS);
         for (int n=0;n<visible && top+n<int(rows.size());++n) {
             const int at=top+n, y=Start()+n*Step();
             auto& row=rows[at];
@@ -77,15 +77,15 @@ class ChoiceWindow {
             const auto button=[&](int id,int x,int end,const wchar_t* label) {
                 const RECT area{S(x),r.bottom-S(98),S(end),r.bottom-S(63)};
                 c.Box(area,hover==id?RGB(40,51,68):RGB(23,31,46),S(7));
-                c.Label(area,label,S(14),hover==id?gold:ink,false,true);
+                c.Label(area,padLabels.Format(label),S(14),hover==id?gold:ink,false,true);
             };
-            button(-3,20,140,L"B · 退出助手");
-            button(-4,149,271,L"Y · 路线操作");
+            button(-3,20,140,routeMenu?L"B · 返回列表":L"B · 退出助手");
+            if (!routeMenu) button(-4,149,271,L"Y · 路线操作");
         }
         if (compact) c.Label({S(20),foot-S(33),S(410),foot},summary,S(13),gray);
         c.Box({S(20),foot,S(409),foot+1},RGB(42,51,64));
         if (progress>0) c.Box({S(20),foot-S(2),S(20+int(389*progress)),foot+1},gold);
-        c.Label({S(18),foot,S(411),r.bottom},hint,S(13),gold,false,true);
+        c.Label({S(18),foot,S(411),r.bottom},padLabels.Format(hint),S(13),gold,false,true);
         BitBlt(target,0,0,c.w,c.h,c.dc,0,0,SRCCOPY);
     }
     static LRESULT CALLBACK Procedure(HWND h,UINT msg,WPARAM w,LPARAM l) {
@@ -118,7 +118,7 @@ class ChoiceWindow {
                 if (at==self->Hit(l)) {
                     if (at==-2 || at==-3) self->Input("Back");
                     if (at==-4) self->Input("OpenRouteMenu");
-                    if (at>=0) { self->Select(at); self->Input("Accept"); }
+                    if (at>=0 && self->rows[at].enabled) { self->Select(at); self->Input("Accept"); }
                 }
                 return 0;
             }
@@ -133,10 +133,17 @@ class ChoiceWindow {
     }
 public:
     HWND hwnd{};
-    bool failed=false, assistantControls=false, compact=false;
+    bool failed=false, assistantControls=false, routeMenu=false, compact=false;
     struct Row { std::wstring label,meta; std::string action; bool enabled=true; };
     std::vector<Row> rows;
-    std::wstring title, notice, hint, summary;
+    PadButtons padLabels;
+    bool prompt=false;
+    std::wstring title, notice, hint, summary, supplement;
+    void Notice(std::wstring text) {
+        prompt=false;
+        supplement.clear();
+        notice=std::move(text);
+    }
     int selected=0;
     double progress=0;
     ChoiceWindow() {
@@ -164,10 +171,11 @@ public:
             !IntersectRect(&area,&bounds,&info.rcWork)) throw std::runtime_error("choices monitor");
         SetWindowPos(hwnd,nullptr,area.left,area.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
         int w=area.right-area.left,h=area.bottom-area.top;
-        scale=std::min({OverlayUiScale::Effective(OverlayUiScale::Part::Guide,GetDpiForWindow(hwnd),w,h),w/464.,h/442.});
+        scale=std::min({OverlayUiScale::Effective(OverlayUiScale::Part::Guide,GetDpiForWindow(hwnd),w,h),w/464.,h/470.});
         if (scale<0.5) throw std::runtime_error("choices bounds");
         const int fixed=Start()+S(compact?94:106);
         visible=std::clamp((h-fixed-S(30))/Step(),3,std::clamp(int(rows.size()),3,compact?12:8));
+        Select(selected);
         const int height=fixed+visible*Step();
         if (!SetWindowPos(hwnd,HWND_TOPMOST,area.left+S(16),area.top+(h-height)/2,S(430),height,SWP_NOACTIVATE))
             throw std::runtime_error("choices position");
@@ -178,11 +186,13 @@ public:
         top=std::clamp(top,std::max(0,selected+1-visible),std::min(selected,std::max(0,int(rows.size())-visible)));
         Draw();
     }
-    void Reset() { assistantControls=compact=false; summary.clear(); rows.clear(); commands.clear(); pressed=hover=-1; progress=0; top=selected=0; Draw(); }
+    void Reset() { Notice({}); routeMenu=assistantControls=compact=false; summary.clear(); rows.clear(); commands.clear(); pressed=hover=-1; progress=0; top=selected=0; Draw(); }
     void Input(const std::string& action) {
-        if (action=="Up" || action=="Left") Select(selected-1);
-        else if (action=="Down" || action=="Right") Select(selected+1);
-        else if (commands.empty()) {
+        const int step=action=="Up" || action=="Left" ? -1 : action=="Down" || action=="Right" ? 1 : 0;
+        if (step) {
+            for (int at=selected+step;at>=0 && at<int(rows.size());at+=step)
+                if (rows[at].enabled) { Select(at); break; }
+        } else if (commands.empty()) {
             if (action!="Accept") commands.push_back(action);
             else if (selected<int(rows.size()) && rows[selected].enabled) commands.push_back(rows[selected].action);
         }

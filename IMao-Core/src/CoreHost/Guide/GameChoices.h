@@ -22,6 +22,7 @@ class GameChoices {
     decltype(&GetForegroundWindow) foreground;
     std::string profile;
     bool confirm=false;
+    int listIndex=0;
     static std::string Key(const Json& p) {
         return Text(p,"stateId")+":"+(Text(p,"stopKind")=="free"?"free-route:"+Text(p,"routeId")+":" : "")+Text(p,"pointId");
     }
@@ -85,9 +86,16 @@ class GameChoices {
             window.hint=L"↑ ↓ 选择     A 查看攻略     Y 路线     B 返回游戏";
             for (auto& p:data.at("cursorCandidates")) Add(p,Origin::Cursor,L"光圈内");
             const auto count=entries.size();
-            window.notice=!data.value("cursorAvailable",false)?Wide(Text(data,"cursorMessage")):
-                count?L"光圈内有 "+std::to_wstring(count)+L" 个点位。详情页按住 A 0.6 秒完成或撤销。":
-                L"光圈内没有可见标记。返回地图对准点位后再按 RB。";
+            const bool available=data.value("cursorAvailable",false);
+            window.prompt=available || Text(data,"cursorMessage").empty();
+            window.notice=!window.prompt?Wide(Text(data,"cursorMessage")):
+                !available?L"未识别到可用的游戏手柄光标，请返回大地图对准标记后再按 RB。":
+                count?L"光圈内有 "+std::to_wstring(count)+L" 个点位。选择后按 A 查看攻略，详情页按住 A 0.6 秒标记完成或取消完成。":
+                L"光圈内没有当前筛选下的标记。返回地图对准标记后，再按 RB。";
+            if (data.value("nearbyAvailable",false) && !data.at("candidates").empty())
+                window.supplement=L"\n附近列表依据开图前的玩家位置，独立于光标圈选。";
+            if (!available && !Text(data,"message").empty())
+                window.supplement+=L"\n"+Wide(Text(data,"message"));
             Add(data.at("routeTarget"),Origin::Route,L"当前路线目标");
             if (data.value("nearbyAvailable",false))
                 for (auto& p:data.at("candidates")) Add(p,Origin::Nearby,L"开图前附近");
@@ -119,26 +127,27 @@ class GameChoices {
     }
     void Menu(bool check) {
         retryAt=0;
-        if (route.is_null()) {
-            auto result=RoutePlanningService::Command({{"action","state"},{"profileId",profile}});
-            if (!result.value("accepted",false) || !result.at("data").at("active").is_object()) {
-                window.notice=L"当前没有活动路线。"; window.Draw(); return;
-            }
-            route=result.at("data");
-        }
         confirm=check;
         window.Reset();
+        window.assistantControls=window.routeMenu=true;
         window.title=check?L"确认跳过":L"路线操作";
-        window.notice=Wide(Text(route.at("active"),"name"));
+        const auto state=Text(route,"navigationStatus");
+        const auto status=state=="navigating"?L"导航中":state=="waitingForLocation"?L"等待同场景有效定位":
+            state=="finished"?L"路线目标已处理完毕":L"已暂停";
+        window.notice=Wide(Text(route.at("active"),"name"))+L"\n"+
+            (check?L"仅跳过本路线的这个目标，不修改点位完成记录。":status);
+        const auto& current=route.at("currentTarget");
+        auto name=Text(current,"name");
+        if (name.empty()) name=Text(current,"nameId");
+        if (name.empty()) name=Text(current,"pointId");
         window.hint=L"↑ ↓ 选择     A 确认     B 返回";
         if (check) {
             window.rows.push_back({L"返回，不跳过",L"","Back"});
-            window.rows.push_back({L"跳过 "+Wide(Text(route.at("currentTarget"),"name")),L"保留点位完成记录","skip"});
+            window.rows.push_back({L"确认跳过 · "+Wide(name),L"保留点位完成记录","skip",current.is_object()});
         } else {
-            auto state=Text(route,"navigationStatus");
             const bool live=state=="navigating" || state=="waitingForLocation";
             window.rows.push_back({live?L"暂停导航":L"继续导航",L"",live?"pause":"resume"});
-            window.rows.push_back({L"跳过当前目标…",Wide(Text(route.at("currentTarget"),"name")),"check",route.at("currentTarget").is_object()});
+            window.rows.push_back({L"跳过当前目标…",Wide(name),"check",current.is_object()});
             window.rows.push_back({L"撤销上一次跳过",L"","undoSkip"});
         }
     }
@@ -148,7 +157,7 @@ class GameChoices {
         if (action=="skip") cmd["key"]=route.at("currentTarget").at("key");
         auto result=RoutePlanningService::Command(cmd);
         if (!result.value("accepted",false)) {
-            window.notice=L"操作未完成。"+Wide(Text(result,"message"));
+            window.Notice(L"操作未完成。"+Wide(Text(result,"message")));
             window.Draw();
             return;
         }
@@ -164,6 +173,20 @@ public:
     Json request;
     bool assistant=false, pad=false, collect=false, nearby=false, close=false, returnToDetail=false;
     bool InMenu() const { return !route.is_null(); }
+    bool BeginMenu(const Json& result) {
+        if (!assistant || InMenu()) return false;
+        if (!result.value("accepted",false) || Text(result.at("data"),"profileId")!=profile ||
+            !result.at("data").at("active").is_object()) {
+            window.Notice(L"当前没有活动路线。"); window.Draw(); return false;
+        }
+        listIndex=window.selected;
+        route=result.at("data");
+        Menu(false);
+        return true;
+    }
+    bool OpenMenu() {
+        return BeginMenu(RoutePlanningService::Command({{"action","state"},{"profileId",profile}}));
+    }
     GameChoices(Json req,std::uint64_t id,std::function<Json(const Json&)> lookup,decltype(&GetForegroundWindow) current)
         :registration(id),query(std::move(lookup)),foreground(current),request(std::move(req)) {
         assistant=Text(request,"action")=="OpenAssistant";
@@ -190,7 +213,8 @@ public:
     }
     void Refresh() {
         std::string anchor;
-        if (!InMenu() && size_t(window.selected)<entries.size()) anchor=Key(entries[window.selected].point);
+        const auto index=InMenu()?listIndex:window.selected;
+        if (size_t(index)<entries.size()) anchor=Key(entries[index].point);
         auto result=query(request);
         Need(result.value("accepted",false));
         data=std::move(result.at("data"));
@@ -213,9 +237,9 @@ public:
         retryAt=0;
         if (action=="Back") {
             if (confirm) Menu(false);
-            else if (InMenu()) { returnToDetail=true; Render(); }
+            else if (InMenu()) { returnToDetail=true; Render(listIndex); }
             else close=true;
-        } else if (action=="OpenRouteMenu" && assistant && !InMenu()) Menu(false);
+        } else if (action=="OpenRouteMenu" && assistant && !InMenu()) OpenMenu();
         else if (action=="check" && InMenu()) Menu(true);
         else if (InMenu() && (action=="pause" || action=="resume" || action=="undoSkip" || (confirm && action=="skip")))
             RouteAction(action);

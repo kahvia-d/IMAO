@@ -131,7 +131,7 @@ class Window {
             viewport={a,a+S(42),b,h-a-S(52)};
             c.Label({a,a,b-S(40),a+S(32)},L"攻略图片 · "+num+L"/"+total,S(17),ink);
             photo(viewport);
-            c.Label({a,h-a-S(42),b,h-a-S(21)},pad?L"LT 缩小 · RT 放大 · 右摇杆/方向键平移 · B 返回攻略":
+            c.Label({a,h-a-S(42),b,h-a-S(21)},pad?padLabels.Format(L"LT 缩小 · RT 放大 · 右摇杆/方向键平移 · B 返回攻略"):
                 L"滚轮或按钮缩放 · 滚动条平移 · Enter / Esc 关闭大图",S(12),muted);
             c.Label({a,h-a-S(20),b,h-a},photoStatus,S(12),muted);
             control({b-S(68),h-a-S(32),b,h-a},std::to_wstring(int(zoom*100))+L"%",Action::Reset);
@@ -164,8 +164,10 @@ class Window {
             control({a,y,b,y+S(42)},completed?L"已完成 · 撤销标记":L"标记完成",Action::Complete);
             if (pad) {
                 y-=S(49);
-                c.Label({a,y,b,y+S(20)},assistant?L"B 返回点位列表 · X 放大图片 · LB/RB 翻图":L"LS / B 退出聚焦回到游戏 · X 放大图片 · LB/RB 翻图",S(12),muted);
-                c.Label({a,y+S(20),b,y+S(40)},assistant?L"长按 A 完成／取消完成 · Y 路线 · 长按 Y 跳过":L"LB+X 收起攻略 · 长按 A 完成／取消完成 · 长按 Y 跳过",S(12),muted);
+                c.Label({a,y,b,y+S(20)},padLabels.Format(assistant?L"B 返回点位列表 · X 放大图片 · LB/RB 翻图":L"LS 切换聚焦 · B 回到游戏 · X 放大图片 · LB/RB 翻图"),S(12),muted);
+                std::wstring actions=assistant?L"长按 A 完成／取消完成 · Y 路线":L"LB+X 收起攻略 · 长按 A 完成／取消完成";
+                if (skip) actions+=L" · 长按 Y 跳过";
+                c.Label({a,y+S(20),b,y+S(40)},padLabels.Format(actions),S(12),muted);
                 if (padProgress>0) c.Box({a,y-S(4),a+int((b-a)*padProgress),y},accent);
             }
             viewport={a,a+nameHeight+S(35),b,y-S(12)};
@@ -203,7 +205,7 @@ class Window {
                 c.Label({center-S(30),mid-S(18),center+S(30),mid+S(18)},num+L" / "+total,S(14),ink,false,true);
                 control({center+S(30),mid-S(18),center+S(70),mid+S(18)},L"",Action::Forward,page+1<count);
                 const auto keys=RuntimeHotkeys::Snapshot();
-                c.Label({a+S(12),mid-S(18),center-S(76),mid+S(18)},pad?L"LB / RB":
+                c.Label({a+S(12),mid-S(18),center-S(76),mid+S(18)},pad?padLabels.Format(L"LB / RB"):
                     Wide(RuntimeHotkeys::Label(keys.guidePreviousImageKey)+" / "+RuntimeHotkeys::Label(keys.guideNextImageKey)),
                     S(11),RGB(151,163,182));
                 control({b-S(76),mid-S(18),b-S(4),mid+S(18)},L"放大图片",Action::Enlarge,!!thumb,true);
@@ -322,6 +324,7 @@ public:
     HWND hwnd{};
     Detail detail;
     std::function<void(Action)> action;
+    PadButtons padLabels;
     bool failed=false, expanded=false, skip=false, completed=false, free=false, pad=false, assistant=false, loading=false;
     int page=0;
     double padProgress=0;
@@ -346,6 +349,7 @@ public:
     }
     void Draw() { InvalidateRect(hwnd,nullptr,FALSE); }
     void Zoom(double factor) { zoom=std::clamp(zoom*factor,1.,6.); Draw(); }
+    void ScrollPad(int x,int y) { Scroll(S(x),S(y)); }
     void Scroll(int x,int y) {
         if (expanded) { panX-=x; panY-=y; }
         else scroll=std::clamp(scroll+y,0,limit);

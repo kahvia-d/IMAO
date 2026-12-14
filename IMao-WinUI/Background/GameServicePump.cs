@@ -13,9 +13,24 @@ internal sealed class GameServicePump(CoreHostService core) : SynchronizationCon
     private readonly AutoResetEvent ready = new(false);
     private MapToolsController? tools;
     private FilterSelectionService? filters;
-    private long nextTick;
+    // Resource roots and locale are fixed for this worker. Keep only the
+    // immutable names, groups and paths; never cache selections or bitmaps.
+    private MapFilterCatalog? catalog;
+    private long nextTick, idleSince, lastInput;
+    internal void ObserveActivity(long now) => lastInput=now;
+    private string lastPage="home";
     private bool disposed, closing;
-    internal GamepadButtonLayout DetectedLayout { get; set; } = GamepadButtonLayout.Xbox;
+    private GamepadButtonLayout detectedLayout=GamepadButtonLayout.Xbox;
+    internal GamepadButtonLayout DetectedLayout
+    {
+        get => detectedLayout;
+        set
+        {
+            if (detectedLayout==value) return;
+            detectedLayout=value;
+            tools?.RefreshPadHints();
+        }
+    }
     internal bool Open => tools?.IsOpen == true;
     internal WaitHandle Ready => ready;
     public override void Post(SendOrPostCallback d, object? state) => Enqueue(() => d(state));
@@ -31,10 +46,38 @@ internal sealed class GameServicePump(CoreHostService core) : SynchronizationCon
     internal void EnsureTools()
     {
         if (tools != null || closing) return;
-        filters = new FilterSelectionService(core);
-        tools = new MapToolsController(core, filters);
+        idleSince=0;
+        tools = new MapToolsController(core, () => filters ??= new FilterSelectionService(core,catalog), lastPage);
         tools.StatusChanged += message => core.ReportGamepadDiagnostic("game-tools-notice", message);
         StartupLog.Write("background-game-tools-ready");
+    }
+    // A pad or sync worker can stay alive for hours. Keep a short reopen
+    // window, then drop subscriptions and mutable selection state. A route
+    // loan or a pending write must keep its original owner until settled.
+    private void RetireIdleTools(long now)
+    {
+        if (closing || tools is null || !tools.CanRetire || !callbacks.IsEmpty ||
+            filters is { IsSynchronizing:true } or { IsSyncPending:true } or { HasSaveError:true })
+        {
+            idleSince=0;
+            return;
+        }
+        if (idleSince==0) idleSince=now;
+        if (now-idleSince<8000) return;
+        lastPage=tools.LastPage;
+        tools.Dispose();
+        tools=null;
+        bool used=filters!=null;
+        if (filters?.Catalog is { HasOfficialCatalog:true, Warnings.Count:0 } current) catalog=current;
+        filters?.Dispose();
+        filters=null;
+        idleSince=0;
+        // Release the large, short-lived parsing buffers once after an idle
+        // session. Never collect on close, on active input or on every tick.
+        long start=System.Diagnostics.Stopwatch.GetTimestamp();
+        bool reclaim=used && now-lastInput>1000 && GC.GetTotalMemory(false)>=6*1024*1024;
+        if (reclaim) GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking:true, compacting:true);
+        StartupLog.Write($"background-game-tools-retired cached={catalog!=null} reclaimed={reclaim} elapsedMs={System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1}");
     }
     internal void Run(Action? processMessages = null, GamepadSample? sample = null)
     {
@@ -45,7 +88,12 @@ internal sealed class GameServicePump(CoreHostService core) : SynchronizationCon
             for (int n=0; n<96 && callbacks.TryDequeue(out var next); ++n) next();
             processMessages?.Invoke();
             long now = Environment.TickCount64;
-            if (now >= nextTick) { nextTick = now+45; tools?.Tick(); }
+            if (now >= nextTick)
+            {
+                nextTick = now+45;
+                tools?.Tick();
+                RetireIdleTools(now);
+            }
             if (sample.HasValue && !closing) tools?.Feed(sample.Value,now);
         }
         finally { SetSynchronizationContext(previous); }

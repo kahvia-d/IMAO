@@ -9,7 +9,7 @@
 #include "../../IMao-Core/src/Runtime/GamepadContext.h"
 #include <iostream>
 #include <psapi.h>
-#include "../../IMao-Core/src/CoreHost/Guide/ChoiceWindow.h"
+#include "../../IMao-Core/src/CoreHost/Guide/GameChoices.h"
 
 using Json = nlohmann::json;
 static void Check(bool valid, const char* reason) {
@@ -204,6 +204,15 @@ int wmain(int argc, wchar_t** argv) try {
     Check(choices->rows[0].label==L"精密奇藏箱" && choices->rows[1].label==L"风鸣遗迹 · 补给",
         "ignore stale catalog localName while preserving a real free point");
     Check(choices->rows[0].meta.find(L"505856")!=std::wstring::npos,"six digit suffix");
+    Check(choices->supplement.find(L"开图前")!=std::wstring::npos,"explain independent nearby list");
+    auto layout=[&](bool ps) {
+        Check(map.Enqueue({{"type","servicePadLayout"},{"playStation",ps}}),"dispatch layout");
+        tick(32);
+    };
+    layout(true);
+    Check(choices->padLabels.Format(choices->hint).find(L"× 查看攻略")!=std::wstring::npos &&
+        choices->padLabels.Format(L"LB+X LS RT A2") == L"L1+□ L3 R2 A2","PlayStation labels and boundaries");
+    Capture(menu,out/"assistant-ps.bmp");
     auto accept=input("Accept");
     ringMoved=true;
     map.Enqueue(accept); tick(30);
@@ -214,6 +223,13 @@ int wmain(int argc, wchar_t** argv) try {
     map.Enqueue(input("Accept")); tick(180);
     auto detailWindow=GetActiveWindow();
     Check(resolves==2 && detailWindow!=menu && detailWindow!=game && window(detailWindow)->assistant,"assistant into gallery");
+    Check(window(detailWindow)->padLabels.playStation,"detail inherits controller layout");
+    Capture(detailWindow,out/"detail-ps.bmp");
+    map.Enqueue(input("OpenRouteMenu")); tick(45);
+    Check(GetActiveWindow()==detailWindow && window(detailWindow)->detail.status==L"当前没有活动路线。",
+        "no route leaves assistant detail open");
+    layout(false);
+    Check(!window(detailWindow)->padLabels.playStation && !choices->padLabels.playStation,"live controller change");
     map.Enqueue(input("Back")); tick(65);
     Check(GetActiveWindow()==menu && !IsWindow(detailWindow),"back to list");
     RECT menuArea{};
@@ -256,6 +272,48 @@ int wmain(int argc, wchar_t** argv) try {
     SendMessageW(GetActiveWindow(),WM_CLOSE,0,0);
     tick(50);
     Check(WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT && GetActiveWindow()==game,"chooser returns without wake");
+    // Exercise the same list-to-card transition with a controller after local resolution.
+    {
+        guide::GameChoices routeList(show,731,ring,GetActiveWindow);
+        routeList.Read();
+        auto& view=routeList.window;
+        RECT bounds{};
+        GetWindowRect(game,&bounds);
+        view.Place(bounds);
+        view.Select(1);
+        const Json state={{"accepted",true},{"data",{{"profileId",context.at("profileId")},
+            {"active",{{"name","沿岸巡游 A"}}},{"navigationStatus","waitingForLocation"},
+            {"currentTarget",{{"name","精密奇藏箱"}}}}}};
+        Check(routeList.BeginMenu(state) && view.notice==L"沿岸巡游 A\n等待同场景有效定位" && view.routeMenu,
+            "route details and back control");
+        Capture(view.hwnd,out/"route-menu.bmp");
+        routeList.Act("check");
+        Check(view.rows[0].action=="Back" && view.notice.find(L"不修改点位完成记录")!=std::wstring::npos,
+            "skip confirms with safe default");
+        Capture(view.hwnd,out/"skip-confirm.bmp");
+        routeList.Act("Back");
+        Check(routeList.InMenu() && view.rows.size()==3,"cancel skip keeps menu");
+        routeList.Act("Back");
+        Check(!routeList.InMenu() && view.selected==1,"route menu keeps previous selection");
+    }
+    auto viaPad=published;
+    viaPad["gamepad"]=true;
+    viaPad["intent"]="guide";
+    viaPad["gameHwnd"]=gameId;
+    Check(map.Enqueue(viaPad),"gamepad chooser request");tick(75);
+    auto padList=GetActiveWindow();
+    Check(padList!=game && IsWindow(padList),"pad list open");
+    map.Enqueue(input("Accept")); tick(140);
+    auto shown=reinterpret_cast<HWND>(DrawItemBase::VisibleGuideWindow().value("hwnd",uint64_t{}));
+    Check(IsWindow(shown) && shown!=padList && shown!=game && window(shown)->pad,"pad detail open");
+    Check(GetActiveWindow()==game && !window(shown)->assistant && IsWindowVisible(shown),"pad detail starts passive");
+    map.Enqueue(input("ToggleGuideFocus")); tick(50);
+    Check(GetActiveWindow()==shown,"left stick focuses a passive guide");
+    map.Enqueue(input("Back")); tick(55);
+    Check(GetActiveWindow()==game && IsWindowVisible(shown),"back leaves the card visible");
+    map.Enqueue(input("CloseGuide")); tick(65);
+    Check(!IsWindow(shown) && GetActiveWindow()==game && WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT,
+        "close passive guide without desktop");
     relay.Switch([&](const Json& event) {
         if (event.at("type")=="markerCompletionChanged") ++updates;
         if (!native.Enqueue(event)) requests.Capture(event);
@@ -283,6 +341,14 @@ int wmain(int argc, wchar_t** argv) try {
         Check(list && list->rows.size()==(complete?3:2) && list->rows[0].label.find(L"精密奇藏箱")!=std::wstring::npos &&
             list->rows[1].label.find(L"声匣")!=std::wstring::npos,"native nearby names");
         if (complete) Check(list->rows.back().action=="CompleteAll","batch completion entry");
+        if (complete) {
+            list->rows[1].enabled=false;
+            list->Input("Down");
+            Check(list->selected==2,"pad skips disabled choices");
+            list->Input("Up");
+            Check(list->selected==0,"pad skips disabled choices on return");
+            list->rows[1].enabled=true;
+        }
         Capture(dialog,out/(complete?"collect.bmp":"nearby.bmp"));
         map.Enqueue(input("Back")); tick(60);
         Check(GetActiveWindow()==game && WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT,"dismiss without desktop");

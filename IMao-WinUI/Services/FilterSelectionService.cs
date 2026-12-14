@@ -53,6 +53,29 @@ public sealed class FilterSelectionService : IDisposable
     public IReadOnlyList<FilterSelectionRow> Rows { get; }
     public bool English { get; }
     public string CatalogWarning { get; }
+
+    internal string CategoryLabel(string name) => !English ? name : name switch
+    {
+        "收集物" => "Collectibles", "探索" => "Exploration", "采集物" => "Gathering", "敌人" => "Enemies",
+        "强敌" => "Elite enemies", "挑战" => "Challenges", "NPC及服务点" => "NPCs and services", "补充分类" => "Other points", _ => name
+    };
+
+    internal string L(string chinese, string english) => English ? english : chinese;
+    internal string AllCategories => L("全部类型", "All categories");
+    internal string Characters => L("角色养成", "Character materials");
+    internal string Weapons => L("武器养成", "Weapon materials");
+    internal string SelectedOnly => L("仅看已选", "Selected only");
+    internal string EnableResults => L("全选当前结果", "Select results");
+    internal string DisableResults => L("取消当前结果", "Clear results");
+    internal string EmptyResults => L("没有符合条件的点位，请切换分类或修改搜索。", "No matching points. Change the category or search.");
+    internal string ItemSearch => L("搜索点位或材料名称", "Search points or materials");
+    internal string PresetSearch => L("搜索角色、武器或材料", "Search characters, weapons or materials");
+    internal string Summary(int count) => L($"已选 {Rows.Count(row => row.IsEnabled)} / {Rows.Count} 类 · 当前 {count} 类",
+            $"{Rows.Count(row => row.IsEnabled)} / {Rows.Count} selected · {count} shown");
+    internal string GamepadHint(int pointIndex, int count) => pointIndex >= 0
+            ? L($"点位 {pointIndex + 1} / {count} · 方向键移动，A 勾选，↑ 返回工具，B 返回", $"Point {pointIndex + 1}/{count} · Move, A toggle, Up to tools, B back")
+            : L("←→ 切换工具 · ↓ 进入点位 · A 确认 · B 关闭下拉或返回；搜索支持键盘和输入法", "Left/right tools · Down points · A confirm · B close dropdown or back; search uses keyboard/IME");
+
     public event EventHandler? Changed;
     public event EventHandler<FilterSelectionChange>? SelectionChanged;
     public long Version { get { lock (gate) return version; } }
@@ -75,14 +98,20 @@ public sealed class FilterSelectionService : IDisposable
         }
     }
 
-    public FilterSelectionService(CoreHostService coreHost)
+    public FilterSelectionService(CoreHostService coreHost) : this(coreHost,null) { }
+
+    internal FilterSelectionService(CoreHostService coreHost, MapFilterCatalog? catalog)
     {
         core = coreHost;
         English = CultureInfo.CurrentUICulture.Name.StartsWith("en", StringComparison.OrdinalIgnoreCase);
-        var strings = new StringItem();
-        strings.LoadString(English ? "en-US" : "zh-CN");
-        Catalog = MapFilterCatalog.Load(strings.itemsDatas.SelectMany(category => category.ItemDatas
-            .Select(item => new MapFilterSourceItem(item.Id, item.Name_SpecifiedLanguage, category.Category))));
+        if (catalog is null)
+        {
+            var strings = new StringItem();
+            strings.LoadString(English ? "en-US" : "zh-CN");
+            catalog = MapFilterCatalog.Load(strings.itemsDatas.SelectMany(category => category.ItemDatas
+                .Select(item => new MapFilterSourceItem(item.Id, item.Name_SpecifiedLanguage, category.Category))));
+        }
+        Catalog = catalog;
         var local = new LocalItemFilter();
         var values = local.GetFilteredItemsDatas().Where(item => item.Name is not null)
             .ToDictionary(item => item.Name!, item => item.Status == 1, StringComparer.Ordinal);

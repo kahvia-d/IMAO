@@ -9,6 +9,7 @@ internal sealed record ToolEntry(string Key, string Label, string Detail = "", b
 
 internal static class GameToolPages
 {
+    internal const string GapFillDescription = "仅显示当前筛选中已确认无法被探测仪发现的点位。查漏补缺点位取自B站up主：又肝又氪ya，欢迎大家关注催更。";
     // Both surfaces use physical bounds computed from the same logical viewport.
     internal static (int Width,int Height,int BottomInset) Measure(string page,string canvas,
         int viewportWidth,int viewportHeight,double scale)

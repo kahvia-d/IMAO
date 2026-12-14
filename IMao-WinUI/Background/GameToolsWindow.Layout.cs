@@ -153,20 +153,22 @@ internal sealed partial class GameToolsWindow
             slots[i]=new(x,y,span,32,true);
             x+=span+8;
         }
-        Tool("search",Math.Min(260,right-19));
+        bool english=filters.English;
+        Tool("search",Math.Min(english && mode.Length>0?320:260,right-19));
         editor=slots[entries.FindIndex(e=>e.Key=="search")];
         int clear=entries.FindIndex(e=>e.Key=="clear-search");
         if (clear>=0) slots[clear]=new(editor.End-30,editor.Y,30,32,true);
         Tool("categories",196);
         Tool("preset",160);
-        Tool("selected",80);
+        Tool("selected",english?115:80);
         Tool("gapFill",109);
         x=19; y+=39;
-        Tool("enable",106);
-        Tool("disable",106);
-        if (x+199>right) { x=19; y+=39; }
-        captions.Add(new(new(x,y,195,32,true),subtitle,13,true));
-        x+=203;
+        Tool("enable",english?120:106);
+        Tool("disable",english?120:106);
+        int summaryWidth=english?225:195;
+        if (x+summaryWidth+4>right) { x=19; y+=39; }
+        captions.Add(new(new(x,y,summaryWidth,32,true),subtitle,13,true));
+        x+=summaryWidth+8;
         Tool("warning",82);
         if (x+135>right) { x=19; y+=36; }
         int statusWidth=Math.Min(right-x,Math.Max(135,Units(filters.Message,13)+8));
@@ -176,10 +178,12 @@ internal sealed partial class GameToolsWindow
         y+=45;
         if (state.GapFillModeEnabled)
         {
-            string status=!state.GapFillCatalogAvailable?"名录不可用，普通点位已隐藏":
-                state.GapFillVisibleCount==0?"没有符合查漏补缺的点位":$"查漏补缺 {state.GapFillVisibleCount} 个";
-            captions.Add(new(new(19,y,right-19,23,true),status,14));
-            y+=29;
+            string status=!state.GapFillCatalogAvailable?"查漏补缺名录不可用，普通点位已隐藏。关闭此模式可恢复显示。":
+                state.GapFillVisibleCount==0?"当前筛选下没有已收录的查漏补缺点位。":$"查漏补缺 {state.GapFillVisibleCount} 个。";
+            string explanation=status+"  查漏补缺点位取自 B 站 UP 主又肝又氪ya，欢迎大家关注催更。";
+            int lines=(Units(explanation,13)+right-20)/(right-19);
+            captions.Add(new(new(19,y,right-19,lines*21,true),explanation,13));
+            y+=lines*21+7;
         }
         // On very small viewports scroll the whole page rather than cover the results.
         if (y>limit-89)
@@ -200,7 +204,7 @@ internal sealed partial class GameToolsWindow
             slots[i]=new(start+offset%columns*(cell+8),y+offset/columns*(menu?42:96),cell,menu?38:88);
         }
         if (entries.Count>gridStart) return slots[^1].Bottom;
-        captions.Add(new(new(19,y+12,span,32),"没有匹配的点位，请更换关键词或分类。",15));
+        captions.Add(new(new(19,y+12,span,32),filters.EmptyResults,15));
         return y+44;
     }
 }
