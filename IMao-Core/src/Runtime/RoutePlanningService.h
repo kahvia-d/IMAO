@@ -66,6 +66,7 @@ public:
     static void SetEventCallback(std::function<void(const nlohmann::json&)> callback);
     static nlohmann::json Command(const nlohmann::json& command);
     static nlohmann::json GuideTarget(const nlohmann::json& command);
+    static std::string PointName(const std::string& id);
     static std::uint64_t GuideRevision();
     static bool HandPointAllowed(const ItemDatas& point, FreePointCategory category);
     static std::optional<ItemDatas> HandPointCandidate(int sceneId, const Coordinate& roc, const std::string& key = {});

@@ -8,6 +8,7 @@
 #include "../../IMao-Core/src/Runtime/RuntimeStatus.h"
 #include <iostream>
 #include <psapi.h>
+#include "../../IMao-Core/src/CoreHost/Guide/ChoiceWindow.h"
 
 using Json = nlohmann::json;
 static void Check(bool valid, const char* reason) {
@@ -147,6 +148,93 @@ int wmain(int argc, wchar_t** argv) try {
     pump(40);
     Check(WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT && requests.Take().empty(),
         "diagnostic notice must not wake the shell or replay later");
+    // Synthetic window and cursor feed on an isolated desktop. All other
+    // registration, lookup guards, gallery and dispatch paths are production.
+    auto game=CreateWindowExW(0,L"STATIC",L"Map",WS_POPUP|WS_VISIBLE,20,20,1280,720,nullptr,nullptr,nullptr,nullptr);
+    SetActiveWindow(game);
+    Check(game && GetActiveWindow()==game,"private game foreground");
+    const auto gameId=reinterpret_cast<uintptr_t>(game);
+    Json context={{"gameHwnd",gameId},{"bigMap",true},{"available",true},{"profileId",DrawItemBase::MarkerProfile()},
+        {"contextGeneration",12}};
+    int queries=0, resolves=0;
+    bool ringMoved=false;
+    auto ring=[&](const Json& request) -> Json {
+        if (request.at("type")=="resolve") {
+            ++resolves;
+            Check(request.at("cursorRevision")==19 && request.at("assistantHwnd")==reinterpret_cast<uintptr_t>(GetActiveWindow()),
+                "ring binding");
+            if (ringMoved) throw std::runtime_error("ring moved");
+            return {{"accepted",true},{"data",{{"selection",point}}}};
+        }
+        ++queries;
+        auto other=point; other["pointId"]="789"; other["stopKind"]="free"; other["routeId"]="route";
+        other["localName"]="风鸣遗迹 · 补给";
+        return {{"accepted",true},{"data",{{"profileId",context.at("profileId")},{"contextGeneration",12},
+            {"cursorAvailable",queries>1},{"cursorRevision",19},{"cursorMessage","定位尚未确认"},
+            {"cursorCandidates",queries>1?Json::array({point}):Json::array()},{"nearbyAvailable",true},
+            {"candidates",Json::array({point,other})},{"routeTarget",point},{"routeId","route"}}}};
+    };
+    guide::NativeGuide map(owner,[&](const Json& value){ requests.Capture(value); },[&]{return context;},ring,
+        {GetActiveWindow,[](HWND h)->BOOL { SetActiveWindow(h); return GetActiveWindow()==h; }});
+    auto tick=[&](unsigned ms) {
+        const auto until=GetTickCount64()+ms;
+        do { pump(5); map.Pump(); } while (GetTickCount64()<until);
+    };
+    auto input=[&](const char* action) {
+        auto session=context; map.AppendPadContext(session);
+        return Json{{"type","serviceGuide"},{"token",session.at("nativeGuide").at("token")},{"gameHwnd",gameId},
+            {"profileId",context.at("profileId")},{"action",action}};
+    };
+    auto show=context;
+    show["type"]="serviceOpen"; show["action"]="OpenAssistant";
+    Check(map.Enqueue(show),"accept native RB"); tick(200);
+    auto menu=GetActiveWindow();
+    auto choices=reinterpret_cast<guide::ChoiceWindow*>(GetWindowLongPtrW(menu,GWLP_USERDATA));
+    Check(menu!=game && choices && queries==2 && choices->rows.size()==2,"fresh retry and deduplicated list");
+    Capture(menu,out/"assistant.bmp");
+    auto accept=input("Accept");
+    ringMoved=true;
+    map.Enqueue(accept); tick(30);
+    Check(resolves==1 && GetActiveWindow()==menu,"reject moved ring");
+    ringMoved=false;
+    map.Enqueue(accept); tick(25);
+    Check(resolves==1,"reject previous token");
+    map.Enqueue(input("Accept")); tick(180);
+    auto detailWindow=GetActiveWindow();
+    Check(resolves==2 && detailWindow!=menu && detailWindow!=game && window(detailWindow)->assistant,"assistant into gallery");
+    map.Enqueue(input("Back")); tick(65);
+    Check(GetActiveWindow()==menu && !IsWindow(detailWindow),"back to list");
+    map.Enqueue(input("Back")); tick(45);
+    Check(GetActiveWindow()==game && !IsWindow(menu),"back to game");
+    map.Enqueue(show); tick(45);
+    context["contextGeneration"]=13; tick(50);
+    Check(GetActiveWindow()==game && DrawItemBase::VisibleGuideWindow().empty(),"map change dismisses assistant");
+    Check(WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT,"normal list events must not wake WinUI");
+    auto another=point;
+    another["pointId"]="789";
+    auto choicesBefore=queries;
+    Json published;
+    relay.Switch([&](const Json& event) { if (event.at("type")=="markerCandidates") published=event; });
+    DrawItemBase::PublishMarkerCandidates(DrawItemBase::MarkerProfile(),"MengshuTianluo",Json::array({point,another}));
+    Check(map.Enqueue(published),"local multi-point entry");
+    tick(40);
+    const auto chooser=GetActiveWindow();
+    Check(chooser!=game && DrawItemBase::VisibleGuideWindow().value("hwnd",uint64_t{})==reinterpret_cast<uintptr_t>(chooser),
+        "register multi-point chooser");
+    Capture(chooser,out/"chooser.bmp");
+    SendMessageW(chooser,WM_KEYDOWN,VK_RETURN,0);
+    tick(120);
+    Check(!IsWindow(chooser) && GetActiveWindow()!=game && !window(GetActiveWindow())->assistant && queries==choicesBefore,
+        "opening a local choice keeps point lookup separate from a map cursor");
+    SendMessageW(GetActiveWindow(),WM_CLOSE,0,0);
+    tick(50);
+    Check(WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT && GetActiveWindow()==game,"chooser returns without wake");
+    relay.Switch([&](const Json& event) {
+        if (event.at("type")=="markerCompletionChanged") ++updates;
+        if (!native.Enqueue(event)) requests.Capture(event);
+    });
+    DestroyWindow(game);
+    std::cout<<"PASS native map assistant, ring retry, stale selection, focus return and no wake"<<std::endl;
     relay.Publish({{"type","markerCandidates"},{"intent","guide"},{"total",2}});
     Check(WaitForSingleObject(requests.wake.get(),0)==WAIT_OBJECT_0 && requests.Take().size()==1,"multiple choices");
     h=open();

@@ -967,6 +967,12 @@ void RoutePlanningService::Shutdown(){
 }
 void RoutePlanningService::SetEventCallback(std::function<void(const Json&)> callback){std::scoped_lock lock(R().eventMutex);R().callback=std::move(callback);}
 Json RoutePlanningService::Snapshot(){std::scoped_lock lock(R().mutex);return SnapshotLocked();}
+std::string RoutePlanningService::PointName(const std::string& id) {
+    auto& r=R();
+    std::scoped_lock lock(r.mutex);
+    const auto it=r.names.find(id);
+    return it==r.names.end()?id:it->second;
+}
 // The tray only needs to know when to resolve the open guide's eligibility again.
 // Polling GuideTarget itself would traverse every stop and draft twice per second.
 std::uint64_t RoutePlanningService::GuideRevision() {

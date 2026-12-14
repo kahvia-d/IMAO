@@ -164,8 +164,8 @@ class Window {
             control({a,y,b,y+S(42)},completed?L"已完成 · 撤销标记":L"标记完成",Action::Complete);
             if (pad) {
                 y-=S(49);
-                c.Label({a,y,b,y+S(20)},L"LS / B 退出聚焦回到游戏 · X 放大图片 · LB/RB 翻图",S(12),muted);
-                c.Label({a,y+S(20),b,y+S(40)},L"LB+X 收起攻略 · 长按 A 完成／取消完成 · 长按 Y 跳过",S(12),muted);
+                c.Label({a,y,b,y+S(20)},assistant?L"B 返回点位列表 · X 放大图片 · LB/RB 翻图":L"LS / B 退出聚焦回到游戏 · X 放大图片 · LB/RB 翻图",S(12),muted);
+                c.Label({a,y+S(20),b,y+S(40)},assistant?L"长按 A 完成／取消完成 · Y 路线 · 长按 Y 跳过":L"LB+X 收起攻略 · 长按 A 完成／取消完成 · 长按 Y 跳过",S(12),muted);
                 if (padProgress>0) c.Box({a,y-S(4),a+int((b-a)*padProgress),y},accent);
             }
             viewport={a,a+nameHeight+S(35),b,y-S(12)};
@@ -322,7 +322,7 @@ public:
     HWND hwnd{};
     Detail detail;
     std::function<void(Action)> action;
-    bool failed=false, expanded=false, skip=false, completed=false, free=false, pad=false, loading=false;
+    bool failed=false, expanded=false, skip=false, completed=false, free=false, pad=false, assistant=false, loading=false;
     int page=0;
     double padProgress=0;
     Window() {

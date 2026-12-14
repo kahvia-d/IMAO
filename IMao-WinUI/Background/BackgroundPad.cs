@@ -49,14 +49,28 @@ internal sealed class BackgroundPad
                 input.Reset();
             }
             lastGuideSample = now;
-            if (focus.Observe(sample.Buttons))
+            bool list = guide.TryGetProperty("list", out var listing) && listing.GetBoolean();
+            bool assistant = guide.TryGetProperty("assistant", out var fromMap) && fromMap.GetBoolean();
+            if (list || assistant)
+            {
+                if (!own) { held = null; guideToken = 0; input.Reset(); return (fired, null); }
+                if (list)
+                {
+                    var page = guide.GetProperty("menu").GetBoolean() ? GamepadInputMode.Menu : GamepadInputMode.List;
+                    var request = input.Update(sample, new(page, $"list:{id}",
+                        CanCollectAll: guide.GetProperty("collect").GetBoolean()), now);
+                    Progress = request.HoldProgress;
+                    return (fired, request.Action);
+                }
+            }
+            if (!assistant && focus.Observe(sample.Buttons))
             {
                 chord.Reset();
                 input.Reset();
                 held = null;
                 return (fired, GamepadAction.ToggleGuideFocus);
             }
-            if (chord.Observe(sample) is { } world)
+            if (!assistant && chord.Observe(sample) is { } world)
             {
                 input.Reset();
                 held = null;

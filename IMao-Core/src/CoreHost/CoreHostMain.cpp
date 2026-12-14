@@ -514,7 +514,7 @@ json CursorSelection(const GamepadCursorTargets::View& view, const GamepadCursor
         {"screenY", static_cast<int>(std::lround(view.binding.origin.y + candidate.position.y))}};
 }
 
-json ResolveGamepadCursorCandidate(const json& command) {
+json ResolveGamepadCursorCandidate(const json& command, bool localWindow = false) {
     const auto profile = command.at("profileId").get<std::string>();
     const auto scene = command.at("sceneName").get<std::string>();
     const auto point = command.at("pointId").get<std::string>();
@@ -531,7 +531,8 @@ json ResolveGamepadCursorCandidate(const json& command) {
         return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(window)) == assistant &&
             registered.value("hwnd", std::uint64_t{}) == assistant &&
             registered.value("assistantGeneration", std::uint64_t{}) == assistantGeneration &&
-            controllerProcessId != 0 && GetWindowThreadProcessId(window, &owner) && owner == controllerProcessId;
+            GetWindowThreadProcessId(window, &owner) && owner != 0 &&
+            owner == (localWindow ? GetCurrentProcessId() : controllerProcessId);
     };
     if (!validAssistant()) throw std::invalid_argument("手柄助手窗口或焦点已变化，请重新选择点位");
     const auto current = ReadGamepadContext();
@@ -1004,7 +1005,8 @@ class BackgroundWorker {
                         current.value("bigMap", false) && current.value("gameFocused", false) &&
                         current.at("contextGeneration") == command.at("contextGeneration") &&
                         current.at("profileId") == command.at("profileId") && current.at("gameHwnd") == command.at("gameHwnd");
-                    if (valid) requests->Capture({{"type", "markerBackgroundGamepad"}, {"action", action},
+                    if (valid && action=="OpenAssistant") valid=native->Enqueue(command);
+                    else if (valid) requests->Capture({{"type", "markerBackgroundGamepad"}, {"action", action},
                         {"gameHwnd", current.at("gameHwnd")}, {"contextGeneration", current.at("contextGeneration")},
                         {"profileId", current.at("profileId")}});
                     SendAck(*events, command, valid, valid ? "已请求界面" : "地图状态已变化");
@@ -1411,7 +1413,9 @@ int wmain(int argc, wchar_t** wideArgv) {
         StructuredLogger::SetObserver([recorder](const StructuredLogEvent& event) { recorder->Log(event); });
         target = tray->Capture();
         auto native = std::make_shared<guide::NativeGuide>(tray->Window(),
-            [requests](const json& value) { requests->Capture(value); }, [] { return ReadGamepadContext().data; });
+            [requests](const json& value) { requests->Capture(value); }, [] { return ReadGamepadContext().data; },
+            [](const json& value) { return value.value("type","")=="resolve" ?
+                ResolveGamepadCursorCandidate(value,true) : GamepadTargets(value); });
         if (services) services->Begin(native);
         auto tick = [&] {
             native->Pump();

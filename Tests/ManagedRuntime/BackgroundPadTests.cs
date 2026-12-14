@@ -63,6 +63,27 @@ internal static class BackgroundPadTests
         Read(0, guide, 47);
         for (int i = 0; i < 44; i++) Read(GamepadButtons.Y, guide, 47);
         check(Read(0, Guide(4), 47).Action == null, "a late release never skips a replacement target");
+        JsonElement List(int token, bool collect = false) => JsonSerializer.SerializeToElement(new
+        {
+            available = true, gameHwnd = 42, contextGeneration = 7, profileId = "local",
+            nativeGuide = new { hwnd = 48, token, list = true, menu = false, collect, assistant = !collect }
+        });
+        var list = List(5);
+        Read(0, list, 48);
+        Read(GamepadButtons.A, list, 48);
+        check(Read(0, list, 48).Action == GamepadAction.Accept, "native map list confirms on release");
+        Read(GamepadButtons.B, list, 48);
+        check(Read(0, List(6), 48).Action == null, "a new list invalidates the old release");
+        Read(0, list, 48);
+        Read(GamepadButtons.Y, list, 48);
+        check(Read(0, list, 48).Action == GamepadAction.OpenRouteMenu, "native assistant retains the route menu");
+        Read(GamepadButtons.A, list, 48);
+        check(Read(0, list).Action == null, "game focus cannot confirm the inactive list");
+        var choices = List(7, true);
+        Read(0, choices, 48);
+        int all = 0;
+        for (int i = 0; i < 60; i++) if (Read(GamepadButtons.X, choices, 48).Action == GamepadAction.CompleteAll) all++;
+        check(all == 1 && Read(0, choices, 48).Action == null, "X only collects the bound list once");
         Read(0, guide);
         Read(GamepadButtons.LB | GamepadButtons.X, guide);
         check(Read(0, guide).Action == GamepadAction.CloseGuide, "close a passive guide without requesting another one");
