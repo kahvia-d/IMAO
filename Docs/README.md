@@ -175,6 +175,8 @@
 | [OfflinePerformance_20261213.md](research/OfflinePerformance_20261213.md) | 截图、大地图检索、资源加载和坐标识别的离线对照与实机复测方法 |
 | [PerformanceAndFloors_20261214.md](research/PerformanceAndFloors_20261214.md) | 12 月 12 日至 14 日的性能、回放与分层识别进展，含实测范围和待验收项 |
 | [PerformanceExploration_20261214.md](research/PerformanceExploration_20261214.md) | 探索分支的开关图取消、紧凑索引、短期映射、固定工作量回放、轻量后台与原生点位攻略对照 |
+| [TeleportRecovery_20261215.md](research/TeleportRecovery_20261215.md) | 传送后小地图定位恢复评审，含黯原快慢对照、共用历史实验、跨区反例和局部重构建议 |
+| [PreReleaseAudit_20261215.md](research/PreReleaseAudit_20261215.md) | 上版以来的代码增量、清理结果、定位回放、隔离升级回滚和未验证项 |
 | [VideoReplay.md](research/VideoReplay.md) | 本地录像分段、倍速回放、识别性能与逐帧对照 |
 | [OverlayContinuityFix_20260908.md](research/OverlayContinuityFix_20260908.md) | 小地图闪烁与大地图快拖错位（2026-09-08） |
 | [OverlayDragRecovery_20261004.md](research/OverlayDragRecovery_20261004.md) | 拖动大地图误关闭手绘草稿（2026-10-04） |
