@@ -13,7 +13,10 @@
     "tag": "v2026.12.15.1",
     "previousChannelSequence": 59,
     "sourceCommit": "75d0990f5ce7abdd4aca6ec048f30ec027cc9775",
-    "version": "2026.12.15.1"
+    "version": "2026.12.15.1",
+    "requestId": "b316b2e292d4249fc400e73daf8f86df02179405b6b959e75472b9c065bfd0dc",
+    "requestArtifactId": 16885838154,
+    "requestArtifactDigest": "c641cf444e386e7a7aef67173933166abf1e54630b28ac4f51557c2e180dff3e"
   },
   "completed": [
     {
