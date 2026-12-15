@@ -15,7 +15,11 @@ internal readonly record struct FrameStats(long Count, double Milliseconds, long
 internal sealed class PerformanceFrames(int pid)
 {
     private readonly object gate = new();
-    private readonly Dictionary<string, List<double>> chains = new();
+    public const string Header = "ProcessID,Chain,Foreground,Included,PresentQpc,MsUntilDisplayed,DisplayQpc,MsBetweenDisplayChange";
+    private readonly record struct Frame(double Interval, long? Present, double? Until, long? Display);
+    private Dictionary<string, List<Frame>> chains = new();
+    private int qpc = -1, until = -1;
+    public long Untimed { get; private set; }
     private int process = -1, swap, dropped, displayed, last, queued;
     private string problem = "";
     private readonly long[] histogram = new long[10001];
@@ -48,6 +52,8 @@ internal sealed class PerformanceFrames(int pid)
                 swap = At("SwapChainAddress");
                 dropped = At("Dropped");
                 displayed = At("msBetweenDisplayChange");
+                qpc = At("QPCTime");
+                until = At("msUntilDisplayed");
                 last = Math.Max(Math.Max(process, swap), Math.Max(dropped, displayed));
                 if (process < 0 || swap < 0 || dropped < 0 || displayed < 0)
                 {
@@ -61,32 +67,64 @@ internal sealed class PerformanceFrames(int pid)
                     CultureInfo.InvariantCulture, out var ms) || !double.IsFinite(ms) || ms <= 0 || ms > 60000) return;
             if (queued >= 8192) { problem = "帧缓存已满，部分数据缺失"; return; }
             if (!chains.TryGetValue(columns[swap], out var intervals)) chains[columns[swap]] = intervals = new();
-            intervals.Add(ms);
+            // PresentMon can deliver several seconds in one batch. In v1 QPCTime
+            // marks Present, so add its own latency to recover the display time.
+            long? present = qpc >= 0 && qpc < columns.Length &&
+                long.TryParse(columns[qpc], NumberStyles.Integer, CultureInfo.InvariantCulture, out var tick) && tick > 0 ? tick : null;
+            double? latency = until >= 0 && until < columns.Length &&
+                double.TryParse(columns[until], NumberStyles.Float, CultureInfo.InvariantCulture, out var delay) &&
+                double.IsFinite(delay) && delay >= 0 && delay <= 60000 ? delay : null;
+            long? display = null;
+            if (present is long start && latency is double elapsed)
+            {
+                var offset = (long)Math.Round(elapsed * Stopwatch.Frequency / 1000d);
+                if (start <= long.MaxValue - offset) display = start + offset;
+            }
+            intervals.Add(new(ms, present, latency, display));
             queued++;
         }
     }
 
-    public FrameStats Take(bool focused)
+    public FrameStats Take(bool focused, TextWriter? raw = null)
     {
+        Dictionary<string, List<Frame>> batch;
         lock (gate)
         {
-            FrameStats sample = default;
-            if (focused && chains.Count != 0)
-            {
-                var displayedFrames = chains.Values.MaxBy(list => list.Count)!;
-                sample = new(displayedFrames.Count, displayedFrames.Sum(), displayedFrames.Count(x => x > 50));
-                Total = new(Total.Count + sample.Count, Total.Milliseconds + sample.Milliseconds, Total.Stutters + sample.Stutters);
-                foreach (double ms in displayedFrames)
-                {
-                    var bin = Math.Clamp((int)Math.Round(ms * 10), 1, histogram.Length - 1);
-                    histogram[bin]++;
-                    if (bin == histogram.Length - 1) longFrames += ms;
-                }
-            }
-            chains.Clear();
+            if (queued == 0) return default;
+            batch = chains;
+            chains = new();
             queued = 0;
-            return sample;
         }
+
+        // The sampler is the sole consumer. Do not hold the pipe reader's
+        // lock while formatting frames or flushing to disk.
+        var selected = focused ? batch.Values.MaxBy(list => list.Count) : null;
+        double duration = 0;
+        int stutters = 0;
+        foreach (var (chain, frames) in batch)
+        {
+            // Keep chains distinguishable within this run without exporting
+            // addresses, executable names or any raw strings from the pipe.
+            var chainId = unchecked((uint)StringComparer.Ordinal.GetHashCode(chain));
+            bool included = frames == selected;
+            foreach (var frame in frames)
+            {
+                if (!frame.Display.HasValue) ++Untimed;
+                var ms = frame.Interval;
+                raw?.WriteLine(FormattableString.Invariant(
+                    $"{pid},{chainId},{(focused ? 1 : 0)},{(included ? 1 : 0)},{frame.Present},{frame.Until},{frame.Display},{ms}"));
+                if (!included) continue;
+                duration += ms;
+                if (ms > 50) ++stutters;
+                var bin = Math.Clamp((int)Math.Round(ms * 10), 1, histogram.Length - 1);
+                histogram[bin]++;
+                if (bin == histogram.Length - 1) longFrames += ms;
+            }
+        }
+        raw?.Flush();
+        var sample = new FrameStats(selected?.Count ?? 0, duration, stutters);
+        Total = new(Total.Count + sample.Count, Total.Milliseconds + duration, Total.Stutters + stutters);
+        return sample;
     }
 
     // Constant space even for manual recordings. 0.1 ms buckets, with one
@@ -111,7 +149,7 @@ internal sealed class PerformanceFrames(int pid)
     }
 }
 
-internal sealed class PerformanceTrace : IAsyncDisposable
+internal sealed class PerformanceTrace(TextWriter? raw = null) : IAsyncDisposable
 {
     public const string Tool = "PresentMon-2.5.1.exe";
     private const string Digest = "9BEC3083069F58F911E6A512F4806DB51A27BD096103087BC1D05EF54C80A191";
@@ -151,7 +189,7 @@ internal sealed class PerformanceTrace : IAsyncDisposable
                 return;
             }
             var info = Command("--session_name", name, "--process_id", pid.ToString(CultureInfo.InvariantCulture),
-                "--output_stdout", "--no_console_stats", "--v1_metrics", "--terminate_on_proc_exit");
+                "--output_stdout", "--no_console_stats", "--v1_metrics", "--qpc_time", "--terminate_on_proc_exit");
             if (duration.HasValue)
             {
                 info.ArgumentList.Add("--timed");
@@ -178,7 +216,7 @@ internal sealed class PerformanceTrace : IAsyncDisposable
     {
         if (child?.HasExited == true && Frames!.Problem.Length == 0) Frames.Fail("帧率组件已退出，数据可能不完整");
         if (pid != Pid && Pid.HasValue) Frames!.Fail("游戏已退出或切换，需重新开始帧率采集");
-        return Frames?.Take(focused && pid == Pid) ?? default;
+        return Frames?.Take(focused && pid == Pid, raw) ?? default;
     }
 
     public async ValueTask DisposeAsync()

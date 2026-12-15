@@ -14,6 +14,9 @@ internal sealed record PerformanceReport
     public double Seconds { get; init; }
     public string Resolution { get; init; } = "";
     public long Samples { get; init; }
+    public long QpcFrequency { get; init; }
+    public int LogicalProcessors { get; init; }
+    public long UntimedIntervals { get; init; }
     public double? Cpu { get; init; }
     public double? ServicesCpu { get; init; }
     public double? ServicesWorking { get; init; }
@@ -128,7 +131,8 @@ internal sealed record PerformanceReport
     {
         var e = point.Events;
         if (e.MapOpened == 0 && e.MapClosed == 0 && e.FirstMap.Count == 0 && e.Lost == 0 &&
-            e.Reacquired == 0 && e.Teleports == 0 && point.Frames.Stutters == 0 && e.Errors == 0) return "";
+            e.Reacquired == 0 && e.Teleports == 0 && point.Frames.Stutters == 0 && e.Errors == 0 &&
+            point.BusiestCoreThread?.OneCorePercent is not >= 80) return "";
         var items = new List<string>();
         if (e.MapOpened > 0) items.Add("打开大地图");
         if (e.FirstMap.Count > 0) items.Add($"首次定位 {Value(e.FirstMap.Mean)} ms");
@@ -137,6 +141,8 @@ internal sealed record PerformanceReport
         if (e.Lost > 0) items.Add($"触发定位恢复 ×{e.Lost}");
         if (e.Reacquired > 0) items.Add($"重新定位请求 ×{e.Reacquired}");
         if (e.Errors > 0) items.Add($"核心错误 ×{e.Errors}");
+        if (point.BusiestCoreThread is { OneCorePercent: >= 80 } hot)
+            items.Add($"识别核心 {hot.Role}（线程 {hot.Tid}）占单核 {Value(hot.OneCorePercent)}%");
         if (point.Frames.Stutters > 0)
         {
             items.Add($"超过 50 ms ×{point.Frames.Stutters}");
@@ -178,6 +184,12 @@ internal sealed record PerformanceReport
                 gap = false;
             }
             html.Append("'/></svg>");
+        }
+        Plot("识别核心最忙线程 · 单个逻辑核占用率 %", x => x.BusiestCoreThread?.OneCorePercent);
+        if (QpcFrequency > 0)
+        {
+            html.Append($"<p>本次采集按 {LogicalProcessors} 个逻辑核计算进程占用率。threads.jsonl 记录识别核心每秒各线程用时，单线程 100% 表示占满一个逻辑核。新线程首次采样只记基线，采样之间已退出的线程可能漏计。</p>");
+            html.Append($"<p>frames.csv 记录游戏显示间隔，Included=1 表示计入帧率。DisplayQpc 由提交时刻加显示延迟得到，可与线程窗口的 StartQpc、EndQpc 对齐，每秒 {QpcFrequency} 个计数。前台状态按收到数据的窗口判断。</p>");
         }
         Plot("游戏显示帧率 · FPS", x => x.Frames.Fps);
         Plot("游戏平均显示帧间隔 · ms", x => x.Frames.Count == 0 ? null : x.Frames.Milliseconds / x.Frames.Count);

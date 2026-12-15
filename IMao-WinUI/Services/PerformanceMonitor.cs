@@ -204,7 +204,12 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
         var directory = Path.Combine(Root, id);
         Directory.CreateDirectory(directory);
         using var sampler = new PerformanceSampler();
-        var trace = new PerformanceTrace();
+        using var rawFrames = new StreamWriter(Path.Combine(directory, "frames.csv"), false, new UTF8Encoding(false));
+        rawFrames.WriteLine(PerformanceFrames.Header);
+        rawFrames.Flush();
+        var trace = new PerformanceTrace(rawFrames);
+        using var rawThreads = new StreamWriter(Path.Combine(directory, "threads.jsonl"), false, new UTF8Encoding(false));
+        var threads = new PerformanceThreads();
         var windows = new PerformanceWindow();
         var cpu = new Measurement();
         var recorderCpu = new Measurement();
@@ -229,6 +234,19 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
         void Sample(PerformanceTarget state, TimeSpan elapsed, bool final)
         {
             var point = sampler.Sample(state, events.Take(), storage, elapsed.TotalSeconds, trace);
+            var snapshot = threads.Sample(state.CorePid);
+            rawThreads.WriteLine(JsonSerializer.Serialize(snapshot));
+            rawThreads.Flush();
+            if (snapshot.Warning.Length > 0 && warnings.Count < 12) warnings.Add(snapshot.Warning);
+            // A single scheduler tick can dominate very short final intervals.
+            // Retain raw data for those tails but exclude them from the chart.
+            ThreadUsage? hottest = null;
+            if (snapshot.StartQpc is long from && Stopwatch.GetElapsedTime(from, snapshot.EndQpc).TotalMilliseconds >= 250)
+            {
+                foreach (var thread in snapshot.Threads)
+                    if (thread.OneCorePercent is double load && load > (hottest?.OneCorePercent ?? -1)) hottest = thread;
+            }
+            point = point with { ThreadSampleQpc = snapshot.EndQpc, BusiestCoreThread = hottest };
             windows.Merge(point.Events);
             foreach (var warning in point.Warning.Split(" · ", StringSplitOptions.RemoveEmptyEntries))
                 if (warning != "GPU 计数器预热中" && warnings.Count < 12) warnings.Add(warning);
@@ -303,8 +321,12 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
             warnings.Add("部分存储目录无法读取");
         if (uiGpu.Count + coreGpu.Count + gameGpu.Count == 0) warnings.Add("未取得 GPU 样本");
         var total = trace.Frames?.Total ?? default;
+        if (trace.Frames?.Untimed is > 0)
+            warnings.Add($"有 {trace.Frames.Untimed} 条显示间隔缺少有效时间戳");
         var report = new PerformanceReport
         {
+            QpcFrequency = Stopwatch.Frequency, LogicalProcessors = Environment.ProcessorCount,
+            UntimedIntervals = trace.Frames?.Untimed ?? 0,
             Started = start, Version = version, Seconds = length.TotalSeconds, Id = id, Resolution = resolution,
             ServicesCpu = servicesCpu.Mean, ServicesWorking = servicesWorking.Mean,
             RecorderCpu = recorderCpu.Mean, RecorderWorking = recorderWorking.Mean,

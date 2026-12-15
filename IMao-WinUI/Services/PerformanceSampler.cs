@@ -14,6 +14,8 @@ internal sealed record PerformancePoint(DateTimeOffset At, double Seconds, strin
     ProcessUsage? Ui, ProcessUsage? Core, ProcessUsage? Game, bool Foreground, string Resolution,
     FrameStats Frames, PerformanceWindow Events, DiskUsage? Storage, string FrameStatus, string Warning, ProcessUsage? Recorder = null, ProcessUsage? Services = null, bool ServicesExpected = false)
 {
+    public long? ThreadSampleQpc { get; init; }
+    public ThreadUsage? BusiestCoreThread { get; init; }
     private bool MissingServices => ServicesExpected && Services is null;
     public double? TotalCpu => !MissingServices && Ui?.Cpu is double ui && Core?.Cpu is double core
         ? ui + core + (Recorder is null ? 0 : Recorder.Cpu) + (Services is null ? 0 : Services.Cpu) : null;

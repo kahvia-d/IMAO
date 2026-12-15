@@ -238,6 +238,47 @@ var blocked = new PerformanceFrames(5);
 blocked.Read("error: failed to start trace session: access denied.");
 Check(blocked.Problem.Contains("权限") && blocked.Total.Fps is null, "permission failure is visible even for a zero exit code");
 
+var rawFrames = new PerformanceFrames(572);
+var csv = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+rawFrames.Read("Application,ProcessID,SwapChainAddress,Dropped,msBetweenDisplayChange,msUntilDisplayed,QPCTime");
+rawFrames.Read("NEVER_EXPORT,572,main,0,3365.375,2.5,400000000");
+rawFrames.Read("NEVER_EXPORT,572,main,0,11.125,3,400100000");
+rawFrames.Read("NEVER_EXPORT,572,side,0,11,2,400010000");
+rawFrames.Read("NEVER_EXPORT,572,main,1,999,2,400020000");
+rawFrames.Read("NEVER_EXPORT,573,main,0,999,2,400030000");
+var rawWindow = rawFrames.Take(true, csv);
+rawFrames.Read("NEVER_EXPORT,572,main,0,42,1,400200000");
+rawFrames.Take(false, csv);
+rawFrames.Take(true, csv);
+var rows = csv.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Split(',')).ToList();
+var delayed = rows.Single(x => x[4] == "400000000");
+Check(rows.Count == 4 && rows.Count(x => x[3] == "1") == 2 && rows.Last()[2] == "0" &&
+    rawWindow.Count == 2 && rawFrames.Total.Stutters == 1 && !csv.ToString().Contains("NEVER_EXPORT"),
+    "raw frames retain focus and chain selection without dropped frames, foreign PID or process text");
+Check(long.Parse(delayed[6]) == 400000000L + (long)Math.Round(Stopwatch.Frequency * .0025)
+    && delayed[7] == "3365.375", "delayed frames use present QPC plus display latency, never the reader clock");
+var missingClock = new PerformanceFrames(572);
+missingClock.Read("ProcessID,SwapChainAddress,Dropped,msBetweenDisplayChange");
+missingClock.Read("572,main,0,12");
+var missingCsv = new StringWriter();
+Check(missingClock.Take(true, missingCsv).Count == 1 && missingCsv.ToString().Trim().EndsWith(",,,,12")
+    && missingClock.Untimed == 1, "legacy display intervals remain usable with missing timestamps explicitly counted");
+
+var threads = new PerformanceThreads();
+var at = Stopwatch.GetTimestamp();
+ThreadCounter Counter(long created, long cpu) => new(77, created, 0, cpu, (ulong)cpu, "IMao.capture");
+var baseline = threads.Update(101, at, [Counter(100, 9000000)], 0);
+var hot = threads.Update(101, at + Stopwatch.Frequency, [Counter(100, 19000000)], 0);
+var reused = threads.Update(101, at + 2 * Stopwatch.Frequency, [Counter(101, 20000000)], 0);
+var switched = threads.Update(201, at + 3 * Stopwatch.Frequency, [Counter(101, 30000000)], 1);
+Check(baseline.Threads.Single().OneCorePercent is null && hot.Threads.Single().OneCorePercent == 100
+    && hot.Threads.Single().UserMs == 1000 && hot.Threads.Single().Cycles == 10000000,
+    "a second of thread work is one full logical CPU independent of machine size");
+Check(reused.Threads.Single().OneCorePercent is null && switched.Threads.Single().OneCorePercent is null &&
+    switched.Unreadable == 1, "PID and TID reuse reset counters and unreadable threads stay explicit");
+var realThreads = threads.Sample(Environment.ProcessId);
+Check(realThreads.Threads.Count > 0 && realThreads.EndQpc >= at, "real Windows thread snapshot contains the recorder test process");
+
 var mixed = new PerformanceEvents();
 mixed.Record("coordinate-readout-latency","eligible=0 captureToConsumeMs=213500 submitToCompleteMs=3");
 mixed.Record("coordinate-readout-latency","eligible=1 captureToConsumeMs=4300 submitToCompleteMs=4278");
@@ -304,6 +345,11 @@ var path = Path.Combine(root, report.Id);
 var contents = File.ReadAllText(Path.Combine(path, "timeline.jsonl"));
 Check(!contents.Contains("NEVER_EXPORT") && File.Exists(Path.Combine(path, "report.html")) && File.Exists(Path.Combine(path, "summary.json")),
     "local readable report and structured timeline without raw event text");
+Check(report.QpcFrequency == Stopwatch.Frequency && report.LogicalProcessors == Environment.ProcessorCount &&
+    File.ReadLines(Path.Combine(path, "frames.csv")).Single().Contains("DisplayQpc") &&
+    File.ReadLines(Path.Combine(path, "threads.jsonl")).Count() == report.Samples &&
+    htmlHasDiagnostics(path), "timed recording flushes both diagnostic files and explains unavailable samples");
+static bool htmlHasDiagnostics(string dir) => File.ReadAllText(Path.Combine(dir, "report.html")).Contains("threads.jsonl");
 monitor.Start(null);
 monitor.Record("coordinate-readout-latency", "captureToConsumeMs=33 submitToCompleteMs=1");
 await monitor.StopAsync().WaitAsync(TimeSpan.FromSeconds(12));
