@@ -13,6 +13,8 @@
 #include "App/MapUiVisualDetector.h"
 #include "App/MinimapResumePolicy.h"
 #include "App/RegionRecovery.h"
+#include "SparseTerrainReplay.h"
+#include "Coordinate/VisualLocalization/MinimapBeaconHints.h"
 #include "Coordinate/locationCalculator/MapCoordinate.h"
 #include "Feature/CandidateFeaturePack.h"
 #include "Feature/KuroTileFeaturePack.h"
@@ -1518,11 +1520,32 @@ int wmain(int argumentCount, wchar_t** arguments) {
     const double resourceLoadMilliseconds = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - loadStart).count();
     const auto workingSetAfterLoad = WorkingSetBytes();
-    if (!GlobalVisualLocalizer::Initialize(resources, error)) {
+    std::vector<VisualMapHint> beacons;
+    if (manifest.contains("sparseTiles")) {
+        beacons = MinimapBeaconHints([](int scene) {
+            const auto path = ResourceSnapshotContext::MapDataRoot() / "runtime" /
+                ("itemsData_" + Scene::SceneIdToName(scene) + ".json");
+            std::ifstream input(path);
+            if (!input) throw std::runtime_error("Missing runtime markers");
+            nlohmann::json metadata;
+            return MarkerCatalog::Read(input, scene, Scene::Find(scene)->kuroStateId, metadata);
+        });
+    }
+    if (!GlobalVisualLocalizer::Initialize(resources, error, beacons)) {
         std::cerr << "Visual localizer failed to initialize: " << error << '\n';
         return 1;
     }
 
+    if (manifest.contains("sparseTiles")) {
+        int status = 1;
+        try {
+            status = SparseTerrainReplay::Run(manifest, reportPath);
+        } catch (const std::exception& e) {
+            std::cerr << "Sparse terrain replay failed: " << e.what() << '\n';
+        }
+        GlobalVisualLocalizer::Shutdown();
+        return status;
+    }
     const int requiredPublications = static_cast<int>(std::count_if(manifest.at("samples").begin(), manifest.at("samples").end(),
         [](const auto& sample) { return sample.value("mustPublish", false); }));
     int requiredPublished = 0, latencyViolations = 0;

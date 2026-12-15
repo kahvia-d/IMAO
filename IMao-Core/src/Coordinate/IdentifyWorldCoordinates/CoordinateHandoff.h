@@ -62,9 +62,9 @@ public:
         return frame > readFrame_ && capturedAt != Clock::time_point{} &&
             capturedAt > readCapture_ && capturedAt <= now;
     }
-    void BreakReadoutStreak() { readCount_ = 0; }
+    void BreakReadoutStreak() { readCount_ = 0; pendingJump_ = false; }
     bool ConfirmReadout(std::uint64_t frame, Clock::time_point capturedAt, int scene, double x, double y,
-        const ReadoutPrior* prior = nullptr) {
+        const ReadoutPrior* prior = nullptr, float score = 1.f) {
         usedReadoutPrior_ = false;
         if (!std::isfinite(x) || !std::isfinite(y)) return false;
         if(frame <= readFrame_ || capturedAt <= readCapture_)return false;
@@ -78,8 +78,25 @@ public:
             capturedAt - prior->capturedAt <= std::chrono::milliseconds(1500) &&
             std::isfinite(prior->x) && std::isfinite(prior->y)) {
             const auto seconds = std::chrono::duration<double>(capturedAt - prior->capturedAt).count();
-            usedReadoutPrior_ = std::hypot(x-prior->x,y-prior->y) <= (std::max)(30.,100.*seconds);
+            const auto jump = std::hypot(x-prior->x,y-prior->y);
+            usedReadoutPrior_ = jump <= (std::max)(30.,100.*seconds);
+            // A loose travel budget rules out impossible positions, but does
+            // not corroborate a single doubtful digit (e.g. -731 -> -751).
+            // Recheck only this outlier, never make it the new trusted prior.
+            const bool doubtful = (score < .90f && jump > (std::max)(6.,24.*seconds)) ||
+                jump > (std::max)(14.,100.*seconds);
+            if (doubtful) {
+                usedReadoutPrior_ = false;
+                const bool repeated = pendingJump_ && agrees && elapsed <= .50 &&
+                    std::hypot(x-readX_,y-readY_) <= (std::max)(4.,80.*elapsed);
+                if (!repeated) {
+                    readCount_=1; readFrame_=frame; readCapture_=capturedAt;
+                    readX_=x; readY_=y; readScene_=scene; pendingJump_=true;
+                    return false;
+                }
+            }
         }
+        pendingJump_ = false;
         readCount_=agrees?readCount_+1:1;
         if (usedReadoutPrior_) readCount_=(std::max)(2,readCount_);
         readFrame_=frame;readCapture_=capturedAt;
@@ -129,5 +146,5 @@ private:
     std::uint64_t readFrame_=0;
     int readScene_=0,readCount_=0;
     double readX_=0,readY_=0;
-    bool usedReadoutPrior_ = false;
+    bool usedReadoutPrior_ = false, pendingJump_ = false;
 };

@@ -10,8 +10,8 @@
 
 // One immutable, continuous candidate matrix. The Mat reference owns its bytes
 // until AFTER the index is destroyed. Candidate builders must never modify it.
-// Same KD-tree/L2/checks parameters and DMatch conversion as OpenCV's matcher,
-// without DescriptorCollection's merge copy or miniflann's features_clone.
+// Candidate search uses two KD trees with OpenCV's L2 distances, 32 checks
+// and DMatch conversion. The separate vocabulary lookup uses four trees.
 class OwnedFlannMatcher {
 public:
     static constexpr int TreeCount = 2;

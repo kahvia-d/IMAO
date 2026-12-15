@@ -1,18 +1,18 @@
 #include "../Runtime/CaptureContinuity.h"
 #include "../Runtime/GameCaptureTarget.h"
+#include "../Diagnostics/ThreadRole.h"
 #include "ScreenMotionTracker.h"
 #include "../Runtime/PositionDisplayPolicy.h"
 #include "../Feature/Match/SceneMapFeatures.h"
 #include "App.h"
+#include "../Coordinate/VisualLocalization/MinimapBeaconHints.h"
 #include "../Runtime/BrowserFrame.h"
 #include "ViewportSchedule.h"
 #include "../Runtime/GamepadWorldActions.h"
 #include "../Runtime/GuideHotkeyRouting.h"
 #include "../Runtime/LayeredMapState.h"
 #include "../Runtime/MinimapCoordinateLayout.h"
-#include "../Runtime/MinimapCrop.h"
 #include "..\Coordinate\locationCalculator\RelativeCoordinates.h"
-#include "../Coordinate/VisualLocalization/RecoveryPolicy.h"
 #include "..\Coordinate\locationCalculator\ScreenCoordinate.h"
 #include "..\ImguiDraw\Items\DrawItemOnMinMap.h"
 #include "..\ImguiDraw\Items\DrawItemOnGameMap.h"
@@ -25,6 +25,7 @@
 #include "../ImguiDraw/Routes/DrawRouteOnMinMap.h"
 #include "../ImguiDraw/Items/DrawMarkerInteraction.h"
 #include "../Diagnostics/Diagnostics.h"
+#include "../Diagnostics/ThreadWorkTiming.h"
 #include "../Diagnostics/ReproCapture.h"
 #include "../Runtime/FrameStorageTrace.h"
 #include "../Runtime/RuntimeStatus.h"
@@ -35,9 +36,7 @@
 #include "../Runtime/IsolationSwitches.h"
 #include "../WindowsCapture/ClientCaptureGeometry.h"
 #include "MinimapHudEvidence.h"
-#include "../Coordinate/VisualLocalization/MinimapTerrainEvidence.h"
 #include "MapPlayerReference.h"
-#include "../Coordinate/VisualLocalization/DenseMapConfirmer.h"
 
 #include <algorithm>
 #include <cctype>
@@ -89,13 +88,6 @@ AutoRoute::Start PlanningStart(int sceneId, const Coordinate& mapCoordinate,
         "playerSnapshot", timestamp, generation, valid && Scene::IsKnown(sceneId)};
 }
 
-Coordinate ImgMapToWorldCoordinate(const Coordinate& mapCoordinate, int sceneId) {
-	const auto* scene = Scene::Find(sceneId);
-	if (scene == nullptr || scene->scale == 0.0) return {};
-	return Coordinate((mapCoordinate.x - scene->originX) / scene->scale,
-		(mapCoordinate.y - scene->originY) / scene->scale);
-}
-
 double CaptureWidth(const std::vector<cv::Point2f>& corners) {
 	return corners.size() == 4 ? cv::norm(corners[1] - corners[0]) : 0.0;
 }
@@ -104,6 +96,26 @@ double CaptureHeight(const std::vector<cv::Point2f>& corners) {
 	return corners.size() == 4 ? cv::norm(corners[3] - corners[0]) : 0.0;
 }
 
+}
+
+Coordinate App::ImgMapToWorldCoordinate(const Coordinate& mapCoordinate, int sceneId) {
+	const auto* scene = Scene::Find(sceneId);
+	if (scene == nullptr || scene->scale == 0.0) return {};
+	return Coordinate((mapCoordinate.x - scene->originX) / scene->scale,
+		(mapCoordinate.y - scene->originY) / scene->scale);
+}
+
+void App::UpdatePlanningPlayer() {
+    RoutePlanningService::UpdatePlayer(PlanningStart(playerLocationLock.sceneId, playerLocationLock.mapCoordinate,
+        playerLocationLock.confirmedAt, coordinateUiGeneration, true));
+}
+
+void App::StartCoordinateReader(const char* trigger) {
+    if (ocrPreloadStarted) return;
+    const auto model = ResourceSnapshotContext::BaselineRoot() / "models" / "coordinate-ctc";
+    IdentifyWorldCoordinates::BeginPreload(model.string());
+    ocrPreloadStarted = true;
+    Diagnostics::Record("ocr-preload", std::string("enabled=true trigger=") + trigger);
 }
 
 bool App::Init() {
@@ -141,16 +153,13 @@ bool App::Init() {
 	}
     // Start only in an exploration session with a validated game and loaded
     // map. Model initialization overlaps the scene detector and never blocks SURF.
-    if (ocrAssistEnabled && !ocrPreloadStarted && !Isolation::Enabled(Isolation::kLocalization) &&
-        !Isolation::Enabled(Isolation::kGameStateDetection) && !Isolation::Enabled(Isolation::kCapture)) {
-        IdentifyWorldCoordinates::BeginPreload((assetRoot / "models" / "coordinate-ctc").string());
-        ocrPreloadStarted = true;
-        Diagnostics::Record("ocr-preload", "enabled=true trigger=exploration-init");
-    }
+    if (!Isolation::Enabled(Isolation::kLocalization) && !Isolation::Enabled(Isolation::kGameStateDetection) &&
+        !Isolation::Enabled(Isolation::kCapture)) StartCoordinateReader("exploration-init");
 	RuntimeStatus::SetMessage("正在初始化全局地图定位器");
 	const auto visualLocalizerStart = std::chrono::steady_clock::now();
 	std::string visualError;
-	const bool visualReady = GlobalVisualLocalizer::Initialize(featureResources, visualError);
+	const bool visualReady = GlobalVisualLocalizer::Initialize(featureResources, visualError,
+        MinimapBeaconHints([](int scene) { return DrawItemBase::MarkerPoints(scene); }));
 	Diagnostics::Record("visual-localizer-init", "ready=" + std::to_string(visualReady) +
 		" durationMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
 			std::chrono::steady_clock::now() - visualLocalizerStart).count()) + " error=" + visualError);
@@ -223,6 +232,9 @@ bool App::Init() {
 }
 
 void App::Thread_Capture() {
+    const Diagnostics::ThreadRole threadRole(L"IMao.capture");
+    Diagnostics::Record("exploration-capture", "state=start session=" + std::to_string(coordinateSessionId) +
+        ThreadWorkTiming::Stamp());
     try {
         CaptureApartment apartment;
         FramePacer pacer;
@@ -249,7 +261,8 @@ void App::Thread_Capture() {
         auto surfaceRefreshAt=std::chrono::steady_clock::time_point{};
         std::uint64_t surfaceRevision=GameCaptureTarget::Revision();
         while (!allThreadStopFlag.load()) {
-            const auto start = std::chrono::steady_clock::now();
+            const auto captureStart = ThreadWorkTiming::Read();
+            const auto start = captureStart.at;
             if (GameCaptureTarget::Read() && start-surfaceRefreshAt>=std::chrono::milliseconds(250)) {
                 std::string surfaceError;const bool ready=GameCaptureTarget::RefreshBrowserSurface(surfaceError);
                 surfaceRefreshAt=std::chrono::steady_clock::now();
@@ -285,7 +298,13 @@ void App::Thread_Capture() {
             } catch (const std::exception& error) {
                 Diagnostics::Record("capture-frame-error", error.what());
             }
-            const auto captureMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            const auto captureEnd = std::chrono::steady_clock::now();
+            const auto captureMs = ThreadWorkTiming::Ms(captureEnd - start);
+            if (captureMs >= 50.0) {
+                const auto end = ThreadWorkTiming::Read();
+                Diagnostics::Record("recovery-worker-timing", "worker=capture session=" + std::to_string(coordinateSessionId) +
+                    " sequence=" + std::to_string(sequence) + ThreadWorkTiming::Fields(captureStart, end));
+            }
             captureTotalMs += captureMs; captureMaxMs = std::max(captureMaxMs, captureMs); ++captureAttempts;
             const bool slowCapture = captureMs > OverlayPacing::kSlowCaptureMs;
             if (slowCapture) ++slowCaptures;
@@ -306,7 +325,7 @@ void App::Thread_Capture() {
                     ReproCapture::Record("capture-published", {{"capturedSteadyMs",
                         std::chrono::duration_cast<std::chrono::milliseconds>(capturedAt.time_since_epoch()).count()}});
                     // 按当前档位与场景的采集周期动态计算帧有效期，避免低频档位误判帧过期。
-                    const auto currentPacing = CurrentEffectivePacing();
+                    const auto currentPacing = LocalizationPacing();
                     const auto publishScenario = viewportWindow.Open()
                         ? OverlayPacing::CaptureScenario::BigMap
                         : (isExistMinMap.load()
@@ -353,7 +372,7 @@ void App::Thread_Capture() {
                         ? OverlayPacing::CaptureScenario::MinimapReadout
                         : OverlayPacing::CaptureScenario::MinimapVisual)
                     : OverlayPacing::CaptureScenario::Idle);
-            const auto pacing = CurrentEffectivePacing();
+            const auto pacing = LocalizationPacing();
             const auto baseCapturePeriod = OverlayPacing::ResolveBaseCapturePeriod(pacing, scenario, captureRect.bottom);
             auto capture = graphicsCapture ? graphicsCapture->Getcapture() : nullptr;
             const bool sourcePaced = capture && capture->SetMinUpdateInterval(baseCapturePeriod);
@@ -394,7 +413,7 @@ void App::Thread_Capture() {
                 !slowCapture && sequence != 0 && !GameCaptureTarget::Read()) {
                 capture->WaitForAdvance(sequence, deadline);
             } else {
-                pacer.WaitUntil(deadline);
+                pacer.WaitForCapture(deadline, allThreadStopFlag);
             }
         }
     } catch (const std::exception& error) {
@@ -406,10 +425,13 @@ void App::Thread_Capture() {
     }
     capturedFrames.Publish({});
     overlayVisibility.Publish({});
+    Diagnostics::Record("exploration-capture", "state=stop session=" + std::to_string(coordinateSessionId) +
+        ThreadWorkTiming::Stamp());
 }
 
 winrt::IAsyncAction App::Start() {
 	co_await winrt::resume_background();
+    const Diagnostics::ThreadRole threadRole(L"IMao.localization");
 	auto startTime = std::chrono::high_resolution_clock::now();
 	int cycleTime = 100;
     uint64_t lastLocalizedFrame = 0;
@@ -456,7 +478,7 @@ winrt::IAsyncAction App::Start() {
             LocalizationLatencyTrace::Scope phase(localizationLatency, "result-ready-check", latest->frameId);
             resultReady = IdentifyWorldCoordinates::HasLatestResult() || readoutVisualWorker.HasResult();
         }
-        const auto pacing = CurrentEffectivePacing();
+        const auto pacing = LocalizationPacing();
         readoutActiveForCapture.store(coordinateHandoff.ReadoutActive());
         const bool timerReady = serviceContext && serviceCaptureFresh && coordinateHandoff.ReadoutActive() && !ocrRequestInFlight &&
             latest->frameId != lastOcrSubmittedFrame && serviceNow - lastOcrSubmitAt >= std::chrono::milliseconds(50) &&
@@ -654,11 +676,20 @@ winrt::IAsyncAction App::Start() {
 			minimapResumePolicy.Reset();
 			coordinateHandoff.Reset();
             ocrCoordinateGate.Reset();
+            readoutRegion = {};
+            readoutRetry = {};
+            retryReadoutCapture.store(false);
             lastPositionCapturedAt = {};
             lastOcrSubmittedFrame = 0;
             if (!coordinateVisible) { coordinateRecoveryStartedAt.reset(); GlobalVisualLocalizer::CancelPending(); }
 		}
 		coordinateRecovery.SetVisible(coordinateVisible);
+        // The very first visible frame is still Uninitialized. Waiting for
+        // Recovering here would spend an entire tracking tick before starting.
+        recoverySchedule.SetContext(coordinateSessionId, coordinateUiGeneration,
+            coordinateVisible && playerCurrentSceneId == 0 && !coordinateHandoff.ReadoutActive() &&
+            (coordinateRecovery.State() == CoordinateLockState::Uninitialized ||
+                coordinateRecovery.ShouldRequestRecognition()), CoordinateHandoff::Clock::now());
 		if (coordinateVisible) {
 			Coordinate playerROC;
 			float minMapRadius;
@@ -668,21 +699,11 @@ winrt::IAsyncAction App::Start() {
 
             localizationLatency.SetStage("minimap-position", captured.frameId);
             const auto minimapPositionStarted = std::chrono::steady_clock::now();
-            minimapPositionKnown = co_await GetMinMapPlayerROC(currentSnapshot, playerROC, minMapRadius);
+            minimapPositionKnown = GetMinMapPlayerROC(currentSnapshot, playerROC, minMapRadius);
             localizationLatency.SetStage("minimap-layout", captured.frameId);
             minimapPositionMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - minimapPositionStarted).count();
 			if (minimapPositionKnown) {
-				// Warm OCR after first lock without starting a readout or predicting a position.
-				if (coordinateTrust.HasScene()) {
-					if (ocrAssistEnabled && !ocrPreloadStarted) {
-						const auto ocrModelDirectory = ResourceSnapshotContext::BaselineRoot() /
-							"models" / "coordinate-ctc";
-						IdentifyWorldCoordinates::BeginPreload(ocrModelDirectory.string());
-						ocrPreloadStarted = true;
-						Diagnostics::Record("ocr-preload", "enabled=true trigger=warmup-after-first-lock");
-					}
-                }
                 // The accepted position and its captured image are the only layout anchor.
                 // Real image tracking supplies screen motion; never predict or smooth a second center.
                 const auto renderNow = std::chrono::steady_clock::now();
@@ -724,8 +745,12 @@ winrt::IAsyncAction App::Start() {
                 }
             }
 
+            const auto serviceAt = CoordinateHandoff::Clock::now();
+            const bool confirming = minimapResumePolicy.AwaitingConfirmation() || globalVisualConfirmation.Pending() ||
+                visualRecoveryHints.AllowReadoutRetry(visualHintVersion, serviceAt);
             cycleTime = coordinateHandoff.ReadoutActive()
-                ? static_cast<int>(ReadoutWorkSchedule::ServiceInterval().count()) : pacing.minMapUpdateCycleMs;
+                ? static_cast<int>(ReadoutWorkSchedule::ServiceInterval().count())
+                : recoverySchedule.CycleMs(pacing.minMapUpdateCycleMs, serviceAt, confirming);
 		}else{
 			DrawItemOnMinMap::ClearNearItemsData();
 		}
@@ -949,6 +974,7 @@ winrt::IAsyncAction App::GetMatSnapshot(bool isTaketAsync, CapturePixels& result
 
 
 void App::Thread_DetectGameState() {
+    const Diagnostics::ThreadRole threadRole(L"IMao.visibility");
     FrameStorage::Scope detectionOrigin(FrameStorage::Origin::StateDetection);
 	const int cycleTime = 100;
 	auto lastStateReport = std::chrono::steady_clock::time_point{};
@@ -999,6 +1025,21 @@ void App::Thread_DetectGameState() {
     uint64_t lastObservedFrame = 0;
     auto lastVisibilityTimingReport = std::chrono::steady_clock::time_point{};
     bool previousHudConflict = false;
+    const auto invalidateFrame = [&](const char* reason) {
+        GamepadContextSnapshot::Shared().Invalidate(coordinateSessionId);
+        visibilityPolicy.Reset();
+        overlayVisibility.Publish({});
+        GoodMatchSize_IconTask = 0;
+        GoodMatchSize_IconWavePlateCrystal = 0;
+        mapUiState.Reset();
+        viewportWindow.Close();
+        isExistMinMap = false;
+        coordinateSuspendRequested = true;
+        mapViewportResetRequested = true;
+        DrawItemOnGameMap::ClearNearItemsData();
+        DrawItemOnMinMap::ClearNearItemsData();
+        Diagnostics::Record("game-state-frame-error", reason);
+    };
 	while (!allThreadStopFlag) {
 		auto start = std::chrono::high_resolution_clock::now();
 		// This is a background sampling thread.  A transient capture with a
@@ -1102,7 +1143,8 @@ void App::Thread_DetectGameState() {
 		}
 		else {
 		if (!stateSnapshot.empty()) {
-			const auto probeStarted = std::chrono::steady_clock::now();
+            const auto probeSample = ThreadWorkTiming::Read();
+            const auto probeStarted = probeSample.at;
             const auto compass = IsBigMapCompass(stateSnapshot, stateRect);
 			compassPixels = compass.goldPixels;
 			compassVisible = compass.visible;
@@ -1167,7 +1209,9 @@ void App::Thread_DetectGameState() {
             // location hints, but must not keep an absent map on the screen.
             publishVisibility(*captured, BigMapMarkersVisible(frameEvidence()), minimapVisible, focused);
             const auto visibilityPublishedAt = std::chrono::steady_clock::now();
-            if(visibilityPublishedAt-lastVisibilityTimingReport >= std::chrono::seconds(1)) {
+            const bool slowProbe = visibilityPublishedAt - probeStarted >= std::chrono::milliseconds(50);
+            if(slowProbe || visibilityPublishedAt-lastVisibilityTimingReport >= std::chrono::seconds(1)) {
+                const auto end = ThreadWorkTiming::Read();
                 lastVisibilityTimingReport=visibilityPublishedAt;
                 const auto ms=[](auto duration) {return std::chrono::duration<double,std::milli>(duration).count();};
                 Diagnostics::Record("visibility-probe-timing", "frame=" + std::to_string(captured->frameId) +
@@ -1177,7 +1221,8 @@ void App::Thread_DetectGameState() {
                     " panelAndPublishMs=" + std::to_string(ms(visibilityPublishedAt-hudFinished)) +
                     " surfRan=" + std::to_string(surfRan) + " templateHud=" + std::to_string(templateHudEvidence) +
                     " captureAgeAtStartMs=" + std::to_string(ms(probeStarted-captured->capturedAt)) +
-                    " ageAtPublishMs=" + std::to_string(ms(visibilityPublishedAt-captured->capturedAt)));
+                    " ageAtPublishMs=" + std::to_string(ms(visibilityPublishedAt-captured->capturedAt)) +
+                    " session=" + std::to_string(coordinateSessionId) + ThreadWorkTiming::Fields(probeSample, end));
             }
 
 			// The colour-only "compass" probe intentionally has a broad crop, and
@@ -1281,7 +1326,7 @@ void App::Thread_DetectGameState() {
 				" minimapHudAbsentLongEnough=" + std::to_string(minimapHudAbsentLongEnough) +
 				" mapStructureConfirmed=" + std::to_string(bigMapStructureConfirmed) +
 				" mapStructureMatches=" + std::to_string(GoodMatchSize_IconWavePlateCrystal.load()) +
-				" focused=" + std::to_string(focused));
+				" focused=" + std::to_string(focused) + ThreadWorkTiming::Stamp());
 			lastStateReport = now;
 		}
 
@@ -1349,48 +1394,12 @@ void App::Thread_DetectGameState() {
 
 		isWindowFocused = DrawItemBase::IsMarkerDisplayContext(hwnd) || IsWindowFocused(ImGuiOverWindows::overWindowsHwnd);
 		}
-		catch (const cv::Exception& exception) {
-			GamepadContextSnapshot::Shared().Invalidate(coordinateSessionId);
-			visibilityPolicy.Reset(); overlayVisibility.Publish({});
-			GoodMatchSize_IconTask = 0;
-			GoodMatchSize_IconWavePlateCrystal = 0;
-			mapUiState.Reset();
-			viewportWindow.Close();
-			isExistMinMap = false;
-			coordinateSuspendRequested = true;
-			mapViewportResetRequested = true;
-			DrawItemOnGameMap::ClearNearItemsData();
-			DrawItemOnMinMap::ClearNearItemsData();
-			Diagnostics::Record("game-state-frame-error", exception.what());
-		}
-		catch (const std::exception& exception) {
-			GamepadContextSnapshot::Shared().Invalidate(coordinateSessionId);
-			visibilityPolicy.Reset(); overlayVisibility.Publish({});
-			GoodMatchSize_IconTask = 0;
-			GoodMatchSize_IconWavePlateCrystal = 0;
-			mapUiState.Reset();
-			viewportWindow.Close();
-			isExistMinMap = false;
-			coordinateSuspendRequested = true;
-			mapViewportResetRequested = true;
-			DrawItemOnGameMap::ClearNearItemsData();
-			DrawItemOnMinMap::ClearNearItemsData();
-			Diagnostics::Record("game-state-frame-error", exception.what());
-		}
-		catch (...) {
-			GamepadContextSnapshot::Shared().Invalidate(coordinateSessionId);
-			visibilityPolicy.Reset(); overlayVisibility.Publish({});
-			GoodMatchSize_IconTask = 0;
-			GoodMatchSize_IconWavePlateCrystal = 0;
-			mapUiState.Reset();
-			viewportWindow.Close();
-			isExistMinMap = false;
-			coordinateSuspendRequested = true;
-			mapViewportResetRequested = true;
-			DrawItemOnGameMap::ClearNearItemsData();
-			DrawItemOnMinMap::ClearNearItemsData();
-			Diagnostics::Record("game-state-frame-error", "unknown exception");
-		}
+        catch (const std::exception& exception) {
+            invalidateFrame(exception.what());
+        }
+        catch (...) {
+            invalidateFrame("unknown exception");
+        }
 		auto end = std::chrono::high_resolution_clock::now();
 		auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
 		if (elapsed < cycleTime) {
@@ -1500,1422 +1509,85 @@ bool App::IsOpenMap(const CapturePixels& snapshot, const RECT& captureRect, int*
 	return mapFeatureMatchSize >= 8;
 }
 
-int App::ValidateCoordinateCandidate(const Coordinate& identifyCoordinate, const Mat& minMapImg,
-	const ImageFeatureData& minMapFeatureData, int preferredSceneId, bool searchAllScenes,
-	bool commitPosition, std::size_t* outSupportingMatchCount) {
-	if (outSupportingMatchCount != nullptr) *outSupportingMatchCount = 0;
-	if (minMapFeatureData.imgDescriptors.empty()) {
-		Diagnostics::Record("scene-identification", "minimap descriptors=empty");
-		return 0;
-	}
-
-	std::vector<int> scenes;
-	if (preferredSceneId > 0) scenes.push_back(preferredSceneId);
-	if (searchAllScenes || preferredSceneId == 0) {
-		for (const int sceneId : Scene::sceneIds) {
-			if (sceneId != preferredSceneId) scenes.push_back(sceneId);
-		}
-	}
-
-	for (const int sceneId : scenes) {
-		Coordinate mapCoord = MapCoordinate::IdentifyCoorToImgMapCoord(identifyCoordinate, sceneId);
-
-		// Match the 160 px field-validation window used when Kuro tile packs are
-		// built.  This method is only used for a post-failure, OCR-bounded visual
-		// confirmation, so the wider window does not affect normal tracking cost.
-		constexpr float kVisualConfirmationSearchRadius = 160.0f;
-        const auto MapFeatureData = SceneMapFeaturesNear(*featureResources, sceneId,
-            mapCoord, kVisualConfirmationSearchRadius);
-        if (MapFeatureData.imgDescriptors.empty()) continue;
-		vector<DMatch> goodMatch = FeatureMatch::FindGoodMatchesBetweenMapAndMinMap(minMapFeatureData, MapFeatureData);
-
-		Coordinate PlayerImgMapCoordinate;
-		std::size_t supportingMatchCount = 0;
-		bool isExistGoodCoordinate = MapCoordinate::GetGoodPlayerImgMapCoordinateFromMatches(
-			minMapImg,
-			goodMatch,
-			MapFeatureData.imgKeypoints,
-			minMapFeatureData.imgKeypoints,
-			8.0f,
-			mapCoord,
-			PlayerImgMapCoordinate,
-			&supportingMatchCount
-		);
-		Diagnostics::Record("scene-identification", "scene=" + std::to_string(sceneId) +
-			" ocr=" + std::to_string(identifyCoordinate.x) + "," + std::to_string(identifyCoordinate.y) +
-			" mapKeypoints=" + std::to_string(MapFeatureData.imgKeypoints.size()) +
-			" minimapKeypoints=" + std::to_string(minMapFeatureData.imgKeypoints.size()) +
-			" goodMatches=" + std::to_string(goodMatch.size()) +
-			" supportingMatches=" + std::to_string(supportingMatchCount) +
-			" accepted=" + std::to_string(isExistGoodCoordinate));
-
-
-		if (isExistGoodCoordinate) {
-			if (outSupportingMatchCount != nullptr) *outSupportingMatchCount = supportingMatchCount;
-			if (commitPosition) {
-				App::gameMapCenterPointImgMapCoord = lastPlayerImgMapCoordinate = PlayerImgMapCoordinate;
-				LayeredMap::ObservePosition(sceneId, PlayerImgMapCoordinate.x, PlayerImgMapCoordinate.y);
-			}
-			return sceneId;
-		}
-	}
-	return 0;
+void App::RecordReadoutLatency(const CoordinateRecognitionResult& ocrResult, bool eligible,
+    CoordinateHandoff::Clock::time_point consumedAt) {
+    const auto ms = [](auto duration) { return std::chrono::duration<double,std::milli>(duration).count(); };
+    const auto steadyMs = [&](auto time) { return ms(time.time_since_epoch()); };
+    const double readyToTakeMs = std::max(0.0, ms(ocrResult.takeStartedAt - ocrResult.completedAt));
+    Diagnostics::Record("coordinate-readout-latency", "request=" + std::to_string(ocrResult.requestId) +
+        " eligible=" + std::to_string(eligible) +
+        " process=" + std::to_string(GetCurrentProcessId()) + " session=" + std::to_string(ocrResult.sessionId) + " generation=" + std::to_string(ocrResult.uiGeneration) +
+        " frame=" + std::to_string(ocrResult.frameId) + " consumeFrame=" + std::to_string(snapshotFrameId) +
+        " captureToConsumeMs=" + std::to_string(ms(consumedAt-ocrResult.capturedAt)) +
+        " submitToCompleteMs=" + std::to_string(ms(ocrResult.completedAt-ocrResult.submittedAt)) +
+        " completeToConsumeMs=" + std::to_string(ms(consumedAt-ocrResult.completedAt)) +
+        " processingToReadyMs=" + std::to_string(ms(ocrResult.completedAt-ocrResult.processingFinishedAt)) +
+        " workerPublishLockWaitMs=" + std::to_string(ocrResult.workerPublishLockWaitMilliseconds) +
+        " readyToTakeStartMs=" + std::to_string(readyToTakeMs) +
+        " takeStartedBeforeReady=" + std::to_string(ocrResult.takeStartedAt < ocrResult.completedAt) +
+        " takeLockWaitMs=" + std::to_string(ocrResult.takeLockWaitMilliseconds) +
+        " takeLockHeldMs=" + std::to_string(ms(ocrResult.dequeuedAt-ocrResult.takeLockAcquiredAt)) +
+        " captureSteadyMs=" + std::to_string(steadyMs(ocrResult.capturedAt)) +
+        " submitSteadyMs=" + std::to_string(steadyMs(ocrResult.submittedAt)) +
+        " processingFinishedSteadyMs=" + std::to_string(steadyMs(ocrResult.processingFinishedAt)) +
+        " readySteadyMs=" + std::to_string(steadyMs(ocrResult.completedAt)) +
+        " takeStartSteadyMs=" + std::to_string(steadyMs(ocrResult.takeStartedAt)) +
+        " takeLockAcquiredSteadyMs=" + std::to_string(steadyMs(ocrResult.takeLockAcquiredAt)) +
+        " dequeuedSteadyMs=" + std::to_string(steadyMs(ocrResult.dequeuedAt)) +
+        " consumeSteadyMs=" + std::to_string(steadyMs(consumedAt)) +
+        " withinLegacy500ms=" + std::to_string(consumedAt >= ocrResult.capturedAt &&
+            consumedAt - ocrResult.capturedAt < std::chrono::milliseconds(500)));
+    // Diagnostic threshold only: no result is expired, rejected or hidden here.
+    const bool slowWait = consumedAt - ocrResult.completedAt >= std::chrono::milliseconds(100) ||
+        ocrResult.completedAt - ocrResult.processingFinishedAt >= std::chrono::milliseconds(100) ||
+        ocrResult.takeLockWaitMilliseconds >= 100.0;
+    if (slowWait) {
+        if (lastReadoutWaitReportAt == CoordinateHandoff::Clock::time_point{} ||
+            consumedAt - lastReadoutWaitReportAt >= std::chrono::seconds(1)) {
+            lastReadoutWaitReportAt = consumedAt;
+            const auto windowStarted = std::min(ocrResult.completedAt, ocrResult.takeStartedAt);
+            Diagnostics::Record("coordinate-readout-wait", "request=" + std::to_string(ocrResult.requestId) +
+                " process=" + std::to_string(GetCurrentProcessId()) + " session=" + std::to_string(ocrResult.sessionId) + " generation=" + std::to_string(ocrResult.uiGeneration) +
+                " frame=" + std::to_string(ocrResult.frameId) + " consumeFrame=" + std::to_string(snapshotFrameId) +
+                " windowStartSteadyMs=" + std::to_string(steadyMs(windowStarted)) +
+                " windowEndSteadyMs=" + std::to_string(steadyMs(consumedAt)) +
+                " processingToReadyMs=" + std::to_string(ms(ocrResult.completedAt-ocrResult.processingFinishedAt)) +
+                " suppressedSlowReports=" + std::to_string(suppressedReadoutWaitReports) + " " +
+                localizationLatency.Describe(windowStarted, consumedAt));
+            suppressedReadoutWaitReports = 0;
+        } else ++suppressedReadoutWaitReports;
+    }
 }
 
-winrt::IAsyncOperation<bool> App::GetMinMapPlayerROC(const CapturePixels& snapshot, Coordinate& outPlayerROC, float& outMinMapRadius) {
-    LayeredMap::ConsumeMinimap(playerCurrentSceneId, lastPlayerImgMapCoordinate.x,
-        lastPlayerImgMapCoordinate.y, coordinateSessionId, coordinateUiGeneration);
-    LocalizationLatencyTrace::Scope positionPhase(localizationLatency, "minimap-crop", snapshotFrameId);
-    const auto minimapArea = ScreenCoordinate::ScreenRect(rect, hud::kMinimap);
-    MinimapCrop minimapCrop(snapshot, minimapArea, minimapCircleMask);
-    if (minimapCrop.Radius() > 0)
-        minMapBottomPoint = Coordinate(minimapArea.x + minimapArea.width / 2, minimapArea.y + minimapArea.height);
-    if (ReproCapture::Active())
-        ReproCapture::Image("minimap-crop", minimapCrop.Pixels(), {{"clientSize", {snapshot.cols, snapshot.rows}}});
-    localizationLatency.SetStage("position-setup", snapshotFrameId);
-	Mat normalizedMinimap;
-	ImageFeatureData minMapFeatureData;
-	MinimapFeatureDiagnostics minimapDiagnostics;
-    bool minimapFeaturesReady = false;
-    bool visualPrepared = false;
-    // Deferred until after OCR consumption/submission. Most active readout passes
-    // need no SURF extraction, layered classification or synchronous recovery.
-    auto prepareVisualFrame = [&]() {
-        if (visualPrepared) return;
-        visualPrepared = true;
-        LocalizationLatencyTrace::Scope phase(localizationLatency, "visual-prepare", snapshotFrameId);
-	minimapFeaturesReady = GlobalVisualLocalizer::PrepareMinimap(
-		minimapCrop.Pixels(), normalizedMinimap, minMapFeatureData,
-		trustedMinimapReference.empty() ? nullptr : &trustedMinimapReference, &minimapDiagnostics);
-	if (!normalizedMinimap.empty()) ReproCapture::Image("minimap-normalized", normalizedMinimap);
-	if (!minimapDiagnostics.featureMask.empty()) ReproCapture::Image("minimap-mask", minimapDiagnostics.featureMask);
-	if (ReproCapture::Active()) {
-		nlohmann::json points = nlohmann::json::array();
-		for (const auto& point : minMapFeatureData.imgKeypoints)
-			points.push_back({point.pt.x, point.pt.y, point.size, point.angle, point.response, point.octave});
-		ReproCapture::Record("minimap-features", {{"prepared", minimapFeaturesReady}, {"keypoints", points},
-			{"rawKeypoints", minimapDiagnostics.rawKeypointCount}, {"retainedKeypoints", minimapDiagnostics.retainedKeypointCount}});
-	}
-	RuntimeStatus::SetMinimapFeatureStats(minimapDiagnostics.rawKeypointCount,
-		minimapDiagnostics.retainedKeypointCount, minimapDiagnostics.dynamicMaskPercent);
-	// Queue the floor classification off the localization thread. The worker is bounded and
-	// rate-limits itself; an unknown answer must never disturb the marker display, so all
-	// debouncing lives in LayeredMapState. The last accepted position tells it whether the
-	// player is still standing in the known floor's cave.
-    {
-        LocalizationLatencyTrace::Scope phase(localizationLatency, "layered-observe", snapshotFrameId);
-        LayeredMap::QueueMinimapIfNeeded(minMapFeatureData, playerCurrentSceneId, coordinateSessionId,
-            coordinateUiGeneration, lastPlayerImgMapCoordinate.x, lastPlayerImgMapCoordinate.y, featureResources,
-            snapshotCapturedAt, normalizedMinimap);
-    }
-	if (std::chrono::steady_clock::now() - lastMinimapFeatureReportAt >= std::chrono::seconds(2)) {
-		lastMinimapFeatureReportAt = std::chrono::steady_clock::now();
-		Diagnostics::Record("minimap-feature-mask", "raw=" + std::to_string(minimapDiagnostics.rawKeypointCount) +
-			" retained=" + std::to_string(minimapDiagnostics.retainedKeypointCount) +
-			" dynamicPercent=" + std::to_string(minimapDiagnostics.dynamicMaskPercent) +
-			" temporal=" + std::to_string(minimapDiagnostics.temporalMaskApplied) +
-            " adaptive=" + std::to_string(minimapDiagnostics.adaptivePlayerMaskApplied));
-		if (Diagnostics::Enabled()) {
-			if (minimapCrop.Prepared()) Diagnostics::SaveImage("minimap-feature-source", minimapCrop.Pixels());
-			if (!minimapDiagnostics.featureMask.empty()) Diagnostics::SaveImage("minimap-feature-mask", minimapDiagnostics.featureMask);
-		}
-	}
-    };
-	const auto now = CoordinateRecoveryController::Clock::now();
-
-
-    auto observeVisualFailure = [&](CoordinateHandoff::VisualSource source, std::uint64_t frame,
-        CoordinateHandoff::Clock::time_point capturedAt) {
-        const bool neededBefore = coordinateHandoff.NeedsReadout(now);
-        const bool applied = coordinateHandoff.ObserveFailure(source, capturedAt);
-        Diagnostics::Record("coordinate-source-health", std::string("source=") +
-            (source == CoordinateHandoff::VisualSource::Global ? "global" : "local") +
-            " action=failure applied=" + std::to_string(applied) + " frame=" + std::to_string(frame) +
-            " needsBefore=" + std::to_string(neededBefore) +
-            " needsAfter=" + std::to_string(coordinateHandoff.NeedsReadout(now)) +
-            " captureSteadyMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(capturedAt.time_since_epoch()).count()) +
-            " steadyMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()));
-    };
-	auto returnTrustedPosition = [&]() -> bool {
-		if (!HasDisplayPosition(playerLocationLock.valid, playerLocationLock.sceneId, playerCurrentSceneId,
-            playerLocationLock.generation, coordinateUiGeneration, playerLocationLock.confirmedAt, now) ||
-            coordinateRecovery.State() == CoordinateLockState::Hidden) return false;
-		outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-		outMinMapRadius = minimapCrop.Radius();
-		return true;
-	};
-
-	auto commitVisualPosition = [&](VisualLocalizationCandidate candidate, bool recognition, bool relative = false, bool visual = true,
-        std::chrono::steady_clock::time_point capturedAt = {}, std::uint64_t sourceFrame = 0,
-        CoordinateHandoff::VisualSource visualSource = CoordinateHandoff::VisualSource::Local) -> bool {
-        LocalizationLatencyTrace::Scope phase(localizationLatency, "visual-commit", snapshotFrameId);
-        if (capturedAt == std::chrono::steady_clock::time_point{}) capturedAt = snapshotCapturedAt;
-        if (sourceFrame == 0) sourceFrame = snapshotFrameId;
-        if (capturedAt > now) return false;
-        if (relative && coordinateHandoff.ReadoutActive()) return false;
-		// B：每次提交都记下它相对上一个可信位置的位移与来源，用来钉死"单秒跳 120~377 单位"是哪条路。
-		double commitJumpUnits = -1.0;
-		// 用户的轨迹设计推广到**所有来源**：12:41 那次是读数丢了负号，13:08 这次却是局部匹配自己跑到一个
-		// 瓦片之外（578 次 tracked 提交里混进 4 次 x 翻号）——两者都不符合记录数组的趋势。有轨迹时按趋势
-		// 否决并**不写入数组**（错点因此污染不了趋势）；没有轨迹（条目不足/过期）就照旧放行，
-		// 绝不允许"无轨迹"本身变成否决条件——那正是上一版把星海定位锁死的原因。
-		if (visual && candidate.sceneId > 0 && candidate.sceneId == coordinateTrust.Scene()) {
-			Coordinate predicted{};
-			double speed = 0.0;
-			const double secondsAt = std::chrono::duration<double>(capturedAt.time_since_epoch()).count();
-			if (coordinateTrust.FitAt(candidate.sceneId, secondsAt, predicted, speed)) {
-				const double residual = std::hypot(candidate.mapCenter.x - predicted.x,
-					candidate.mapCenter.y - predicted.y) / 1.205;
-				const double tolerance = std::max(CoordinateTrust::kTrendToleranceUnits,
-					CoordinateTrust::kTrendSpeedFactor * speed);
-				// 只否决"落在预测位置镜像上"的候选（丢负号 / 瓦片错位的签名）。偏离趋势但不是镜像的
-				// ——起飞、传送、上车——一律放行，交回预算闸门；否则会把真实移动锁死（12:47 的教训）。
-				if (residual > tolerance && CoordinateTrust::IsMirrorOf(candidate.sceneId, candidate.mapCenter,
-					predicted, CoordinateTrust::kMirrorToleranceUnits)) {
-					Diagnostics::Record("position-commit-rejected", "reason=mirror scene=" +
-						std::to_string(candidate.sceneId) + " residual=" + std::to_string(residual) +
-						" tolerance=" + std::to_string(tolerance) + " speed=" + std::to_string(speed) +
-						" map=" + std::to_string(candidate.mapCenter.x) + "," + std::to_string(candidate.mapCenter.y) +
-						" predicted=" + std::to_string(predicted.x) + "," + std::to_string(predicted.y) +
-						" source=" + std::string(recognition ? "recognition" : (relative ? "relative" : "tracked")));
-                    if (!relative) coordinateHandoff.RejectVisual(sourceFrame, capturedAt, visualSource);
-					return false;
-				}
-			}
-		}
-		// Every source can produce a nonsense position, not just the readout: the 12:28 flight log
-		// has the rendered position flipping between roc x -519 and +519 - 1038 units, one raster
-		// tile - while the readout was saying 8074 the whole time.  The readout gate drops an
-		// impossible read; nothing dropped an impossible *commit*.  A jump no player can make in the
-		// elapsed time is refused here too, and the previous position stays.  A teleport changes the
-		// scene or the UI generation (which invalidates the lock), so it never trips this.
-		if (playerLocationLock.valid && candidate.sceneId == playerLocationLock.sceneId &&
-			playerLocationLock.generation == coordinateUiGeneration) {
-			const double elapsed = std::max(0.001,
-				std::chrono::duration<double>(capturedAt - playerLocationLock.confirmedAt).count());
-			// 与读数闸门同一套单位（世界单位）：map 空间的距离要除以该场景的比例，否则预算会被放宽 ~20%
-			const double jump = std::hypot(candidate.mapCenter.x - playerLocationLock.mapCoordinate.x,
-				candidate.mapCenter.y - playerLocationLock.mapCoordinate.y) / 1.205;
-			commitJumpUnits = jump;
-			const double allowed = std::max(120.0, elapsed * CoordinateTrust::kMaximumSpeedUnitsPerSecond);
-			if (jump > allowed) {
-				Diagnostics::Record("position-commit-rejected", "reason=jump scene=" +
-					std::to_string(candidate.sceneId) + " jump=" + std::to_string(jump) +
-					" allowed=" + std::to_string(allowed) + " source=" +
-					std::string(recognition ? "recognition" : (visual ? (relative ? "relative" : "tracked") : "readout")) +
-					" map=" + std::to_string(candidate.mapCenter.x) + "," + std::to_string(candidate.mapCenter.y) +
-					" lock=" + std::to_string(playerLocationLock.mapCoordinate.x) + "," +
-					std::to_string(playerLocationLock.mapCoordinate.y));
-                if (visual && !relative) coordinateHandoff.RejectVisual(sourceFrame, capturedAt, visualSource);
-				return false;
-			}
-		}
-        if (!relative && capturedAt < lastPositionCapturedAt) {
-            // Independently verified geometry still contributes recovery health,
-            // but cannot switch source or overwrite a newer accepted position.
-            if (visual && coordinateHandoff.ReadoutActive())
-                coordinateHandoff.ObserveVisual(sourceFrame, capturedAt, candidate.mapCenter.x,
-                    candidate.mapCenter.y, candidate.sceneId, visualSource, false);
-            Diagnostics::Record("position-commit-rejected", "reason=older-capture"); return false;
-        }
-        // Returning from readout requires sustained independent absolute image fixes.
-        const bool wasReadoutActive = coordinateHandoff.ReadoutActive();
-        if (visual && !relative && !coordinateHandoff.ObserveVisual(sourceFrame, capturedAt,
-            candidate.mapCenter.x, candidate.mapCenter.y, candidate.sceneId, visualSource)) {
-            Diagnostics::Record("coordinate-handoff", "action=await-surf-confirmation source=" +
-                std::string(visualSource == CoordinateHandoff::VisualSource::Global ? "global" : "local") +
-                " frame=" + std::to_string(sourceFrame) + " steadyMs=" + std::to_string(
-                    std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count())); return false;
-        }
-        if (!visual) coordinateHandoff.ObserveReadout(capturedAt);
-        if (wasReadoutActive != coordinateHandoff.ReadoutActive())
-            Diagnostics::Record("coordinate-handoff", std::string(coordinateHandoff.ReadoutActive() ?
-                "from=surf to=readout" : "from=readout to=surf") +
-                " source=" + (visualSource == CoordinateHandoff::VisualSource::Global ? "global" : "local") +
-                " frame=" + std::to_string(sourceFrame) + " steadyMs=" + std::to_string(
-                    std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()));
-        readoutVisualAnchor.reset();
-        if (!relative) lastPositionCapturedAt = capturedAt;
-        // Only a visual source is a certain state; a coordinate publish passes visual=false and
-		// must not touch T or the record (an OCR misread may never move the region).
-		if (visual && candidate.sceneId > 0)
-			coordinateTrust.NoteVisualMatch(candidate.sceneId, candidate.mapCenter,
-				std::chrono::duration<double>(capturedAt.time_since_epoch()).count());
-		// A visual match names the region, so the "open the big map" instruction is answered.
-		if (coordinateTrust.HasScene()) RuntimeStatus::SetLocalizationHint({});
-        if (recognition || playerCurrentSceneId != candidate.sceneId)
-            minimapTerrainScale = Scene::MinimapScale(candidate.sceneId);
-        if(recognition || playerCurrentSceneId != candidate.sceneId) ++routeFixContinuity;
-        routeFixSequence=sourceFrame;routeFixCapturedAt=capturedAt;routeVisualFix=visual;
-        if (recognition && candidate.affineEstimated && std::isfinite(candidate.scale) &&
-            candidate.scale >= Scene::MinimapScale(candidate.sceneId) * 0.85 && candidate.scale <= Scene::MinimapScale(candidate.sceneId) * 1.15) {
-            minimapTerrainScale = candidate.scale;
-        }
-		if (candidate.quality != VisualLocalizationQuality::Strong &&
-			candidate.quality != VisualLocalizationQuality::Marginal) {
-			// A locally verified geometry candidate may not carry a publication
-			// grade. It is still a valid local match, never an indeterminate
-			// "Unknown" status-bar result.
-			candidate.quality = VisualLocalizationQuality::Marginal;
-		}
-		if (playerCurrentSceneId && playerCurrentSceneId != candidate.sceneId) FrameStorage::Mark("scene-change");
-        regionRecovery = {};
-		playerCurrentSceneId = candidate.sceneId;
-		lastTrustedConfirmAt = now;
-		// Independent fixes are the ones that compared the minimap against the map itself: a global
-		// visual match, a track against the tile index, or the readout.  A contour result and the
-		// pixel self-confirmation are only ever relative to what we already believe.
-		if (recognition || !visual || !relative) {
-			lastAbsoluteFixAt = now;
-			// 视觉来源的绝对定位单独留一份：读数的符号要拿它当参照，而它必须**只**由图像匹配写入
-			// （见 App.h 里这两个成员的注释——读数写进去会让一次丢负号的发布把真值判成镜像）。
-			if (visual && candidate.sceneId > 0) {
-				lastVisualFixMapCoordinate = candidate.mapCenter;
-				lastVisualFixAt = now;
-			}
-
-		}
-		App::gameMapCenterPointImgMapCoord = lastPlayerImgMapCoordinate = candidate.mapCenter;
-		// The floor the tool believes in is judged here too: the imagery is not always captured,
-		// and a floor the player has walked out of must not keep hiding the surface's markers.
-		LayeredMap::ObservePosition(candidate.sceneId, candidate.mapCenter.x, candidate.mapCenter.y);
-		gameMapCenterCoordinateByMouseMonitoring = candidate.mapCenter;
-		identifyCoordinate = ImgMapToWorldCoordinate(candidate.mapCenter, candidate.sceneId);
-		globalVisualConfirmation.Reset();
-        if (visual && !relative) {
-            trustedMinimapReference = normalizedMinimap.clone();
-            trustedMinimapMapCenter = candidate.mapCenter;
-            trustedMinimapSceneId = candidate.sceneId;
-            trustedMinimapCapturedAt = capturedAt;
-            trustedMinimapGeneration = coordinateUiGeneration;
-            latestOcrHints.clear();
-        }
-		playerLocationLock = { candidate.sceneId, candidate.mapCenter, capturedAt, candidate.quality,
-			coordinateUiGeneration, true };
-        RoutePlanningService::UpdatePlayer(PlanningStart(candidate.sceneId, candidate.mapCenter, playerLocationLock.confirmedAt, coordinateUiGeneration, true));
-
-		minimapResumePolicy.Reset();
-		if (recognition) coordinateRecovery.OnRecognitionSuccess(now);
-		else coordinateRecovery.OnContinuitySuccess(now);
-		if (coordinateRecoveryStartedAt.has_value()) {
-			Diagnostics::Record("visual-localization-recovery", "durationMs=" + std::to_string(
-				std::chrono::duration_cast<std::chrono::milliseconds>(now - *coordinateRecoveryStartedAt).count()));
-			coordinateRecoveryStartedAt.reset();
-		}
-		Diagnostics::Record(recognition ? "visual-localization-accepted" : "visual-local-tracking",
-			"scene=" + std::to_string(candidate.sceneId) + " map=" +
-			std::to_string(candidate.mapCenter.x) + "," + std::to_string(candidate.mapCenter.y) +
-			" quality=" + std::string(GlobalVisualLocalizer::QualityName(candidate.quality)) +
-			" inliers=" + std::to_string(candidate.inlierCount) +
-			" ratio=" + std::to_string(candidate.inlierRatio) +
-			" error=" + std::to_string(candidate.medianReprojectionError) +
-			" jumpUnits=" + std::to_string(commitJumpUnits) + " source=" +
-			std::string(recognition ? "recognition" : (visual ? (relative ? "relative" : "tracked") : "readout")));
-		RuntimeStatus::SetLocalization("tracking", recognition
-			? std::string(GlobalVisualLocalizer::QualityName(candidate.quality)) : "local-verified",
-			relative ? "小地图地形轮廓短时追踪" : "小地图定位正常");
-        return true;
-	};
-
-    auto tryContourTracking = [&]() -> bool {
-        // Once cross-view terrain has been confirmed on two minimap frames,
-        // it is an absolute local image reference, not an ageing player hint.
-        // Re-match that fixed image on every use; never move its map anchor.
-        if (viewportTerrainTrackingGeneration == coordinateUiGeneration && viewportResumeHint.has_value() &&
-            viewportResumeHint->position.sceneId == playerCurrentSceneId && !viewportMinimapReference.empty()) {
-            MinimapTerrainEvidence::Motion motion;
-            if (MinimapTerrainEvidence::TrackContours(viewportMinimapReference, normalizedMinimap, motion, 24, true)) {
-                VisualLocalizationCandidate candidate;
-                candidate.sceneId = viewportResumeHint->position.sceneId;
-                candidate.mapCenter = {viewportResumeHint->position.x - motion.shift.x * Scene::MinimapScale(candidate.sceneId),
-                    viewportResumeHint->position.y - motion.shift.y * Scene::MinimapScale(candidate.sceneId)};
-                candidate.quality = VisualLocalizationQuality::Marginal;
-                commitVisualPosition(candidate, false, true);
-                Diagnostics::Record("minimap-contour-anchor", "accepted=true score=" + std::to_string(motion.score));
-                return true;
-            }
-        }
-        // Compare directly with the last absolute image/pose pair, never with
-        // the last relative result. UI transitions and old anchors invalidate it.
-        if (trustedMinimapReference.empty() || trustedMinimapGeneration != coordinateUiGeneration ||
-            trustedMinimapSceneId != playerCurrentSceneId || snapshotCapturedAt < trustedMinimapCapturedAt ||
-            snapshotCapturedAt - trustedMinimapCapturedAt > std::chrono::seconds(2)) return false;
-        MinimapTerrainEvidence::Motion motion;
-        const bool matched = MinimapTerrainEvidence::TrackContours(trustedMinimapReference, normalizedMinimap, motion);
-        Diagnostics::Record("minimap-contour-tracking", "accepted=" + std::to_string(matched) +
-            " score=" + std::to_string(motion.score) + " separation=" + std::to_string(motion.separation) +
-            " support=" + std::to_string(motion.support));
-        if (!matched) return false;
-        VisualLocalizationCandidate candidate;
-        candidate.sceneId = trustedMinimapSceneId;
-        candidate.mapCenter = {trustedMinimapMapCenter.x - motion.shift.x * minimapTerrainScale,
-            trustedMinimapMapCenter.y - motion.shift.y * minimapTerrainScale};
-        candidate.quality = VisualLocalizationQuality::Marginal;
-        commitVisualPosition(candidate, false, true);
-        return true;
-    };
-
-    if (runLegacyLocalizationDiagnostics && !localizationServiceOnly) prepareVisualFrame();
-    const auto canUseReadoutLock = [&] {
-        return coordinateTrust.CanUseReadoutLock(playerLocationLock.valid, playerLocationLock.sceneId,
-            playerLocationLock.generation, coordinateUiGeneration);
-    };
-    bool acceptedReadoutThisCycle = false;
-	CoordinateRecognitionResult ocrResult;
-    localizationLatency.SetStage("ocr-take", snapshotFrameId);
-	if (ocrAssistEnabled && IdentifyWorldCoordinates::TryTakeLatestResult(ocrResult)) {
-        localizationLatency.SetStage("ocr-consume", snapshotFrameId);
-		ReproCapture::Scope reproResult({{"captureRun", ocrResult.sessionId}, {"frameId", ocrResult.frameId},
-			{"requestId", ocrResult.requestId}, {"stage", "ocr-consume"}});
-        const auto consumedAt = CoordinateHandoff::Clock::now();
-        const auto ms = [](auto duration) { return std::chrono::duration<double,std::milli>(duration).count(); };
-        const auto steadyMs = [&](auto time) { return ms(time.time_since_epoch()); };
-        const double readyToTakeMs = std::max(0.0, ms(ocrResult.takeStartedAt - ocrResult.completedAt));
-        // Count stale deliveries separately. A long inference alone does not
-        // make a result stale, and its work remains in the worker statistics.
-        const bool activeOcrResult = ocrRequestInFlight.has_value() && ocrResult.requestId == *ocrRequestInFlight;
-        const bool eligible = activeOcrResult && ocrResult.sessionId == coordinateSessionId &&
-            ocrResult.uiGeneration == coordinateUiGeneration && ocrResult.frameId <= snapshotFrameId &&
-            lastCoordinateVisible && ocrResult.capturedAt >= lastPositionCapturedAt &&
-            coordinateHandoff.FreshReadout(ocrResult.frameId, ocrResult.capturedAt, consumedAt);
-        Diagnostics::Record("coordinate-readout-latency", "request=" + std::to_string(ocrResult.requestId) +
-            " eligible=" + std::to_string(eligible) +
-            " process=" + std::to_string(GetCurrentProcessId()) + " session=" + std::to_string(ocrResult.sessionId) + " generation=" + std::to_string(ocrResult.uiGeneration) +
-            " frame=" + std::to_string(ocrResult.frameId) + " consumeFrame=" + std::to_string(snapshotFrameId) +
-            " captureToConsumeMs=" + std::to_string(ms(consumedAt-ocrResult.capturedAt)) +
-            " submitToCompleteMs=" + std::to_string(ms(ocrResult.completedAt-ocrResult.submittedAt)) +
-            " completeToConsumeMs=" + std::to_string(ms(consumedAt-ocrResult.completedAt)) +
-            " processingToReadyMs=" + std::to_string(ms(ocrResult.completedAt-ocrResult.processingFinishedAt)) +
-            " workerPublishLockWaitMs=" + std::to_string(ocrResult.workerPublishLockWaitMilliseconds) +
-            " readyToTakeStartMs=" + std::to_string(readyToTakeMs) +
-            " takeStartedBeforeReady=" + std::to_string(ocrResult.takeStartedAt < ocrResult.completedAt) +
-            " takeLockWaitMs=" + std::to_string(ocrResult.takeLockWaitMilliseconds) +
-            " takeLockHeldMs=" + std::to_string(ms(ocrResult.dequeuedAt-ocrResult.takeLockAcquiredAt)) +
-            " captureSteadyMs=" + std::to_string(steadyMs(ocrResult.capturedAt)) +
-            " submitSteadyMs=" + std::to_string(steadyMs(ocrResult.submittedAt)) +
-            " processingFinishedSteadyMs=" + std::to_string(steadyMs(ocrResult.processingFinishedAt)) +
-            " readySteadyMs=" + std::to_string(steadyMs(ocrResult.completedAt)) +
-            " takeStartSteadyMs=" + std::to_string(steadyMs(ocrResult.takeStartedAt)) +
-            " takeLockAcquiredSteadyMs=" + std::to_string(steadyMs(ocrResult.takeLockAcquiredAt)) +
-            " dequeuedSteadyMs=" + std::to_string(steadyMs(ocrResult.dequeuedAt)) +
-            " consumeSteadyMs=" + std::to_string(steadyMs(consumedAt)) +
-            " withinLegacy500ms=" + std::to_string(consumedAt >= ocrResult.capturedAt &&
-                consumedAt - ocrResult.capturedAt < std::chrono::milliseconds(500)));
-        // Diagnostic threshold only: no result is expired, rejected or hidden here.
-        const bool slowWait = consumedAt - ocrResult.completedAt >= std::chrono::milliseconds(100) ||
-            ocrResult.completedAt - ocrResult.processingFinishedAt >= std::chrono::milliseconds(100) ||
-            ocrResult.takeLockWaitMilliseconds >= 100.0;
-        if (slowWait) {
-            if (lastReadoutWaitReportAt == CoordinateHandoff::Clock::time_point{} ||
-                consumedAt - lastReadoutWaitReportAt >= std::chrono::seconds(1)) {
-                lastReadoutWaitReportAt = consumedAt;
-                const auto windowStarted = std::min(ocrResult.completedAt, ocrResult.takeStartedAt);
-                Diagnostics::Record("coordinate-readout-wait", "request=" + std::to_string(ocrResult.requestId) +
-                    " process=" + std::to_string(GetCurrentProcessId()) + " session=" + std::to_string(ocrResult.sessionId) + " generation=" + std::to_string(ocrResult.uiGeneration) +
-                    " frame=" + std::to_string(ocrResult.frameId) + " consumeFrame=" + std::to_string(snapshotFrameId) +
-                    " windowStartSteadyMs=" + std::to_string(steadyMs(windowStarted)) +
-                    " windowEndSteadyMs=" + std::to_string(steadyMs(consumedAt)) +
-                    " processingToReadyMs=" + std::to_string(ms(ocrResult.completedAt-ocrResult.processingFinishedAt)) +
-                    " suppressedSlowReports=" + std::to_string(suppressedReadoutWaitReports) + " " +
-                    localizationLatency.Describe(windowStarted, consumedAt));
-                suppressedReadoutWaitReports = 0;
-            } else ++suppressedReadoutWaitReports;
-        }
-
-        if (activeOcrResult) ocrRequestInFlight.reset();
-        if (eligible) {
-            bool offeredRegion = false;
-            std::vector<VisualMapHint> nextOcrHints;
-            nextOcrHints.reserve(ocrResult.candidates.size() * Scene::sceneIds.size());
-            if (ocrResult.candidates.empty()) { ocrCoordinateGate.Reset(); coordinateHandoff.BreakReadoutStreak(); }
-            for (const auto& candidate : ocrResult.candidates) {
-				// The number text is only a coarse search prior.  A score of 0.75
-				// is sufficient to choose nearby tiles because any resulting player
-				// position must still be independently confirmed from map features.
-				if (!candidate.correction.empty() || candidate.modelScore < 0.75f) continue;
-				for (const int sceneId : Scene::sceneIds) {
-                    if (!Scene::IsRuntimeApproved(sceneId)) continue;
-					nextOcrHints.push_back({ sceneId,
-						MapCoordinate::IdentifyCoorToImgMapCoord(candidate.Position(), sceneId) });
-				}
-			}
-            if (!VisualRecoveryHints::SameSearchArea(latestOcrHints, nextOcrHints)) {
-                latestOcrHints = std::move(nextOcrHints);
-                ++visualHintVersion;
-            }
-			Diagnostics::Record("ocr-search-prior", "request=" + std::to_string(ocrResult.requestId) +
-				" candidates=" + std::to_string(ocrResult.candidates.size()) +
-				" mappedHints=" + std::to_string(latestOcrHints.size()) +
-				" hintVersion=" + std::to_string(visualHintVersion));
-			if (runLegacyLocalizationDiagnostics && minimapFeaturesReady) {
-				for (const auto& candidate : ocrResult.candidates) {
-					const int legacyScene = ValidateCoordinateCandidate(candidate.Position(), normalizedMinimap,
-						minMapFeatureData, playerCurrentSceneId, true, false);
-					Diagnostics::Record("legacy-localization-result", "mode=" + localizationDiagnosticsMode +
-						" ocr=" + std::to_string(candidate.x) + "," + std::to_string(candidate.y) +
-						" scene=" + std::to_string(legacyScene) + " published=false");
-				}
-			}
-			// The readout is the only source that knows the position outright, so while the
-			// visual lock is doubtful it may publish one directly - through a gate built from
-			// the measured error modes (OcrCoordinateGate.h): a lost minus sign still scores
-			// 0.98 and repeats itself, so score and agreement alone cannot catch it; the jump
-			// budget against the last trusted position can.  The parser already repairs signs
-			// and separators ("sign-fallback", "internal-minus-as-separator") and computes the
-			// distance to that same trusted position, so those repairs are candidates too -
-			// they used to be dropped here along with the search hints.
-			// 触发条件不能只看恢复控制器：实测过一次会话从头到尾 lock=0 scene=0
-			// （工具根本没锁上过，控制器还在 Uninitialized），那时用户看到的就是"正在恢复定位"。
-            // The recovery controller also records global-search failures while
-            // independent local SURF is healthy. Source health owns handoff;
-            // display-recovery state alone must not let a standby OCR take over.
-			const bool currentLock = canUseReadoutLock();
-			const bool lockDoubtful = coordinateHandoff.NeedsReadout(now) || !currentLock ||
-				LocalTrackingStalled(now);
-			if (!ocrAssistEnabled) {
-				ocrCoordinateGate.Reset();
-			}
-			else {
-				OcrCoordinateGate::Lock lock;
-				if (currentLock) {
-					lock.valid = true;
-					lock.sceneId = playerLocationLock.sceneId;
-					lock.mapCoordinate = playerLocationLock.mapCoordinate;
-					lock.secondsSinceLock = std::max(0.0,
-						std::chrono::duration<double>(ocrResult.capturedAt - playerLocationLock.confirmedAt).count());
-					if (const auto* lockedScene = Scene::Find(playerLocationLock.sceneId)) {
-						lock.sceneScale = lockedScene->scale;
-					}
-				}
-				// 符号的独立见证：**最近一次图像来源的绝对定位**（不是读数——读数会把参照带偏）。
-				// 只要它够新，就能识别"候选正好是它的镜像"这个丢负号的精确签名；而这件事位移预算
-				// 看不见：预算随锁龄放大，锁旧 + 走远了的时候窗口最大（实测 19:52:21 预算 6300、
-				// 镜像误差 965，读数以 reason=confirmed 发布，随后真值反被当成跳变拒掉）。
-				// 1.5 秒的窗口是有意的：本地追踪正常时几帧就刷新一次，追踪停摆时它自然失效。
-				OcrCoordinateGate::VisualPrior visualPrior;
-				if (playerCurrentSceneId > 0 &&
-					lastVisualFixAt != std::chrono::steady_clock::time_point{} &&
-					now - lastVisualFixAt <= std::chrono::milliseconds(1500)) {
-					visualPrior.valid = true;
-					visualPrior.sceneId = playerCurrentSceneId;
-					visualPrior.mapCoordinate = lastVisualFixMapCoordinate;
-				}
-				std::vector<const CoordinateCandidate*> ordered;
-				std::vector<const CoordinateCandidate*> repaired;
-				for (const auto& candidate : ocrResult.candidates) {
-					(candidate.correction.empty() ? ordered : repaired).push_back(&candidate);
-				}
-				std::sort(ordered.begin(), ordered.end(),
-					[](const CoordinateCandidate* left, const CoordinateCandidate* right) {
-						return left->modelScore > right->modelScore;
-					});
-				std::sort(repaired.begin(), repaired.end(),
-					[](const CoordinateCandidate* left, const CoordinateCandidate* right) {
-						return left->previousDistance < right->previousDistance;
-					});
-				ordered.insert(ordered.end(), repaired.begin(), repaired.end());
-                // Validate observed candidates directly; no extrapolated position may veto OCR.
-				for (const auto* candidate : ordered) {
-					OcrCoordinateGate::Reading reading;
-					reading.valid = true;
-					reading.score = candidate->modelScore;
-					std::string world = std::to_string(candidate->x) + "," + std::to_string(candidate->y);
-					if (lock.valid) {
-						reading.sceneId = lock.sceneId;
-						reading.mapCoordinate =
-							MapCoordinate::IdentifyCoorToImgMapCoord(candidate->Position(), reading.sceneId);
-						double probeJump = 0.0;
-						if (!OcrCoordinateGate::Acceptable(reading, lock, ocrCoordinateGate.Settings(), &probeJump)) {
-							// 几何上说不通（超预算 / 场景不同：载具高速或跨图传送）→ 这一次按
-							// 没有可信先验处理：下面由"正确坐标记录"决定它能不能用。
-							lock.valid = false;
-						}
-					}
-					if (!lock.valid) {
-						// The region comes only from certain states and OCR cannot change it, so a
-						// coordinate may only pick among readings that are reachable from the record
-						// of coordinates that were certainly correct.  Nothing here may move T, and a
-						// frame that does not qualify is dropped rather than filled in from the record.
-						if (!coordinateTrust.HasScene()) {
-							Diagnostics::Record("coordinate-publish-rejected",
-								"reason=no-region world=" + world + " (open the big map once)");
-							break;
-						}
-						std::vector<CoordinateTrust::Candidate> trustCandidates;
-						trustCandidates.reserve(ocrResult.candidates.size());
-						for (const auto& item : ocrResult.candidates) {
-							CoordinateTrust::Candidate entry;
-							entry.mapCoordinate = MapCoordinate::IdentifyCoorToImgMapCoord(
-								item.Position(), coordinateTrust.Scene());
-							entry.score = item.modelScore;
-							entry.repaired = !item.correction.empty();
-							entry.sourceIndex = trustCandidates.size();
-							trustCandidates.push_back(entry);
-						}
-						const auto chosen = coordinateTrust.Choose(coordinateTrust.Scene(), trustCandidates,
-							std::chrono::duration<double>(ocrResult.capturedAt.time_since_epoch()).count());
-						if (!chosen.has_value()) {
-                            // A new plane can have no reachable position on record. A raw
-                            // reading is still a useful search centre, never a fix by itself.
-                            if (!currentLock && !playerCurrentSceneId && candidate->correction.empty() &&
-                                candidate->modelScore >= 0.95f && std::count_if(ordered.begin(), ordered.end(),
-                                    [](const auto* c) { return c->correction.empty() && c->modelScore >= 0.75f; }) == 1) {
-                                const auto plane = coordinateTrust.Scene();
-                                offeredRegion = regionRecovery.Offer({coordinateUiGeneration, ocrResult.frameId,
-                                    ocrResult.capturedAt, {plane, MapCoordinate::IdentifyCoorToImgMapCoord(
-                                        candidate->Position(), plane)}}, consumedAt);
-                            }
-							Diagnostics::Record("coordinate-publish-rejected", "reason=not-reachable scene=" +
-								std::to_string(coordinateTrust.Scene()) + " world=" + world);
-							break;
-						}
-						// The reachable candidate may be a repaired alternative. Use
-						// that same observation for confidence, agreement and logging.
-						candidate = &ocrResult.candidates.at(chosen->sourceIndex);
-						world = std::to_string(candidate->x) + "," + std::to_string(candidate->y);
-						reading.score = chosen->score;
-						reading.sceneId = coordinateTrust.Scene();
-						reading.mapCoordinate = chosen->mapCoordinate;
-					}
-					double jumpUnits = 0.0;
-					const char* rejectReason = nullptr;
-					if (!OcrCoordinateGate::Acceptable(reading, lock, ocrCoordinateGate.Settings(), &jumpUnits,
-							&visualPrior, &rejectReason)) {
-						if (rejectReason != nullptr && std::string(rejectReason) == "sign-mirror") {
-							// 记下来：这条错法就是这次要拦的东西，日志里必须能一眼数出来。
-							Diagnostics::Record("coordinate-publish-rejected", "reason=sign-mirror scene=" +
-								std::to_string(reading.sceneId) + " world=" + world +
-								" visualPrior=" + std::to_string(visualPrior.mapCoordinate.x) + "," +
-								std::to_string(visualPrior.mapCoordinate.y) +
-								" score=" + std::to_string(reading.score) +
-								" correction=" + (candidate->correction.empty() ? "none" : candidate->correction) +
-								" request=" + std::to_string(ocrResult.requestId));
-						}
-						// Without a lock Choose has already considered the entire frame.
-						if (!lock.valid) break;
-						continue;
-					}
-					// Exactly one reading per frame: the gate counts frames, so feeding the
-					// variants of a single read would fake an agreement.
-					const auto decision = ocrCoordinateGate.Feed(reading, lock);
-                    CoordinateHandoff::ReadoutPrior prior;
-                    if (decision.Publishable() && currentLock &&
-                        playerLocationLock.sceneId == reading.sceneId && routeFixSequence != 0 &&
-                        now >= playerLocationLock.confirmedAt &&
-                        now - playerLocationLock.confirmedAt <= std::chrono::milliseconds(1500)) {
-                        const auto worldPrior = ImgMapToWorldCoordinate(playerLocationLock.mapCoordinate, reading.sceneId);
-                        prior = {true, reading.sceneId, routeFixSequence, playerLocationLock.confirmedAt,
-                            worldPrior.x, worldPrior.y};
-                    }
-                    const bool confirmed = coordinateHandoff.ConfirmReadout(ocrResult.frameId,
-                        ocrResult.capturedAt, reading.sceneId, candidate->x, candidate->y, &prior);
-                    if (decision.Publishable() && confirmed && lockDoubtful) {
-                        const int conflictingScene = globalVisualConfirmation.ConflictingScene(
-                            coordinateUiGeneration, reading.sceneId, lock.valid, now);
-                        if (conflictingScene != 0) {
-                            Diagnostics::Record("coordinate-readout-deferred", "reason=visual-scene-pending scene=" +
-                                std::to_string(reading.sceneId) + " visualScene=" + std::to_string(conflictingScene) +
-                                " frame=" + std::to_string(ocrResult.frameId) +
-                                " request=" + std::to_string(ocrResult.requestId));
-                            break; // Continue to the visual consumer. Never replay this read later.
-                        }
-						VisualLocalizationCandidate published;
-						published.sceneId = reading.sceneId;
-						published.mapCenter = reading.mapCoordinate;
-						published.quality = VisualLocalizationQuality::Marginal;
-						Diagnostics::Record("coordinate-publish", "scene=" + std::to_string(reading.sceneId) +
-							" map=" + std::to_string(reading.mapCoordinate.x) + "," +
-							std::to_string(reading.mapCoordinate.y) +
-							" world=" + world +
-							" score=" + std::to_string(reading.score) +
-							" correction=" + (candidate->correction.empty() ? "none" : candidate->correction) +
-							" reason=" + decision.reason +
-							" stalling=" + std::to_string(LocalTrackingStalled(now)) +
-							" jumpUnits=" + std::to_string(decision.jumpUnits) +
-							" agreements=" + std::to_string(decision.agreementCount) +
-							" corroboration=" + std::string(coordinateHandoff.UsedReadoutPrior() ? "committed-position" : "consecutive-readouts") +
-							" request=" + std::to_string(ocrResult.requestId));
-						// 符合轨迹趋势的读数写回坐标数组，成为下一次拟合的基础（用户 2026-09-21 的设计：
-						// 数组在无特征区也能延续，而不是永远停在入水前那一刻）。
-						if (commitVisualPosition(published, false, false, false, ocrResult.capturedAt, ocrResult.frameId)) {
-                            coordinateTrust.NoteReadoutAccepted(reading.sceneId, reading.mapCoordinate,
-                                std::chrono::duration<double>(ocrResult.capturedAt.time_since_epoch()).count());
-                            acceptedReadoutThisCycle = true;
-                            lastReadoutAcceptedAt = CoordinateHandoff::Clock::now();
-                        }
-					}
-					else {
-						Diagnostics::Record(decision.Publishable() ?
-                            (confirmed ? "coordinate-readout-standby" : "coordinate-readout-pending") :
-                            "coordinate-publish-rejected", "reason=" + decision.reason +
-							" scene=" + std::to_string(reading.sceneId) + " world=" + world +
-							" score=" + std::to_string(reading.score) +
-							" correction=" + (candidate->correction.empty() ? "none" : candidate->correction) +
-							" jumpUnits=" + std::to_string(decision.jumpUnits) +
-							" agreements=" + std::to_string(decision.agreementCount) +
-							" request=" + std::to_string(ocrResult.requestId));
-					}
-					break;
-				}
-			}
-            if (!offeredRegion) regionRecovery.BreakSequence();
-		}
-		else {
-			Diagnostics::Record("ocr-search-prior-stale", "request=" + std::to_string(ocrResult.requestId) +
-				" frame=" + std::to_string(ocrResult.frameId));
-		}
-	}
-
-
-    localizationLatency.SetStage("post-ocr", snapshotFrameId);
-    // Publish the newly committed readout before any synchronous visual
-    // revalidation/resume work below. Continue that work afterwards so SURF
-    // recovery cannot starve while OCR remains active.
-    if (acceptedReadoutThisCycle && coordinateHandoff.ReadoutActive() && lastCoordinateVisible &&
-        enabledMinMapShowItem.load() && isExistMinMap.load() && !viewportWindow.Open()) {
-        LocalizationLatencyTrace::Scope phase(localizationLatency, "readout-publish", snapshotFrameId);
-        auto center = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-        DrawItemOnMinMap::UpdatePlayerNearItemsData(rect, center, minimapCrop.Radius(),
-            playerCurrentSceneId, minimapTerrainScale);
-        PublishOverlayFrame({snapshotFrameId, snapshot, rect, snapshotCapturedAt, std::chrono::milliseconds(250),snapshotGeometryRevision}, {});
-    }
-	auto acceptVisualResult = [&]() -> bool {
-        LocalizationLatencyTrace::Scope phase(localizationLatency, "global-result", snapshotFrameId);
-		VisualLocalizationResult result;
-		if (!GlobalVisualLocalizer::TryTakeLatestResult(result)) return false;
-		ReproCapture::Scope reproVisualResult({{"captureRun", result.sessionId}, {"frameId", result.frameId},
-			{"requestId", result.requestId}, {"stage", "global-visual-consume"}});
-		if (result.requestId != activeVisualRequestId) {
-			Diagnostics::Record("visual-localization-stale", "reason=request-id result=" +
-				std::to_string(result.requestId) + " active=" + std::to_string(activeVisualRequestId));
-			return false;
-		}
-		if (visualRequestInFlight.has_value() && visualRequestInFlight->first == result.uiGeneration &&
-			visualRequestInFlight->second == result.frameId) {
-			visualRequestInFlight.reset();
-		}
-		activeVisualRequestId = 0;
-		if (result.sessionId != coordinateSessionId || result.uiGeneration != coordinateUiGeneration ||
-			result.frameId > snapshotFrameId || !lastCoordinateVisible) {
-			Diagnostics::Record("visual-localization-stale", "frame=" + std::to_string(result.frameId));
-			return false;
-		}
-        visualRecoveryHints.SetEpoch(coordinateSessionId, coordinateUiGeneration);
-        auto recordRecoveryOutcome = [&](bool rejected, bool supported) {
-            const auto failedWindow = rejected && result.usedReadoutWindow && !result.ambiguous &&
-                !result.candidates.empty() && result.quality != VisualLocalizationQuality::Rejected &&
-                result.hintVersion == visualHintVersion && !latestOcrHints.empty();
-            visualRecoveryHints.Complete(result.requestId, result.searchIncomplete, rejected, supported, now,
-                failedWindow ? result.hintVersion : 0);
-            if (rejected && result.hintVersion && visualRecoveryHints.PreserveGlobal(now)) {
-                const bool retry = visualRecoveryHints.AllowReadoutRetry(visualHintVersion, now);
-                Diagnostics::Record("visual-recovery-window", std::string(retry ? "mode=retry-armed" : "mode=global") + " request=" +
-                    std::to_string(result.requestId) + " hintVersion=" + std::to_string(result.hintVersion) +
-                    " currentHintVersion=" + std::to_string(visualHintVersion));
-            }
-        };
-		Diagnostics::Record("visual-localization-result", "quality=" +
-			std::string(GlobalVisualLocalizer::QualityName(result.quality)) +
-			" incomplete=" + std::to_string(result.searchIncomplete) +
-            " recoveryAngle=" + std::to_string(result.recoveryAngle) +
-            " attemptedAngle=" + std::to_string(result.attemptedRecoveryAngle) +
-            " searchOffset=" + std::to_string(result.coarseSearchOffset) +
-            " searchTotal=" + std::to_string(result.totalCoarseCandidates) +
-            " verifiedRegions=" + std::to_string(result.verifiedCoarseCandidates) +
-            " nextSearchOffset=" + std::to_string(result.nextCoarseSearchOffset) +
-            " candidateHint=" + std::to_string(result.usedCandidateHint) +
-            " readoutWindow=" + std::to_string(result.usedReadoutWindow) +
-            " ambiguous=" + std::to_string(result.ambiguous) +
-			" coarseCandidates=" + std::to_string(result.coarseCandidateCount) +
-			" candidates=" + std::to_string(result.candidates.size()) +
-			" mutualMatches=" + std::to_string(result.bestMutualMatchCount) +
-			" inliers=" + std::to_string(result.bestInlierCount) +
-			" affine=" + std::to_string(result.bestAffineEstimated) +
-			" scale=" + std::to_string(result.bestObservedScale) +
-			" scaleOk=" + std::to_string(result.bestScaleWithinExpectedRange) +
-			" retrievalScore=" + std::to_string(result.bestRetrievalScore) +
-			" coarseMs=" + std::to_string(result.coarseMilliseconds) +
-			" verifyMs=" + std::to_string(result.verificationMilliseconds) +
-			" totalMs=" + std::to_string(result.totalMilliseconds) +
-			" request=" + std::to_string(result.requestId) +
-			" hintVersion=" + std::to_string(result.hintVersion));
-		std::ostringstream candidateDetails;
-		for (std::size_t index = 0; index < result.candidates.size(); ++index) {
-			const auto& candidate = result.candidates[index];
-			if (index > 0) candidateDetails << ';';
-			candidateDetails << index << '@' << candidate.sceneId << ':' << candidate.mapCenter.x << ','
-				<< candidate.mapCenter.y << " inliers=" << candidate.inlierCount << " ratio="
-				<< candidate.inlierRatio << " error=" << candidate.medianReprojectionError << " score="
-				<< candidate.retrievalScore << " quality=" << GlobalVisualLocalizer::QualityName(candidate.quality);
-		}
-		Diagnostics::Record("visual-localization-candidates", candidateDetails.str());
-        ReproCapture::Record("global-visual-result", {{"inputStage", "global-minimap-input"},
-            {"quality", static_cast<int>(result.quality)}, {"candidates", result.candidates.size()}});
-		if (result.candidates.empty() || result.ambiguous || result.quality == VisualLocalizationQuality::Rejected) {
-            recordRecoveryOutcome(true, false);
-            observeVisualFailure(CoordinateHandoff::VisualSource::Global, result.frameId, lastVisualRequestCapturedAt);
-			std::string rejectionReason;
-			if (result.searchIncomplete) {
-                rejectionReason = "search-budget-exhausted";
-            }
-            else if (result.coarseCandidateCount == 0) {
-				rejectionReason = "no-coarse-map-tile";
-			}
-			else if (result.bestMutualMatchCount < 4) {
-				rejectionReason = "no-stable-descriptor-correspondence";
-			}
-			else if (result.bestAffineEstimated && !result.bestScaleWithinExpectedRange) {
-				rejectionReason = "geometry-scale-mismatch";
-			}
-			else {
-				rejectionReason = "geometric-verification-rejected";
-			}
-			Diagnostics::Record("visual-localization-rejection", std::string("scope=global") +
-				" reason=" + rejectionReason +
-				" coarseCandidates=" + std::to_string(result.coarseCandidateCount) +
-				" mutualMatches=" + std::to_string(result.bestMutualMatchCount) +
-				" scale=" + std::to_string(result.bestObservedScale));
-			if (result.hintVersion != 0 && result.hintVersion == visualHintVersion && !latestOcrHints.empty()) {
-				latestOcrHints.clear();
-				++visualHintVersion;
-				Diagnostics::Record("ocr-search-prior", "accepted=false action=fallback-global hintVersion=" +
-					std::to_string(visualHintVersion));
-			}
-			globalVisualConfirmation.Reset();
-			coordinateRecovery.OnRecognitionFailure();
-			if (rejectionReason == "geometry-scale-mismatch") {
-				RuntimeStatus::SetLocalization("recovering", {}, "小地图与本地地图特征包不一致（已检索 " +
-					std::to_string(result.coarseCandidateCount) + " 块，但几何尺度不符）");
-			}
-			else if (rejectionReason == "no-stable-descriptor-correspondence") {
-				RuntimeStatus::SetLocalization("recovering", {}, "小地图已检索到地图块，但没有稳定地形特征对应");
-			}
-			else {
-				RuntimeStatus::SetLocalization("recovering", {}, "小地图图像匹配失败（" +
-					std::to_string(result.candidates.size()) + " 个几何候选），正在重试");
-			}
-			return false;
-		}
-		VisualLocalizationCandidate candidate;
-		const auto& globalCandidate = result.candidates.front();
-        if (coordinateHandoff.ReadoutActive()) {
-            pendingReadoutGlobalCandidate = globalCandidate;
-            pendingReadoutGlobalRequest = latestReadoutGlobalRequest = result.requestId;
-            return false; // Revalidate on a captured image in the private probe worker.
-        }
-		ReproCapture::Scope reproRevalidation({{"frameId", snapshotFrameId}, {"sourceFrameId", result.frameId},
-			{"stage", "global-visual-revalidate"}});
-		const bool featureRechecked = GlobalVisualLocalizer::TrackNearby(normalizedMinimap, minMapFeatureData,
-            globalCandidate.sceneId, globalCandidate.mapCenter, 64.0, candidate);
-        if (!featureRechecked) {
-			// The candidate came from the index; the map pixels can still vouch for it when
-			// the frame is too flat for the sparse re-check to find its own correspondences.
-			const auto dense = DenseMapConfirmer::Confirm(normalizedMinimap, globalCandidate.sceneId,
-				{ globalCandidate.mapCenter.x, globalCandidate.mapCenter.y },
-				Scene::MinimapScale(globalCandidate.sceneId));
-			Diagnostics::Record("dense-confirm", "where=revalidate scene=" +
-				std::to_string(globalCandidate.sceneId) + " available=" + std::to_string(dense.available) +
-				" accepted=" + std::to_string(dense.accepted) + " " + dense.detail);
-			if (dense.accepted) candidate = globalCandidate;
-			else {
-				Diagnostics::Record("visual-localization-revalidate", "accepted=false scene=" +
-					std::to_string(globalCandidate.sceneId) + " request=" + std::to_string(result.requestId));
-				observeVisualFailure(CoordinateHandoff::VisualSource::Global, snapshotFrameId, snapshotCapturedAt);
-                recordRecoveryOutcome(true, false);
-                globalVisualConfirmation.Reset();
-				coordinateRecovery.OnRecognitionFailure();
-				RuntimeStatus::SetLocalization("recovering", {}, "小地图候选位置复核失败，正在重试");
-				return false;
-			}
-		}
-		candidate.ocrHintMatched = globalCandidate.ocrHintMatched;
-		// Repeated three-point translation votes can agree on the same wrong
-		// landmark. Require independent geometric support before reacquisition
-		// can publish a position or seed the big-map search.
-		if (!HasReacquisitionSupport(candidate.affineEstimated, candidate.inlierCount,
-			candidate.inlierRatio, candidate.coveredQuadrants)) {
-            observeVisualFailure(CoordinateHandoff::VisualSource::Global, snapshotFrameId,
-                featureRechecked ? snapshotCapturedAt : lastVisualRequestCapturedAt);
-			recordRecoveryOutcome(true, false);
-            globalVisualConfirmation.Reset();
-			Diagnostics::Record("visual-localization-revalidate", "accepted=false reason=weak-reacquisition-geometry");
-			coordinateRecovery.OnRecognitionFailure();
-			return false;
-		}
-        recordRecoveryOutcome(false, true);
-		if (coordinateHandoff.ReadoutActive() || globalVisualConfirmation.Observe(coordinateUiGeneration, snapshotFrameId,
-			{ candidate.sceneId, candidate.mapCenter.x, candidate.mapCenter.y }, now,
-            globalCandidate.quality == VisualLocalizationQuality::Strong && featureRechecked)) {
-			if (coordinateHandoff.ReadoutActive() && !featureRechecked) {
-                observeVisualFailure(CoordinateHandoff::VisualSource::Global, result.frameId, lastVisualRequestCapturedAt); return false;
-            }
-            return commitVisualPosition(candidate, true, false, true,
-                featureRechecked ? snapshotCapturedAt : lastVisualRequestCapturedAt,
-                featureRechecked ? snapshotFrameId : result.frameId, CoordinateHandoff::VisualSource::Global);
-		}
-		return false;
-	};
-
-	// The readout is the only source that knows the position outright and it is cheap
-	// (60~150 ms on its own worker), so it is also the way out of a region whose feature
-	// pack is too thin for the local tracker.  Both callers share one submit path so the
-	// in-flight and cadence rules cannot drift apart.
-	auto ensureOcrRuntime = [&]() {
-		const auto ocrModelDirectory = ResourceSnapshotContext::BaselineRoot() /
-			"models" / "coordinate-ctc";
-		IdentifyWorldCoordinates::BeginPreload(ocrModelDirectory.string());
-		ocrPreloadStarted = true;
-		Diagnostics::Record("ocr-preload", "enabled=true trigger=minimap-recovery-bootstrap");
-		RuntimeStatus::SetLocalization("recovering", {}, "正在加载小地图坐标文本识别");
-	};
-	auto submitOcrRead = [&](bool stalledTracker) {
-        LocalizationLatencyTrace::Scope phase(localizationLatency, "ocr-submit", snapshotFrameId);
-		if (!ocrAssistEnabled || !ocrPreloadStarted || !IdentifyWorldCoordinates::isLoaded.load() ||
-			ocrRequestInFlight.has_value()) return;
-        if (snapshotFrameId == lastOcrSubmittedFrame) return;
-        const auto submitNow = CoordinateHandoff::Clock::now();
-        const auto pacing = CurrentEffectivePacing();
-        const auto ocrFrameMaxAge = OverlayPacing::CaptureFrameMaxAge(pacing.minimapReadoutCapturePeriod);
-        if (submitNow < snapshotCapturedAt || submitNow - snapshotCapturedAt >= ocrFrameMaxAge) return;
-        const auto cadence = coordinateHandoff.ReadoutActive() ? pacing.ocrSubmissionInterval :
-            (stalledTracker ? std::chrono::milliseconds(250) : coordinateHandoff.Cadence(submitNow));
-        if (coordinateHandoff.ReadoutActive()) {
-            if (!readoutWorkSchedule.SubmissionDue(submitNow, cadence) ||
-                (ocrAttemptsForRecovery > 0 && submitNow - lastOcrSubmitAt < std::chrono::milliseconds(50))) return;
-        } else if (ocrAttemptsForRecovery > 0 && submitNow - lastOcrSubmitAt < cadence) return;
-		CoordinateRecognitionRequest ocrRequest;
-		ocrRequest.sessionId = coordinateSessionId;
-		ocrRequest.uiGeneration = coordinateUiGeneration;
-		ocrRequest.frameId = snapshotFrameId;
-		ocrRequest.requestId = nextOcrRequestId++;
-        ocrRequest.capturedAt = snapshotCapturedAt;
-        ocrRequest.completionSignal = localizationSignal;
-        ocrRequest.deadlineScheduled = coordinateHandoff.ReadoutActive();
-		ocrRequest.clientRect = rect;
-		if (canUseReadoutLock() && now - playerLocationLock.confirmedAt < std::chrono::seconds(2))
-			ocrRequest.previousTrusted = identifyCoordinate;
-		// Preserve thin minus signs. OCR agreement never substitutes for
-		// independent image confirmation.
-		ocrRequest.useTopHatRoute = true;
-		// 没有新鲜锁 = 这一帧没有任何位置先验能校验符号（位移预算在锁旧 + 走远了的时候等于没有），
-		// 所以让另一条路线也读一次，只接受两条路线读出来的同一个位置。有新鲜锁时不必花这第二次
-		// 推理——位移预算在那种情况下是有效的（2026-09-30 实测的那次丢负号正是"锁旧 + 走远了"）。
-		ocrRequest.crossCheckRoutes = !ocrRequest.previousTrusted.has_value();
-		if (!IdentifyWorldCoordinates::Submit(std::move(ocrRequest), snapshot)) return;
-		++ocrAttemptsForRecovery;
-		lastOcrSubmitAt = submitNow;
-        lastOcrSubmittedFrame = snapshotFrameId;
-        if (coordinateHandoff.ReadoutActive()) readoutWorkSchedule.Submitted(submitNow, cadence);
-		ocrRequestInFlight = nextOcrRequestId - 1;
-		Diagnostics::Record("ocr-search-prior-submit", "request=" +
-			std::to_string(*ocrRequestInFlight) + " frame=" + std::to_string(snapshotFrameId) +
-			" cadenceMs=" + std::to_string(cadence.count()) + " captureSteadyMs=" +
-            std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(snapshotCapturedAt.time_since_epoch()).count()) +
-			" submitSteadyMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(submitNow.time_since_epoch()).count()) +
-			" trigger=" + std::string(stalledTracker ? "tracker-stalled" : "recovery"));
-		if (coordinateRecovery.State() == CoordinateLockState::Recovering)
-			RuntimeStatus::SetLocalization("recovering", {}, "正在参考坐标文字缩小图像搜索范围");
-	};
-
-	auto submitRecovery = [&]() {
-		if (!minimapFeaturesReady || !GlobalVisualLocalizer::IsReady() ||
-			now - lastVisualSubmitAt < std::chrono::milliseconds(150)) return;
-        // Independent workers keep text recognition and visual recovery concurrent.
-		if (ocrAssistEnabled && !ocrPreloadStarted)
-			ensureOcrRuntime();
-		// The image-only matcher is always primary. OCR prewarming must never
-		// postpone or cancel its first global request.
-		if (visualRequestInFlight.has_value() && visualRequestInFlight->first == coordinateUiGeneration) {
-			Diagnostics::Record("visual-localization-submit", "mode=coalesced frame=" +
-				std::to_string(snapshotFrameId));
-		}
-		submitOcrRead(LocalTrackingStalled(now));
-		// A later OCR result only stages a possible bounded retry; it cannot
-		// invalidate this active global image-matching request.
-		if (visualRequestInFlight.has_value() && visualRequestInFlight->first == coordinateUiGeneration) return;
-        if (!latestOcrHints.empty() && now - lastOcrSubmitAt > std::chrono::seconds(5)) {
-            latestOcrHints.clear();
-            ++visualHintVersion;
-        }
-		VisualLocalizationRequest visualRequest;
-		visualRequest.sessionId = coordinateSessionId;
-		visualRequest.uiGeneration = coordinateUiGeneration;
-		visualRequest.frameId = snapshotFrameId;
-		visualRequest.requestId = nextVisualRequestId++;
-		visualRequest.normalizedMinimap = normalizedMinimap;
-		visualRequest.minimapFeatures = minMapFeatureData;
-        visualRecoveryHints.SetEpoch(coordinateSessionId, coordinateUiGeneration);
-        const bool retryReadout = !latestOcrHints.empty() && visualRecoveryHints.AllowReadoutRetry(visualHintVersion, now);
-        const bool preserveGlobal = visualRecoveryHints.PreserveGlobal(now) && !retryReadout;
-        visualRequest.ocrHints = preserveGlobal ? std::vector<VisualMapHint>{} : latestOcrHints;
-        std::string scopeKey;
-        if (visualRequest.ocrHints.empty() && playerCurrentSceneId == 0 && !preserveGlobal) {
-            const auto scope = LayeredMap::ScopeHint();
-            const auto key = std::to_string(scope.sceneId) + "/" + scope.floorId + "/" +
-                std::to_string(scope.mapX) + "/" + std::to_string(scope.mapY);
-            if (scope.valid && visualRecoveryHints.AllowScope(key, now)) {
-                scopeKey = key;
-                visualRequest.ocrHints.push_back({scope.sceneId, {scope.mapX, scope.mapY}});
-                ++visualHintVersion;
-                Diagnostics::Record("layered-floor-scope-used", "scope=" + key +
-                    " hintVersion=" + std::to_string(visualHintVersion));
-            }
-        }
-        visualRequest.requireOcrHint = !visualRequest.ocrHints.empty();
-        visualRequest.hintVersion = visualRequest.requireOcrHint ? visualHintVersion : 0;
-        const auto submittedVersion = visualRequest.hintVersion;
-        const auto submittedHintCount = visualRequest.ocrHints.size();
-        const auto submittedBounded = visualRequest.requireOcrHint;
-		if (!GlobalVisualLocalizer::Submit(std::move(visualRequest))) return;
-        visualRecoveryHints.Submitted(nextVisualRequestId - 1, scopeKey, submittedBounded, retryReadout);
-        if (retryReadout) Diagnostics::Record("visual-recovery-window", "mode=retry-submitted request=" +
-            std::to_string(nextVisualRequestId - 1) + " hintVersion=" + std::to_string(submittedVersion));
-		lastVisualSubmitAt = now;
-        lastVisualRequestCapturedAt = snapshotCapturedAt;
-		visualRequestInFlight = std::make_pair(coordinateUiGeneration, snapshotFrameId);
-		activeVisualRequestId = nextVisualRequestId - 1;
-
-		Diagnostics::Record("visual-localization-submit", "mode=" +
-			std::string(submittedBounded ? "ocr-bounded" : "global") + " frame=" + std::to_string(snapshotFrameId) +
-			" request=" + std::to_string(activeVisualRequestId) +
-			" hintVersion=" + std::to_string(submittedVersion) +
-			" minimapKeypoints=" + std::to_string(minMapFeatureData.imgKeypoints.size()) +
-			" ocrHints=" + std::to_string(submittedHintCount));
-	};
-
-    // 仅在首次预热 OCR 运行时；SURF 健康时不再每秒空转提交 OCR 推理，待 SURF 丢锁/不健康时同帧立即接管。
-    if (ocrAssistEnabled && !ocrPreloadStarted) ensureOcrRuntime();
-    if (coordinateHandoff.ReadoutActive() || coordinateHandoff.NeedsReadout(now)) {
-        submitOcrRead(coordinateHandoff.NeedsReadout(now));
-    }
-    if (coordinateHandoff.ReadoutActive()) {
-        // Global results only stage a hint here; all image revalidation runs in
-        // the private context. The localization thread alone accepts state.
-        acceptVisualResult();
-        ReadoutVisualResult probe;
-        std::string probeError;
-        localizationLatency.SetStage("readout-probe-take", snapshotFrameId);
-        if (readoutVisualWorker.Take(probe, probeError)) {
-            LocalizationLatencyTrace::Scope phase(localizationLatency, "readout-probe-consume", snapshotFrameId);
-            ReproCapture::Scope reproProbe({{"captureRun", probe.source.session}, {"frameId", probe.source.frame},
-                {"requestId", probe.source.globalRequest}, {"stage", "readout-visual-consume"}});
-            const auto consumedAt = CoordinateHandoff::Clock::now();
-            if (!probeError.empty()) Diagnostics::Record("readout-visual-probe", "error=" + probeError);
-            else if (!probe.source.Fresh(coordinateSessionId, coordinateUiGeneration, snapshotFrameId,
-                snapshotCapturedAt, rect, consumedAt, GameCaptureTarget::Revision()) || probe.source.scene != playerCurrentSceneId) {
-                Diagnostics::Record("readout-visual-probe", "accepted=false reason=stale-envelope");
-            } else {
-                normalizedMinimap = probe.normalized;
-                minMapFeatureData = std::move(probe.features);
-                minimapDiagnostics = probe.diagnostics;
-                minimapFeaturesReady = probe.prepared;
-                RuntimeStatus::SetMinimapFeatureStats(minimapDiagnostics.rawKeypointCount,
-                    minimapDiagnostics.retainedKeypointCount, minimapDiagnostics.dynamicMaskPercent);
-                // Layer state remains single-writer and retains its own rate limit.
-                const auto layerStarted = CoordinateHandoff::Clock::now();
-                {
-                    LocalizationLatencyTrace::Scope layerPhase(localizationLatency, "layered-observe", snapshotFrameId);
-                    LayeredMap::QueueMinimapIfNeeded(minMapFeatureData, playerCurrentSceneId, coordinateSessionId,
-                        coordinateUiGeneration, probe.source.center.x, probe.source.center.y, featureResources,
-                        probe.source.capturedAt, normalizedMinimap);
-                }
-                const auto layerEnded = CoordinateHandoff::Clock::now();
-                bool committed = false;
-                if (probe.source.globalHint && probe.source.globalRequest == latestReadoutGlobalRequest) {
-                    if (probe.globalMatched)
-                        committed = commitVisualPosition(probe.global, true, false, true,
-                            probe.source.capturedAt, probe.source.frame, CoordinateHandoff::VisualSource::Global);
-                    else
-                        observeVisualFailure(CoordinateHandoff::VisualSource::Global, probe.source.frame, probe.source.capturedAt);
-                }
-                if (!committed && probe.localMatched)
-                    committed = commitVisualPosition(probe.local, false, false, true,
-                        probe.source.capturedAt, probe.source.frame, CoordinateHandoff::VisualSource::Local);
-                else if (!committed && !probe.localMatched)
-                    observeVisualFailure(CoordinateHandoff::VisualSource::Local, probe.source.frame, probe.source.capturedAt);
-                if (committed) {
-                    readoutVisualAnchor = CapturedFrame{probe.source.frame, probe.source.snapshot,
-                        probe.source.clientRect, probe.source.capturedAt, std::chrono::milliseconds(250), probe.source.geometryRevision};
-                    readoutVisualAnchorGeneration = coordinateUiGeneration;
-                }
-                if (coordinateHandoff.ReadoutActive() && probe.prepared && !visualRequestInFlight &&
-                    coordinateHandoff.GlobalSearchDue(consumedAt, lastVisualSubmitAt) && GlobalVisualLocalizer::IsReady()) {
-                    LocalizationLatencyTrace::Scope submitPhase(localizationLatency, "global-submit", snapshotFrameId);
-                    VisualLocalizationRequest request;
-                    request.sessionId = coordinateSessionId; request.uiGeneration = coordinateUiGeneration;
-                    request.frameId = probe.source.frame; request.requestId = nextVisualRequestId++;
-                    request.hintVersion = latestOcrHints.empty() ? 0 : visualHintVersion; request.normalizedMinimap = probe.normalized;
-                    request.minimapFeatures = std::move(minMapFeatureData); request.ocrHints = latestOcrHints;
-                    request.requireOcrHint = !latestOcrHints.empty();
-                    const auto id = request.requestId;
-                    if (GlobalVisualLocalizer::Submit(std::move(request))) {
-                        lastVisualSubmitAt = consumedAt; lastVisualRequestCapturedAt = probe.source.capturedAt;
-                        visualRequestInFlight = std::make_pair(coordinateUiGeneration, probe.source.frame);
-                        activeVisualRequestId = id;
-                        Diagnostics::Record("visual-localization-submit", "mode=readout-background request=" +
-                            std::to_string(id) + " frame=" + std::to_string(probe.source.frame));
-                    }
-                }
-                const auto consumeEnded = CoordinateHandoff::Clock::now();
-                Diagnostics::Record("readout-visual-probe", "frame=" + std::to_string(probe.source.frame) +
-                    " local=" + std::to_string(probe.localMatched) + " global=" + std::to_string(probe.globalMatched) +
-                    " committed=" + std::to_string(committed) + " computeMs=" + std::to_string(probe.durationMs) +
-                    " layerObserveMs=" + std::to_string(std::chrono::duration<double, std::milli>(layerEnded-layerStarted).count()) +
-                    " consumeMs=" + std::to_string(std::chrono::duration<double, std::milli>(
-                        consumeEnded-consumedAt).count()) +
-                    " ageAtConsumeEndMs=" + std::to_string(std::chrono::duration<double, std::milli>(
-                        consumeEnded-probe.source.capturedAt).count()) +
-                    " ageMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
-                        consumedAt - probe.source.capturedAt).count()));
-            }
-        }
-        if (!coordinateHandoff.ReadoutActive()) {
-            readoutVisualWorker.Cancel();
-            pendingReadoutGlobalCandidate.reset();
-        } else if (!localizationServiceOnly && readoutVisualWorker.CanSubmit() && snapshotFrameId != lastReadoutVisualSubmittedFrame &&
-            readoutWorkSchedule.VisualDue(true, CoordinateHandoff::Clock::now(), CurrentEffectivePacing().readoutVisualProbeInterval)) {
-            LocalizationLatencyTrace::Scope phase(localizationLatency, "probe-submit", snapshotFrameId);
-            ReadoutVisualRequest request;
-            request.session = coordinateSessionId; request.generation = coordinateUiGeneration;
-            request.frame = snapshotFrameId; request.capturedAt = snapshotCapturedAt; request.clientRect = rect;
-            request.geometryRevision = snapshotGeometryRevision;
-            request.scene = playerCurrentSceneId; request.center = lastPlayerImgMapCoordinate;
-            request.terrainScale = minimapTerrainScale; request.resources = featureResources;
-            // Both Mats own immutable per-frame pixels, independent of the capture pool.
-            request.snapshot = snapshot;
-            request.minimap = minimapCrop.Pixels();
-            request.trustedReference = trustedMinimapReference;
-            request.globalHint = pendingReadoutGlobalCandidate; request.globalRequest = pendingReadoutGlobalRequest;
-            if (readoutVisualWorker.Submit(std::move(request))) {
-                lastReadoutVisualSubmittedFrame = snapshotFrameId; pendingReadoutGlobalCandidate.reset();
-            }
-        }
-        co_return returnTrustedPosition();
-    }
-    if (localizationServiceOnly) co_return returnTrustedPosition();
-    readoutWorkSchedule.VisualDue(false, CoordinateHandoff::Clock::now());
-    localizationLatency.SetStage("surf-work", snapshotFrameId);
-    prepareVisualFrame();
-    bool resumeAwaitingConfirmation = false;
-	auto tryResumeHint = [&]() -> bool {
-		if (normalizedMinimap.empty()) return false;
-		if (minimapResumePolicy.Generation() != coordinateUiGeneration) PrepareMinimapResumeHints(now);
-		const auto attempt = minimapResumePolicy.NextAttempt(coordinateUiGeneration, snapshotFrameId, now);
-		if (!attempt.has_value()) {
-			resumeAwaitingConfirmation = minimapResumePolicy.AwaitingConfirmation();
-			return false;
-		}
-		const auto& hint = attempt->hint;
-		VisualLocalizationCandidate candidate;
-		const auto start = std::chrono::steady_clock::now();
-		const bool matched = GlobalVisualLocalizer::TrackNearby(normalizedMinimap, minMapFeatureData,
-			hint.position.sceneId, { hint.position.x, hint.position.y }, 256.0, candidate);
-        bool supported = matched && HasReacquisitionSupport(candidate.affineEstimated,
-            candidate.inlierCount, candidate.inlierRatio, candidate.coveredQuadrants);
-        // Flat terrain can leave the feature pack with almost nothing to match (a reported
-        // frame carried 30 keypoints where ordinary ones carry 64-151). The hint itself is
-        // trusted, so let the map's own pixels confirm it before the hint is given up on.
-        if (!supported) {
-            const auto dense = DenseMapConfirmer::Confirm(normalizedMinimap, hint.position.sceneId,
-                { hint.position.x, hint.position.y }, Scene::MinimapScale(hint.position.sceneId));
-            Diagnostics::Record("dense-confirm", "where=resume source=" +
-                std::string(MinimapResumePolicy::SourceName(hint.source)) +
-                " scene=" + std::to_string(hint.position.sceneId) +
-                " available=" + std::to_string(dense.available) +
-                " accepted=" + std::to_string(dense.accepted) + " " + dense.detail);
-            if (dense.accepted) {
-                candidate = {};
-                candidate.sceneId = hint.position.sceneId;
-                candidate.mapCenter = { hint.position.x, hint.position.y };
-                candidate.quality = VisualLocalizationQuality::Marginal;
-                supported = true;
-            }
-        }
-        if (!supported && hint.source == MinimapResumeSource::MapViewport && !viewportMinimapReference.empty()) {
-            MinimapTerrainEvidence::Motion motion;
-            supported = MinimapTerrainEvidence::TrackContours(viewportMinimapReference, normalizedMinimap, motion, 24, true);
-            Diagnostics::Record("map-minimap-contour", "accepted=" + std::to_string(supported) +
-                " score=" + std::to_string(motion.score) + " separation=" + std::to_string(motion.separation));
-            if (supported) {
-                candidate = {};
-                candidate.sceneId = hint.position.sceneId;
-                candidate.mapCenter = {hint.position.x - motion.shift.x * Scene::MinimapScale(candidate.sceneId),
-                    hint.position.y - motion.shift.y * Scene::MinimapScale(candidate.sceneId)};
-                candidate.quality = VisualLocalizationQuality::Marginal;
-            }
-        }
-		const auto verifiedAt = CoordinateRecoveryController::Clock::now();
-		const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-			verifiedAt - start).count();
-		const bool confirmed = minimapResumePolicy.Observe(*attempt, supported,
-			{ candidate.sceneId, candidate.mapCenter.x, candidate.mapCenter.y }, verifiedAt);
-		Diagnostics::Record("visual-localization-resume", "attempt=" + std::to_string(attempt->ordinal) +
-			" source=" + MinimapResumePolicy::SourceName(hint.source) +
-			" scene=" + std::to_string(hint.position.sceneId) + " matched=" + std::to_string(matched) +
-			" geometricSupport=" + std::to_string(supported) + " accepted=" + std::to_string(confirmed) +
-			" hintAgeMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(verifiedAt - hint.observedAt).count()) +
-			" frame=" + std::to_string(snapshotFrameId) + " durationMs=" + std::to_string(elapsedMs));
-		if (confirmed) {
-            if (!candidate.affineEstimated) {
-                minimapTerrainScale = Scene::MinimapScale(candidate.sceneId);
-                viewportTerrainTrackingGeneration = coordinateUiGeneration;
-            }
-            return commitVisualPosition(candidate, true, !candidate.affineEstimated, true,
-                snapshotCapturedAt, snapshotFrameId, CoordinateHandoff::VisualSource::Global);
-		}
-		resumeAwaitingConfirmation = minimapResumePolicy.AwaitingConfirmation();
-		RuntimeStatus::SetLocalization("recovering", {}, supported
-			? "小地图候选位置等待下一帧几何确认"
-			: "小地图最近位置校验失败，正在尝试其他区域线索");
-		return false;
-	};
-
-	if (coordinateRecovery.ShouldRequestRecognition()) {
-		if (!coordinateRecoveryStartedAt.has_value()) coordinateRecoveryStartedAt = now;
-		// Without a named region the readout cannot publish at all: the same number means a
-		// different place in every scene, and the big map is the only thing that shows which
-		// scene the player is standing in.  Say that instead of showing "recovering" forever.
-		RuntimeStatus::SetLocalizationHint(coordinateTrust.HasScene() ? std::string{} :
-			"请打开一次大地图以确定所在区域");
-		if (!minimapFeaturesReady) {
-			RuntimeStatus::SetLocalization("recovering", {}, "小地图特征不足，等待清晰画面");
-		}
-		if (acceptVisualResult()) {
-			outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-			outMinMapRadius = minimapCrop.Radius();
-			co_return true;
-		}
-        // Do not wait for a global page or consume its retry budget. A failed
-        // named-plane check leaves the worker, hints and confirmations intact.
-        if (minimapFeaturesReady && playerCurrentSceneId == 0 && !globalVisualConfirmation.Pending()) {
-            const auto start = RegionRecovery::Clock::now();
-            if (const auto hint = regionRecovery.Take(coordinateUiGeneration, snapshotFrameId, snapshotCapturedAt, start)) {
-                const auto match = GlobalVisualLocalizer::ProbeRegion(normalizedMinimap, minMapFeatureData, *hint);
-                const auto checkedAt = RegionRecovery::Clock::now();
-                const bool confirmed = regionRecovery.Verify(match, checkedAt);
-                const bool adopted = confirmed && commitVisualPosition(match, true, false, true,
-                    snapshotCapturedAt, snapshotFrameId, CoordinateHandoff::VisualSource::Global);
-                Diagnostics::Record("region-terrain-check", "frame=" + std::to_string(snapshotFrameId) +
-                    " scene=" + std::to_string(hint->sceneId) + " inliers=" + std::to_string(match.inlierCount) +
-                    " supported=" + std::to_string(RegionRecovery::Supported(match, *hint)) +
-                    " confirmed=" + std::to_string(confirmed) + " adopted=" + std::to_string(adopted) +
-                    " ms=" + std::to_string(std::chrono::duration<double, std::milli>(checkedAt-start).count()));
-                if (adopted) {
-                    GlobalVisualLocalizer::CancelPending();
-                    visualRequestInFlight.reset();
-                    activeVisualRequestId = 0;
-                    outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-                    outMinMapRadius = minimapCrop.Radius();
-                    co_return true;
-                }
-            }
-        }
-		if (tryResumeHint()) {
-			outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-			outMinMapRadius = minimapCrop.Radius();
-			co_return true;
-		}
-		if (resumeAwaitingConfirmation) {
-			// A nearby candidate still needs a second visual frame before it may
-			// replace the lock. That pending confirmation is not a reason to
-			// remove the already trusted markers.
-			if (returnTrustedPosition()) {
-				RuntimeStatus::SetLocalization("stale", "last-trusted",
-					"正在复核候选位置，使用上次可信定位");
-				RuntimeStatus::SetLastGoodAgeMilliseconds(coordinateRecovery.TrustedAgeMilliseconds(now));
-				co_return true;
-			}
-			co_return false;
-		}
-		submitRecovery();
-		if (returnTrustedPosition()) {
-			const int ageMs = coordinateRecovery.TrustedAgeMilliseconds(now);
-			RuntimeStatus::SetLocalization("stale", "last-trusted", "正在使用上次可信定位");
-			RuntimeStatus::SetLastGoodAgeMilliseconds(ageMs);
-			co_return true;
-		}
-		if (coordinateRecovery.ShouldHideMarkers(now)) {
-			DrawItemOnMinMap::ClearNearItemsData();
-		}
-		co_return false;
-	}
-
-	// A region's feature pack can be too thin for the local tracker (Tethys carries 7 291
-	// keypoints where Jinzhou carries 207 205), and then every local frame fails.  Keep the
-	// readout running at a steady cadence in that case: it refreshes the position without
-	// entering the recovery state, so the markers stay on the terrain instead of being held
-	// still for the whole escalation window.
-	if (LocalTrackingStalled(now)) {
-		if (ocrAssistEnabled && !ocrPreloadStarted) ensureOcrRuntime();
-		// The readout can only refresh the position once the region is known, so a stall in an
-		// unnamed region is the same "open the big map" situation as a recovery there.
-		RuntimeStatus::SetLocalizationHint(coordinateTrust.HasScene() ? std::string{} :
-			"请打开一次大地图以确定所在区域");
-		submitOcrRead(true);
-	}
-
-    if (!minimapFeaturesReady) { observeVisualFailure(CoordinateHandoff::VisualSource::Local, snapshotFrameId, snapshotCapturedAt); submitOcrRead(true); }
-    if (!minimapFeaturesReady && tryContourTracking()) {
-        outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-        outMinMapRadius = minimapCrop.Radius();
-        co_return true;
-    }
-	if (!minimapFeaturesReady && playerCurrentSceneId != 0 &&
-		coordinateRecovery.State() != CoordinateLockState::Uninitialized &&
-		coordinateRecovery.State() != CoordinateLockState::Hidden) {
-		// Feature extraction can briefly fail on a motion-blurred or heavily
-		// occluded HUD frame. It is the same visual loss as a failed local
-		// match: consume the normal three-frame grace sequence and keep the
-		// trusted marker visible while its age is still safe.
-		// A failing feature tracker is not evidence against a position that was confirmed moments
-	// ago: the predecessor simply kept its position and re-read the readout.  Only when the
-	// confirmation is older than the window does a failure escalate into recovery.
-	if (now - lastTrustedConfirmAt <= std::chrono::seconds(15)) coordinateRecovery.OnContinuitySuccess(now);
-	else coordinateRecovery.OnContinuityFailure(now);
-		if (returnTrustedPosition()) {
-			RuntimeStatus::SetLocalization("stale", "last-trusted", "小地图特征不足，使用上次可信定位");
-			RuntimeStatus::SetLastGoodAgeMilliseconds(coordinateRecovery.TrustedAgeMilliseconds(now));
-			co_return true;
-		}
-		if (coordinateRecovery.ShouldHideMarkers(now)) {
-			DrawItemOnMinMap::ClearNearItemsData();
-			Diagnostics::Record("minimap-continuity", "action=hide-trusted-expired reason=featureless");
-		}
-		// No tracker ran on this frame either, so the same clock applies: the position is
-		// being held, and the readout is the only source that can still move it.
-		if (localTrackingStalledSince == CoordinateRecoveryController::Clock::time_point{})
-			localTrackingStalledSince = now;
-		co_return false;
-	}
-
-	if (coordinateRecovery.State() == CoordinateLockState::Uninitialized ||
-		coordinateRecovery.State() == CoordinateLockState::Hidden || playerCurrentSceneId == 0 ||
-		!minimapFeaturesReady) {
-		if (!minimapFeaturesReady) {
-			RuntimeStatus::SetLocalization("recovering", {}, "小地图特征不足，等待清晰画面");
-		}
-		co_return false;
-	}
-
-	VisualLocalizationCandidate tracked;
-	const auto trackingStart = std::chrono::steady_clock::now();
-	bool continuityAccepted = GlobalVisualLocalizer::TrackLocal(
-		normalizedMinimap, minMapFeatureData, playerCurrentSceneId, lastPlayerImgMapCoordinate, tracked, minimapTerrainScale);
-	Diagnostics::Record("visual-local-tracking-time", "durationMs=" + std::to_string(
-		std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - trackingStart).count()) +
-		" accepted=" + std::to_string(continuityAccepted));
-    const bool surfAccepted = continuityAccepted;
-    if (!surfAccepted) { observeVisualFailure(CoordinateHandoff::VisualSource::Local, snapshotFrameId, snapshotCapturedAt); submitOcrRead(true); }
-	if (!continuityAccepted && now - lastDenseConfirmAt >= std::chrono::milliseconds(250)) {
-		// The position we are standing on is the strongest prior there is: if the feature
-		// pack cannot follow this frame, ask the map pixels whether we are still here.
-		lastDenseConfirmAt = now;
-		const auto dense = DenseMapConfirmer::Confirm(normalizedMinimap, playerCurrentSceneId,
-			{ lastPlayerImgMapCoordinate.x, lastPlayerImgMapCoordinate.y },
-			Scene::MinimapScale(playerCurrentSceneId));
-		// ...but "the pixels here look plausible" is a statement about where we *think* we are, and
-		// over flat terrain it is true anywhere: on its own it can hold a stale position forever.
-		// Field log 12:11 - flying across water, this kept accepting at the same coordinate, which
-		// counted as tracking, so the stall never started, the readout was never asked, and the
-		// position (and with it the marker) sat still for 60 s while the player flew on.  It may only
-		// stand in while something independent confirmed the position recently.
-		const auto fixAge = now - lastAbsoluteFixAt;
-		const bool independentRecently = lastAbsoluteFixAt != std::chrono::steady_clock::time_point{} &&
-			fixAge <= std::chrono::seconds(4);
-		Diagnostics::Record("dense-confirm", "where=tracking scene=" + std::to_string(playerCurrentSceneId) +
-			" available=" + std::to_string(dense.available) + " accepted=" + std::to_string(dense.accepted) +
-			" independentAgeMs=" + std::to_string(lastAbsoluteFixAt == std::chrono::steady_clock::time_point{}
-				? -1 : static_cast<long long>(std::chrono::duration<double, std::milli>(fixAge).count())) +
-			" " + dense.detail);
-		// The dense confirmer decodes map tiles from disk, 1 MB each with an LRU of 48, and it starts as soon
-		// as the map opens - the same window in which a session was measured gaining 607 MB. Marking the
-		// first few confirmations says whether that climb is the tile cache filling or something else.
-		const int denseNumber = ++denseConfirmed;
-		if (denseNumber <= 10 || denseNumber % 50 == 0) {
-			Diagnostics::RecordMemory("dense-confirm-" + std::to_string(denseNumber) +
-				" available" + std::to_string(dense.available) + " accepted" + std::to_string(dense.accepted));
-		}
-		if (dense.accepted && independentRecently) {
-			tracked = {};
-			tracked.sceneId = playerCurrentSceneId;
-			tracked.mapCenter = lastPlayerImgMapCoordinate;
-			tracked.quality = VisualLocalizationQuality::Marginal;
-			continuityAccepted = true;
-		}
-	}
-	if (continuityAccepted || tryContourTracking()) {
-		if (continuityAccepted) commitVisualPosition(tracked, false, !surfAccepted);
-		localTrackingStalledSince = {};
-		outPlayerROC = RelativeCoordinates::ImgMapCoordToROC(lastPlayerImgMapCoordinate, playerCurrentSceneId);
-		outMinMapRadius = minimapCrop.Radius();
-		co_return true;
-	}
-	// From here on the tracker could not follow this frame either: the clock that hands the
-	// position to the readout starts on the first such frame.
-	if (localTrackingStalledSince == CoordinateRecoveryController::Clock::time_point{})
-		localTrackingStalledSince = now;
-
-	const auto previousState = coordinateRecovery.State();
-	// A failing feature tracker is not evidence against a position that was confirmed moments
-	// ago: the predecessor simply kept its position and re-read the readout.  Only when the
-	// confirmation is older than the window does a failure escalate into recovery.
-	if (now - lastTrustedConfirmAt <= std::chrono::seconds(15)) coordinateRecovery.OnContinuitySuccess(now);
-	else coordinateRecovery.OnContinuityFailure(now);
-	Diagnostics::Record("minimap-continuity", "failed state=" + std::string(CoordinateRecoveryController::StateName(
-		coordinateRecovery.State())) + " minimapKeypoints=" + std::to_string(minMapFeatureData.imgKeypoints.size()));
-	if (coordinateRecovery.State() != CoordinateLockState::Recovering) {
-		// A single sparse/blurred minimap frame is common.  Keep drawing from the
-		// trusted lock while the recovery controller collects its three failures.
-		if (returnTrustedPosition()) {
-			Diagnostics::Record("minimap-continuity", "action=hold-trusted previous=" +
-				std::string(CoordinateRecoveryController::StateName(previousState)));
-			RuntimeStatus::SetLocalization("stale", "last-trusted", "小地图短暂失配，使用上次可信定位");
-			RuntimeStatus::SetLastGoodAgeMilliseconds(coordinateRecovery.TrustedAgeMilliseconds(now));
-			co_return true;
-		}
-		co_return false;
-	}
-	if (previousState != CoordinateLockState::Recovering) {
-		// A third miss starts global recovery, but is not proof of teleporting.
-		// A recovery attempt is not a new UI context. Keep the accepted position
-		// and its generation until an actual scene/UI discontinuity invalidates it.
-		globalVisualConfirmation.Reset();
-		visualRequestInFlight.reset();
-		activeVisualRequestId = 0;
-		latestOcrHints.clear();
-		++visualHintVersion;
-		ocrRequestInFlight.reset();
-		ocrAttemptsForRecovery = 0;
-		lastOcrSubmitAt = {};
-		coordinateRecovery.StartRecoveryKeepingTrustedPosition();
-		coordinateRecoveryStartedAt = now;
-		Notification::AddInfo(NotificationDatas("Visual tracking paused; keeping the last trusted markers while recovering.", 3));
-		Diagnostics::Record("coordinate-recovery", "reason=three-local-tracking-failures mode=global");
-		RuntimeStatus::SetLocalization("stale", "last-trusted", "小地图正在恢复，保留上次可信标记");
-		RuntimeStatus::SetLastGoodAgeMilliseconds(coordinateRecovery.TrustedAgeMilliseconds(now));
-		submitRecovery();
-	}
-	if (returnTrustedPosition()) {
-		const int ageMs = coordinateRecovery.TrustedAgeMilliseconds(now);
-		Diagnostics::Record("minimap-continuity", "action=hold-trusted-recovering ageMs=" + std::to_string(ageMs));
-		RuntimeStatus::SetLocalization("stale", "last-trusted", "小地图正在恢复，使用上次可信定位");
-		RuntimeStatus::SetLastGoodAgeMilliseconds(ageMs);
-		co_return true;
-	}
-	if (coordinateRecovery.ShouldHideMarkers(now)) {
-		DrawItemOnMinMap::ClearNearItemsData();
-		Diagnostics::Record("minimap-continuity", "action=hide-trusted-expired");
-	}
-	co_return false;
-}
-
-void App::SuspendPlayerLocationForMapTransition() {
+// Invalidate work tied to the old HUD. Retain the plane named by the big
+// map and the trusted lock for route capture and independent revalidation.
+void App::ResetMinimapRequests() {
     regionRecovery.BreakSequence();
+    readoutRegion = {};
     readoutVisualAnchor.reset();
     readoutVisualWorker.Cancel();
     LayeredMap::CancelPending();
-    pendingReadoutGlobalCandidate.reset(); pendingReadoutGlobalRequest = latestReadoutGlobalRequest = 0;
-    lastReadoutVisualSubmittedFrame = 0; readoutWorkSchedule.ResetSubmissions();
+    pendingReadoutGlobalCandidate.reset();
+    pendingReadoutGlobalRequest = latestReadoutGlobalRequest = 0;
+    lastReadoutVisualSubmittedFrame = 0;
+    readoutWorkSchedule.ResetSubmissions();
+    coordinateRecoveryStartedAt.reset();
+    globalVisualConfirmation.Reset();
+    minimapResumePolicy.Reset();
+    latestOcrHints.clear();
+    visualRequestInFlight.reset();
+    activeVisualRequestId = 0;
+    ++visualHintVersion;
+    ocrRequestInFlight.reset();
+    ocrAttemptsForRecovery = 0;
+    lastOcrSubmitAt = {};
+    localTrackingStalledSince = {};
+    lastCoordinateVisible = false;
+    ++coordinateUiGeneration;
+}
+
+void App::SuspendPlayerLocationForMapTransition() {
+    ResetMinimapRequests();
     ++routeFixContinuity;
     GlobalVisualLocalizer::CancelPending();
 	const auto now = CoordinateRecoveryController::Clock::now();
@@ -2923,27 +1595,14 @@ void App::SuspendPlayerLocationForMapTransition() {
         playerLocationLock.confirmedAt, playerLocationLock.generation,
         playerLocationLock.valid && coordinateRecovery.CanUseTrustedPosition(now)));
 	coordinateRecovery.SetVisible(false, now);
-	coordinateRecoveryStartedAt.reset();
-	globalVisualConfirmation.Reset();
-	minimapResumePolicy.Reset();
-	latestOcrHints.clear();
-	visualRequestInFlight.reset();
-	activeVisualRequestId = 0;
-	++visualHintVersion;
-	ocrRequestInFlight.reset();
-	ocrAttemptsForRecovery = 0;
-	lastOcrSubmitAt = {};
-	localTrackingStalledSince = {};
     coordinateHandoff.Reset();
     ocrCoordinateGate.Reset();
     lastPositionCapturedAt = {};
     lastOcrSubmittedFrame = 0;
-    lastCoordinateVisible = false;
     trustedMinimapReference.release();
 	playerCurrentSceneId = 0;
 	lastPlayerImgMapCoordinate = {};
 	identifyCoordinate = {};
-	++coordinateUiGeneration;
 	DrawItemOnMinMap::ClearNearItemsData();
 	Diagnostics::Record("player-location-suspended", "reason=map-ui-transition lock=" +
 		std::to_string(playerLocationLock.valid) + " scene=" +
@@ -2980,32 +1639,15 @@ void App::PrepareMinimapResumeHints(CoordinateRecoveryController::Clock::time_po
 	Diagnostics::Record("player-location-reacquire", "hints=" +
 		std::to_string(minimapResumePolicy.Size()) + " generation=" + std::to_string(coordinateUiGeneration) +
 		" viewportGeneration=" + std::to_string(mapViewportGeneration) +
-		" viewportRevision=" + std::to_string(observedMapViewportRevision));
+		" viewportRevision=" + std::to_string(observedMapViewportRevision) +
+        " session=" + std::to_string(coordinateSessionId) + ThreadWorkTiming::Stamp());
 }
 
 void App::BeginMinimapReacquisition() {
-    regionRecovery.BreakSequence();
-    readoutVisualAnchor.reset();
-    readoutVisualWorker.Cancel();
-    LayeredMap::CancelPending();
-    pendingReadoutGlobalCandidate.reset(); pendingReadoutGlobalRequest = latestReadoutGlobalRequest = 0;
-    lastReadoutVisualSubmittedFrame = 0; readoutWorkSchedule.ResetSubmissions();
-	const auto now = CoordinateRecoveryController::Clock::now();
-	coordinateRecovery.Reset();
-	coordinateRecoveryStartedAt.reset();
-	globalVisualConfirmation.Reset();
-	minimapResumePolicy.Reset();
-	latestOcrHints.clear();
-	++visualHintVersion;
-	lastVisualSubmitAt = {};
-	visualRequestInFlight.reset();
-	activeVisualRequestId = 0;
-	ocrRequestInFlight.reset();
-	ocrAttemptsForRecovery = 0;
-	lastOcrSubmitAt = {};
-	localTrackingStalledSince = {};
-	lastCoordinateVisible = false;
-	++coordinateUiGeneration;
+    ResetMinimapRequests();
+    const auto now = CoordinateRecoveryController::Clock::now();
+    coordinateRecovery.Reset();
+    lastVisualSubmitAt = {};
 	PrepareMinimapResumeHints(now);
 	DrawItemOnMinMap::ClearNearItemsData();
 	RuntimeStatus::SetLocalization("recovering", {}, "小地图正在重新定位");
@@ -3453,6 +2095,7 @@ void App::PollHandDrawnRoute() {
 }
 
 void App::Thread_KeyMonitoring_SavePlayerNearItemPoint() {
+    const Diagnostics::ThreadRole threadRole(L"IMao.hotkeys");
 	int monitoredKey = RuntimeHotkeys::Snapshot().nearestCompletionKey;
 	bool keyWasPressed = monitoredKey > 0 && isKeyPressed(monitoredKey);
 	while (!allThreadStopFlag) {

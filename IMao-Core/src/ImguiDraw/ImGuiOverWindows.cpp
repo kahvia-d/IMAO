@@ -1,9 +1,12 @@
 #include "../Runtime/OverlayUiScale.h"
 #include <wil/resource.h>
 #include "ImGuiOverWindows.h"
+#include "../Diagnostics/ThreadRole.h"
 #include "../App/App.h"
 #define STB_IMAGE_IMPLEMENTATION
 #include "../Base/stb_image.h"
+#include <climits>
+#include <memory>
 // DirectComposition presentation for the overlay. dcomp.lib is linked by CMakeLists.txt.
 #include <dcomp.h>
 #pragma comment(lib, "dcomp.lib")
@@ -54,6 +57,7 @@ bool WantCompositionPresentation() {
 
 ImGuiOverWindows::ImGuiOverWindows(HWND window, App& app) : h_window(window), app(app) {
     imguiThread = std::thread([this] {
+        const Diagnostics::ThreadRole threadRole(L"IMao.overlay");
         try { start(); }
         catch (const std::exception& error) { Diagnostics::Record("overlay-thread-error", error.what()); }
         catch (...) { Diagnostics::Record("overlay-thread-error", "unknown exception"); }
@@ -219,18 +223,16 @@ void DrawOverlayDiagnosticsProbe() {
 }
 }
 
-
-bool  ImGuiOverWindows::LoadTextureFromPath(const char* filePath, ID3D11ShaderResourceView** out_srv, int* out_width, int* out_height) {
-    int image_width = 0;
-    int image_height = 0;
-    unsigned char* image_data = stbi_load(filePath, &image_width, &image_height, NULL, 4);
-    if (!image_data)
-        return false;
-
-    // 创建DirectX纹理
-    D3D11_TEXTURE2D_DESC desc = {};
-    desc.Width = image_width;
-    desc.Height = image_height;
+namespace {
+// Both the file and embedded PNG loaders transfer the decoded pixels here.
+// The caller owns only the returned view, including on device recreation.
+bool UploadTexture(unsigned char* rgba, int width, int height,
+    ID3D11ShaderResourceView** view, int* outWidth, int* outHeight) {
+    const std::unique_ptr<unsigned char, decltype(&stbi_image_free)> pixels(rgba, &stbi_image_free);
+    if (!pixels || !g_pd3dDevice || !view || !outWidth || !outHeight) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
     desc.MipLevels = 1;
     desc.ArraySize = 1;
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -238,113 +240,36 @@ bool  ImGuiOverWindows::LoadTextureFromPath(const char* filePath, ID3D11ShaderRe
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
-    D3D11_SUBRESOURCE_DATA subResource = {};
-    subResource.pSysMem = image_data;
-    subResource.SysMemPitch = desc.Width * 4;
-
-    ID3D11Texture2D* pTexture = nullptr;
-    if (FAILED(g_pd3dDevice->CreateTexture2D(&desc, &subResource, &pTexture)))
-    {
-        stbi_image_free(image_data);
-        return false;
-    }
-
-    // 创建着色器资源视图
-    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-    srvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-    srvDesc.Texture2D.MipLevels = 1;
-
-    if (FAILED(g_pd3dDevice->CreateShaderResourceView(pTexture, &srvDesc, out_srv)))
-    {
-        pTexture->Release();
-        stbi_image_free(image_data);
-        return false;
-    }
-
-    // 清理资源
-    pTexture->Release();
-    stbi_image_free(image_data);
-
-    *out_width = image_width;
-    *out_height = image_height;
+    D3D11_SUBRESOURCE_DATA source{};
+    source.pSysMem = pixels.get();
+    source.SysMemPitch = desc.Width * 4;
+    winrt::com_ptr<ID3D11Texture2D> texture;
+    if (FAILED(g_pd3dDevice->CreateTexture2D(&desc, &source, texture.put()))) return false;
+    // The texture contains exactly one mip and one slice.
+    if (FAILED(g_pd3dDevice->CreateShaderResourceView(texture.get(), nullptr, view))) return false;
+    *outWidth = width;
+    *outHeight = height;
     return true;
 }
-
-
-bool ImGuiOverWindows::LoadTextureFromResource(const wchar_t* resourceName, ID3D11ShaderResourceView** out_srv, int* out_width, int* out_height)
-{
-    HRSRC hResource = FindResource(g_hDllInstance, resourceName, L"PNG");
-    if (!hResource) return false;
-
-    HGLOBAL hData = LoadResource(g_hDllInstance, hResource);
-    if (!hData) return false;
-
-    DWORD imageSize = SizeofResource(g_hDllInstance, hResource);
-    const unsigned char* pData = static_cast<const unsigned char*>(LockResource(hData));
-
-    // 使用内存缓冲区加载图像 
-    int image_width = 0;
-    int image_height = 0;
-    unsigned char* image_data = stbi_load_from_memory(pData, imageSize, &image_width, &image_height, NULL, 4);
-    if (!image_data)
-    {
-        UnlockResource(hData);
-        return false;
-    }
-
-    // 创建纹理
-    D3D11_TEXTURE2D_DESC desc = {};
-    desc.Width = image_width;
-    desc.Height = image_height;
-    desc.MipLevels = 1;
-    desc.ArraySize = 1;
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-    desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-
-    D3D11_SUBRESOURCE_DATA subResource = {};
-    subResource.pSysMem = image_data;
-    subResource.SysMemPitch = desc.Width * 4;
-
-    ID3D11Texture2D* pTexture = nullptr;
-    if (FAILED(g_pd3dDevice->CreateTexture2D(&desc, &subResource, &pTexture)))
-    {
-        stbi_image_free(image_data);
-        UnlockResource(hData);
-        return false;
-    }
-
-    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-    srvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-    srvDesc.Texture2D.MipLevels = 1;
-
-    if (FAILED(g_pd3dDevice->CreateShaderResourceView(pTexture, &srvDesc, out_srv)))
-    {
-        pTexture->Release();
-        stbi_image_free(image_data);
-        UnlockResource(hData);
-        return false;
-    }
-
-    pTexture->Release();
-    stbi_image_free(image_data);
-    UnlockResource(hData);
-
-    *out_width = image_width;
-    *out_height = image_height;
-    return true;
 }
 
-// 释放纹理资源的函数
-void  ImGuiOverWindows::ReleaseTexture(ID3D11ShaderResourceView* texture)
- {
-    if (texture) {
-        texture->Release();
-        texture = nullptr;
-    }
+bool ImGuiOverWindows::LoadTextureFromPath(const char* path, ID3D11ShaderResourceView** view, int* width, int* height) {
+    int w = 0, h = 0;
+    auto* pixels = stbi_load(path, &w, &h, nullptr, 4);
+    return UploadTexture(pixels, w, h, view, width, height);
+}
+
+bool ImGuiOverWindows::LoadTextureFromResource(const wchar_t* name, ID3D11ShaderResourceView** view, int* width, int* height) {
+    const auto resource = FindResource(g_hDllInstance, name, L"PNG");
+    if (!resource) return false;
+    const auto data = LoadResource(g_hDllInstance, resource);
+    if (!data) return false;
+    const auto size = SizeofResource(g_hDllInstance, resource);
+    const auto* bytes = static_cast<const unsigned char*>(LockResource(data));
+    if (!bytes || !size || size > INT_MAX) return false;
+    int w = 0, h = 0;
+    auto* pixels = stbi_load_from_memory(bytes, static_cast<int>(size), &w, &h, nullptr, 4);
+    return UploadTexture(pixels, w, h, view, width, height);
 }
 
 // Main code
@@ -513,7 +438,6 @@ int ImGuiOverWindows::start()
     if (!UsingCompositionPresentation())
         SetLayeredWindowAttributes(overWindowsHwnd, ImColor(0, 0, 0, 0), 0, LWA_COLORKEY);
     //DrawPiPWindows::Initi();
-    //std::vector<ID3D11ShaderResourceView*> texturesToRelease; // 用于存储需要释放的纹理
     // Main loop
     DrawMarkerInteraction::Initialize(h_window);
     ImageAnchoredOverlay mapMotion(false), minimapMotion(true);
@@ -1154,7 +1078,8 @@ int ImGuiOverWindows::start()
         // The diagnostic switch drives the window itself, never the work behind it. Forcing the window
         // hidden leaves capture, tracking, the draw-list build and the present exactly as they are, so
         // a frame-rate comparison against a normal session isolates what the visible window costs.
-        if (ImGuiOverWindows::KeepWindowHidden()) {
+        const bool diagnosticHidden = ImGuiOverWindows::KeepWindowHidden();
+        if (diagnosticHidden) {
             const bool wasVisible = !overlayWindowHidden;
             if (wasVisible) {
                 ::ShowWindow(overWindowsHwnd, SW_HIDE);
@@ -1184,7 +1109,8 @@ int ImGuiOverWindows::start()
         // whole point is that the compositor keeps showing the previous surface.
         const bool surfaceRecreated = bufferSize.resizeAttempted && SUCCEEDED(bufferSize.resizeResult);
         if (buildOverlayFrame && !holdThisFrame && (surfaceRecreated ||
-            OverlayPacing::ShouldPresentFrame(contentHash, lastPresentedHash, hasPresented, !overlayWindowHidden))) {
+            OverlayPacing::ShouldPresentFrame(contentHash, lastPresentedHash, hasPresented, !overlayWindowHidden,
+                !diagnosticHidden && !hasContent))) {
             const float clear_color_with_alpha[4] = { clear_color.x * clear_color.w, clear_color.y * clear_color.w, clear_color.z * clear_color.w, clear_color.w };
             g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
             // The clear colour is fully transparent and black is the colorkey, so every pixel the draw
@@ -1220,12 +1146,6 @@ int ImGuiOverWindows::start()
         // queued input so this thread's hooks are never deferred for the rest of the frame.
         beginWait();
         if (!framePacer.WaitUntil(frameStart + framePeriod, pumpDuringWait)) break;
-
-        // 在渲染周期结束后释放纹理
-       //for (auto texture : texturesToRelease) {
-       //    ImGuiOverWindows::ReleaseTexture(texture);
-       //}
-       //texturesToRelease.clear();
     }
 
     return 0;

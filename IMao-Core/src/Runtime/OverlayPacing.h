@@ -295,8 +295,10 @@ struct CaptureFrameSource {
 // window keeps out of its direct flip path. A frame whose content did not change therefore costs the
 // game GPU time for nothing, and is skipped: the compositor keeps showing the last surface.
 inline bool ShouldPresentFrame(std::uint64_t contentHash, std::uint64_t lastPresentedHash,
-    bool hasPresented, bool windowVisible) {
-    if (!hasPresented || !windowVisible) return true;
+    bool hasPresented, bool windowVisible, bool idleEmpty = false) {
+    // Only ordinary idle hiding may reuse a cleared surface. Forced hiding is
+    // a diagnostic control and deliberately preserves the normal submit load.
+    if (!hasPresented || (!windowVisible && !idleEmpty)) return true;
     return contentHash != lastPresentedHash;
 }
 

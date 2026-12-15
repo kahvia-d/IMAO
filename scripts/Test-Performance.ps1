@@ -77,6 +77,11 @@ $coordinateRegression = $null
 if (Test-Path -LiteralPath $CoordinateRegressionReport) {
     $coordinateRegression = Get-Content -LiteralPath $CoordinateRegressionReport -Raw | ConvertFrom-Json
     foreach ($sample in $coordinateRegression.samples) {
+        if ($null -ne $sample.inferenceMilliseconds) {
+            $inference.Add([double]$sample.inferenceMilliseconds)
+            continue
+        }
+        # Reports captured before the single-request CTC regression harness.
         if ($null -ne $sample.claheInferenceMilliseconds) { $inference.Add([double]$sample.claheInferenceMilliseconds) }
         if ($null -ne $sample.topHatInferenceMilliseconds) { $inference.Add([double]$sample.topHatInferenceMilliseconds) }
     }

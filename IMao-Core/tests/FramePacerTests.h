@@ -12,6 +12,17 @@ inline void TestFramePacer(void (*check)(bool, const std::string&)) {
     using namespace std::chrono_literals;
     FramePacer pacer;
 
+    const auto idleStart = FramePacer::Clock::now();
+    std::atomic_bool captureStopped = false;
+    pacer.WaitForCapture(idleStart + 125ms, captureStopped);
+    check(FramePacer::Clock::now() - idleStart >= 120ms,
+        "the 8 fps capture wait is not truncated to the 100 ms stop-check interval");
+
+    const auto stopCapture = FramePacer::Clock::now();
+    std::jthread requestStop([&] { std::this_thread::sleep_for(30ms); captureStopped = true; });
+    pacer.WaitForCapture(stopCapture + 1s, captureStopped);
+    check(FramePacer::Clock::now() - stopCapture < 500ms, "a slow capture profile still observes shutdown promptly");
+
     int pumps = 0;
     const auto start = FramePacer::Clock::now();
     const bool completed = pacer.WaitUntil(start + 40ms, [&]() { ++pumps; std::this_thread::sleep_for(1ms); return true; });

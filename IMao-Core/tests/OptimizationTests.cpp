@@ -4,9 +4,11 @@
 #include "WgcClientPixelsTests.h"
 #include "MinimapCropTests.h"
 #include "StructuredLoggerTests.h"
+#include "Diagnostics/ThreadWorkTiming.h"
 #include <opencv2/imgcodecs.hpp>
 #include "CoarseSearchCoverageTests.h"
 #include "VisualRecoveryHintsTests.h"
+#include "MinimapRecoveryScheduleTests.h"
 #include "OverlayVisibilityTests.h"
 #include "GamepadContextTests.h"
 #include "GamepadCursorTargetsTests.h"
@@ -20,6 +22,7 @@
 #include "MotionSourceStorageTests.h"
 #include "MinimapTrackingGeometryTests.h"
 #include "MinimapTerrainRefinementTests.h"
+#include "MinimapTranslationTests.h"
 #include "ImageAnchoredOverlayTests.h"
 #include "MinimapHudEvidenceTests.h"
 #include "HudLayoutTests.h"
@@ -31,6 +34,8 @@
 #include "OcrCoordinateGateTests.h"
 #include "OcrRouteAgreementTests.h"
 #include "CoordinateTrustTests.h"
+#include "SparseReadoutTests.h"
+#include "MinimapFixTests.h"
 #include "Runtime/SnapshotChannel.h"
 #include "Runtime/FrameState.h"
 #include "Feature/Match/ExactDescriptorMatcher.h"
@@ -1531,6 +1536,27 @@ int main(int argc, char** argv) {
         return failed == 0 ? 0 : 1;
     }
 
+    {
+        using namespace ThreadWorkTiming;
+        const Sample first{Clock::time_point{}, 100, 42, 10000, 700};
+        Sample last{first.at + std::chrono::milliseconds(120), 200, 42, 310000, 900};
+        const auto measured = Fields(first, last);
+        Expect(measured.find("threadCpuMs=30.000000 nonCpuEstimateMs=90.000000 threadCycles=200") != std::string::npos,
+            "separate thread CPU from elapsed time and preserve raw cycle count");
+        last.cpu100ns = 1510000;
+        Expect(Fields(first, last).find("nonCpuEstimateMs=0.000000") != std::string::npos,
+            "quantized CPU readings must not give a negative wait");
+        last.cpu100ns.reset();
+        last.cycles.reset();
+        Expect(Fields(first, last).find("threadCpuMs=unavailable nonCpuEstimateMs=unavailable threadCycles=unavailable") != std::string::npos,
+            "a missing counter must not look like zero CPU");
+        const auto before = Read();
+        Sleep(24);
+        const auto after = Read();
+        Expect(before.qpc > 0 && after.qpc > before.qpc && before.cpu100ns && after.cpu100ns &&
+            before.cycles && after.cycles && *after.cycles >= *before.cycles,
+            "read thread times and QPC on a real worker");
+    }
     TestFramePublication();
     TestSparseMinimap(Expect);
     TestRuntimeDataSafety();
@@ -1568,6 +1594,7 @@ int main(int argc, char** argv) {
     TestMinimapResumePolicy();
     TestCoarseSearchCoverage(Expect);
     TestVisualRecoveryHints(Expect);
+    TestMinimapRecoverySchedule(Expect);
     TestOverlayVisibility(Expect);
     TestFramePacer(Expect);
     TestOverlayPacing(Expect);
@@ -1586,6 +1613,7 @@ int main(int argc, char** argv) {
     TestMotionSourceStorage(Expect);
     TestMinimapTrackingGeometry(Expect);
     TestMinimapTerrainRefinement(Expect);
+    TestMinimapTranslation(Expect);
     TestImageAnchoredOverlay(Expect);
     TestMinimapHudEvidence(Expect);
     TestHudLayout(Expect);
@@ -1593,6 +1621,8 @@ int main(int argc, char** argv) {
     TestOcrCoordinateGate(Expect);
     TestOcrRouteAgreement(Expect);
     TestCoordinateTrust(Expect);
+    TestSparseReadout(Expect);
+    TestMinimapFix(Expect);
     TestFineViewportMotion(Expect);
 	TestMapUiStateController();
 	TestMapCompassVisualDetector();

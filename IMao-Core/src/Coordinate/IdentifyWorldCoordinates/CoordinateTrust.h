@@ -92,7 +92,11 @@ public:
     // 只命名区域、不写记录：开图那一次解算证明了"玩家在这个区域"，但**视口中心是玩家自己拖到
     // 的地方**，不是玩家位置（只有玩家箭头知道）。找不到箭头时只能这样命名区域——
     // 11:03 那场实测两者相差约 700 imgMap 单位，记进去就污染了"正确坐标记录"。
-    void NoteBigMapRegion(int sceneId) {
+    void NoteBigMapRegion(int sceneId) { NoteTerrainRegion(sceneId); }
+
+    // Two fresh minimap witnesses can independently establish the scene.
+    // No visual center or previous location is added to the position history.
+    void NoteTerrainRegion(int sceneId) {
         if (sceneId <= 0) return;
         sceneId_ = sceneId;
         hasScene_ = true;

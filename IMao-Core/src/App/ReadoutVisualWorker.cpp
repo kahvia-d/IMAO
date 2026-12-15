@@ -2,10 +2,12 @@
 #include "../Coordinate/VisualLocalization/RecoveryPolicy.h"
 #include "../Runtime/FrameStorageTrace.h"
 #include "../Diagnostics/ReproCapture.h"
+#include "../Diagnostics/ThreadRole.h"
 ReadoutVisualWorker::ReadoutVisualWorker(std::weak_ptr<LocalizationSignal> signal)
  :worker_([this](ReadoutVisualRequest request){return Compute(std::move(request));},
   [signal]{if(auto wake=signal.lock())wake->NotifyResult();}){}
 ReadoutVisualResult ReadoutVisualWorker::Compute(ReadoutVisualRequest request){
+    static thread_local const Diagnostics::ThreadRole threadRole(L"IMao.readout");
  const auto start=std::chrono::steady_clock::now();ReadoutVisualResult result;result.source=std::move(request);
  auto captureReadTrace=FrameStorage::Observe(result.source.snapshot.Storage(),FrameStorage::ReaderRole::ReadoutWorker,result.source.frame);
  const auto& source=result.source;

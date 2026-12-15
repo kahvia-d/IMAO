@@ -70,6 +70,13 @@ inline void TestOverlayPacing(void (*check)(bool, const std::string&)) {
     check(OverlayPacing::ShouldPresentFrame(7, 7, true, false),
         "a hidden overlay window is filled before it is shown again");
 
+    check(!OverlayPacing::ShouldPresentFrame(7, 7, true, false, true),
+        "an idle hidden overlay reuses its already cleared surface");
+    check(OverlayPacing::ShouldPresentFrame(7, 7, false, false, true) &&
+        OverlayPacing::ShouldPresentFrame(8, 7, true, false, true),
+        "first clear and changed content still reach a hidden surface");
+    check(OverlayPacing::ShouldPresentFrame(7, 7, true, false, false),
+        "diagnostic hiding keeps submitting frames for comparison");
     check(!OverlayPacing::ShouldHideIdleOverlay(0), "a freshly drawn overlay is never hidden");
     check(!OverlayPacing::ShouldHideIdleOverlay(OverlayPacing::kFramesBeforeHidingIdleOverlay - 1),
         "a short gap between markers keeps the overlay window visible");

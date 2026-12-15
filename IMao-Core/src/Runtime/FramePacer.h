@@ -1,5 +1,6 @@
 #pragma once
 #include <Windows.h>
+#include <atomic>
 #include <chrono>
 #include <thread>
 #include <algorithm>
@@ -30,14 +31,25 @@ public:
         }
     }
 
-    void WaitUntil(Clock::time_point deadline) {
+    void WaitForCapture(Clock::time_point deadline, const std::atomic_bool& stopping) {
         const auto remaining = deadline - Clock::now();
-        if (remaining <= Clock::duration::zero()) return;
+        if (remaining <= Clock::duration::zero() || stopping.load()) return;
         LARGE_INTEGER due{};
         due.QuadPart = -std::max<LONGLONG>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count() / 100);
         if (timer_ && SetWaitableTimer(timer_.get(), &due, 0, nullptr, nullptr, FALSE)) {
-            WaitForSingleObject(timer_.get(), 100);
-        } else std::this_thread::sleep_until(deadline);
+            // 100 ms bounds shutdown latency, not the capture period. Keep
+            // the original timer armed across stop checks for slower profiles.
+            for (;;) {
+                const auto status = WaitForSingleObject(timer_.get(), 100);
+                if (status == WAIT_OBJECT_0 || stopping.load() || Clock::now() >= deadline) return;
+                if (status != WAIT_TIMEOUT) break;
+            }
+        }
+        while (!stopping.load()) {
+            const auto now = Clock::now();
+            if (now >= deadline) break;
+            std::this_thread::sleep_until(std::min(deadline, now + std::chrono::milliseconds(100)));
+        }
     }
 
 private:

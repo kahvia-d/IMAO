@@ -40,6 +40,15 @@ struct VisualLocalizationCandidate {
     double translationDescriptorScore = 0.0;
     bool ocrHintMatched = false;
     VisualLocalizationQuality quality = VisualLocalizationQuality::Rejected;
+    bool distributedTerrain = false;
+
+    bool SupportsTerrainWindow() const {
+        if (!affineEstimated || !scaleWithinExpectedRange || quality == VisualLocalizationQuality::Rejected)
+            return false;
+        return (inlierCount >= 8 && coveredQuadrants >= 3 && inlierRatio >= .50 && medianReprojectionError <= 1.5) ||
+            (distributedTerrain && inlierCount >= 6 && coveredQuadrants >= 2 &&
+                inlierRatio >= .65 && medianReprojectionError <= 1.2);
+    }
 };
 
 #ifdef IMAO_VISUAL_REGRESSION
@@ -116,7 +125,8 @@ struct MinimapFeatureDiagnostics {
 
 class GlobalVisualLocalizer {
 public:
-    static bool Initialize(std::shared_ptr<const RuntimeFeatureResources> resources, std::string& error);
+    static bool Initialize(std::shared_ptr<const RuntimeFeatureResources> resources, std::string& error,
+        const std::vector<VisualMapHint>& beacons = {});
     static void Shutdown();
     static bool IsReady();
 
@@ -137,7 +147,8 @@ public:
 
     // Bounded terrain check on the map-named plane. Never sufficient for publication alone.
     static VisualLocalizationCandidate ProbeRegion(const cv::Mat& normalized,
-        const ImageFeatureData& features, const VisualMapHint& hint);
+        const ImageFeatureData& features, const VisualMapHint& hint,
+        std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
 
     // Freeze a scale calibrated by an independently verified acquisition for
     // the whole local-tracking interval; do not update it from each local fit.

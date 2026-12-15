@@ -1,6 +1,8 @@
 ﻿#include "IdentifyWorldCoordinates.h"
 
 #include "../../Diagnostics/Diagnostics.h"
+#include "../../Diagnostics/ThreadWorkTiming.h"
+#include "../../Diagnostics/ThreadRole.h"
 #include "../../Diagnostics/ReproCapture.h"
 #include "../../Runtime/ThreadPriority.h"
 #include "../../Runtime/RuntimeStatus.h"
@@ -15,7 +17,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
-#include <set>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -34,19 +36,31 @@ double MillisecondsSince(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
+void SetCtcResult(CoordinateRecognitionResult& result, const nlohmann::json& selected) {
+    if (!selected.is_null()) {
+        CoordinateCandidate candidate;
+        candidate.x = selected["xy"][0]; candidate.y = selected["xy"][1];
+        candidate.z = selected["z"].is_null() ? 0 : selected["z"].get<int>();
+        candidate.modelScore = selected["xyScore"];
+        candidate.rawText = selected["textXY"];
+        result.candidates.push_back(std::move(candidate));
+    }
+    result.status = result.candidates.empty() ? CoordinateRecognitionStatus::NoCandidate : CoordinateRecognitionStatus::Ready;
+}
+
 class CoordinateRecognizerRuntime {
 public:
     ~CoordinateRecognizerRuntime() { Shutdown(); }
 
-    void Begin(const std::string& modelDirectory, const std::string& dictionaryPath) {
+    void Begin(const std::string& modelDirectory) {
         std::scoped_lock lock(mutex_);
         if (started_) return;
         started_ = true;
         initializationComplete_ = false;
         error_.clear();
         RuntimeStatus::SetOcrBackend("", "waiting", 0, "");
-        initThread_ = std::jthread([this, modelDirectory, dictionaryPath](std::stop_token stopToken) {
-            Initialize(stopToken, modelDirectory, dictionaryPath);
+        initThread_ = std::jthread([this, modelDirectory](std::stop_token stopToken) {
+            Initialize(stopToken, modelDirectory);
         });
         workerThread_ = std::jthread([this](std::stop_token stopToken) { Worker(stopToken); });
         // OCR and the coordinate search are the tool's heaviest CPU consumers; they must yield to the
@@ -57,15 +71,15 @@ public:
 
     bool Await(std::string& error) {
         std::unique_lock lock(mutex_);
-        condition_.wait(lock, [this] { return initializationComplete_; });
-        error = error_;
-        return ctc_ != nullptr;
+        condition_.wait(lock, [this] { return initializationComplete_ || !started_; });
+        error = started_ ? error_ : "coordinate recognizer is not running";
+        return started_ && IdentifyWorldCoordinates::isLoaded.load();
     }
 
     bool Submit(CoordinateRecognitionRequest request, const CapturePixels& source) {
         std::scoped_lock lock(mutex_);
         const auto now = std::chrono::steady_clock::now();
-        if (!started_ || !initializationComplete_ || ctc_ == nullptr ||
+        if (!started_ || !initializationComplete_ || !IdentifyWorldCoordinates::isLoaded.load() ||
             (lastSubmittedAt_ != std::chrono::steady_clock::time_point{} &&
                 now - lastSubmittedAt_ < (request.deadlineScheduled ? std::chrono::milliseconds(50) : kMinimumSubmissionInterval))) return false;
         const size_t sourceBytes = source.Storage().total() * source.Storage().elemSize();
@@ -78,6 +92,7 @@ public:
                 " cropped=" + std::to_string(!sourceSize.empty()));
         request.submittedAt = now;
         pendingRequest_ = QueuedRequest{ std::move(request), sourceSize };
+        pendingRequest_->queuedAt = std::chrono::steady_clock::now();
         lastSubmittedAt_ = now;
         condition_.notify_all();
         return true;
@@ -111,10 +126,6 @@ public:
         result.requestId = request.requestId;
         result.capturedAt = request.capturedAt;
 
-        if (!ctc_) {
-            result.status = CoordinateRecognitionStatus::ModelUnavailable;
-            return result;
-        }
         const bool cropped = !sourceFrameSize.empty();
         const auto originalSize = cropped ? sourceFrameSize : request.snapshot.size();
         const auto region = CtcCoordinateRecognizer::Region(originalSize);
@@ -132,20 +143,16 @@ public:
         const auto lockStart = std::chrono::steady_clock::now();
         std::scoped_lock inferenceLock(inferenceMutex_);
         const double lockMs = MillisecondsSince(lockStart);
+        if (!ctc_) {
+            result.status = CoordinateRecognitionStatus::ModelUnavailable;
+            return result;
+        }
         CtcCoordinateRecognizer::Timing timing;
         const auto selected = RunOcrInferenceReporting(
             [&] { return ctc_->Recognize(cropped ? request.snapshot : request.snapshot(region), calibrated, &timing); },
             [&] { return ReadOcrBackend(*ctc_); });
         result.inferenceMilliseconds = MillisecondsSince(started);
-        if (!selected.is_null()) {
-            CoordinateCandidate candidate;
-            candidate.x = selected["xy"][0]; candidate.y = selected["xy"][1];
-            candidate.z = selected["z"].is_null() ? 0 : selected["z"].get<int>();
-            candidate.modelScore = selected["xyScore"];
-            candidate.rawText = selected["textXY"];
-            result.candidates.push_back(std::move(candidate));
-        }
-        result.status = result.candidates.empty() ? CoordinateRecognitionStatus::NoCandidate : CoordinateRecognitionStatus::Ready;
+        SetCtcResult(result, selected);
         if (result.inferenceMilliseconds >= 100) {
             Diagnostics::Record("ocr-slow-stages","request=" + std::to_string(request.requestId) +
                 " lockMs=" + std::to_string(lockMs) + " firstPassMs=" + std::to_string(timing.firstPassMs) +
@@ -159,24 +166,7 @@ public:
         return result;
     }
 
-    bool RecognizePrepared(const cv::Mat& image, Coordinate& output) {
-        if (image.empty()) return false;
-        std::scoped_lock inferenceLock(inferenceMutex_);
-        if (!ctc_) return false;
-        const auto selected = ctc_->Recognize(image, false);
-        if (selected.is_null()) return false;
-        CoordinateCandidate candidate;
-        candidate.x = selected["xy"][0];
-        candidate.y = selected["xy"][1];
-        candidate.z = selected["z"].is_null() ? 0 : selected["z"].get<int>();
-        output = candidate.Position();
-        return true;
-    }
-
-    CoordinateRecognitionResult RecognizeCrop(const cv::Mat& coordinateCrop,
-        std::optional<Coordinate> previousTrusted, bool useTopHatRoute) {
-        (void)previousTrusted;
-        (void)useTopHatRoute;
+    CoordinateRecognitionResult RecognizeCrop(const cv::Mat& coordinateCrop) {
         CoordinateRecognitionResult result;
         if (coordinateCrop.empty()) return result;
         std::scoped_lock inferenceLock(inferenceMutex_);
@@ -187,15 +177,7 @@ public:
         const auto started = std::chrono::steady_clock::now();
         const auto selected = ctc_->Recognize(coordinateCrop, false);
         result.inferenceMilliseconds = MillisecondsSince(started);
-        if (!selected.is_null()) {
-            CoordinateCandidate candidate;
-            candidate.x = selected["xy"][0]; candidate.y = selected["xy"][1];
-            candidate.z = selected["z"].is_null() ? 0 : selected["z"].get<int>();
-            candidate.modelScore = selected["xyScore"];
-            candidate.rawText = selected["textXY"];
-            result.candidates.push_back(std::move(candidate));
-        }
-        result.status = result.candidates.empty() ? CoordinateRecognitionStatus::NoCandidate : CoordinateRecognitionStatus::Ready;
+        SetCtcResult(result, selected);
         return result;
     }
 
@@ -225,14 +207,13 @@ public:
             latestResult_.reset();
             lastSubmittedAt_ = {};
             inputStorageTraces_ = 0;
+            IdentifyWorldCoordinates::isLoaded.store(false);
         }
-        IdentifyWorldCoordinates::isLoaded.store(false);
+        condition_.notify_all();
     }
 
 private:
-    void Initialize(std::stop_token stopToken, const std::string& modelDirectory,
-        const std::string& requestedDictionaryPath) {
-        (void)requestedDictionaryPath;
+    void Initialize(std::stop_token stopToken, const std::string& modelDirectory) {
         const auto start = std::chrono::steady_clock::now();
         Diagnostics::RecordMemory("ocr-init-before");
         std::unique_ptr<CtcCoordinateRecognizer> ctc;
@@ -259,9 +240,9 @@ private:
         {
             std::scoped_lock lock(mutex_);
             error_ = std::move(failure);
+            IdentifyWorldCoordinates::isLoaded.store(ready);
             initializationComplete_ = true;
         }
-        IdentifyWorldCoordinates::isLoaded.store(ready);
         Diagnostics::Record("ocr-initialize", "durationMs=" + std::to_string(MillisecondsSince(start)) +
             " ready=" + std::to_string(ready) + " error=" + error_);
         // Measured here, on the initialization thread, rather than in Await(): no caller in the host ever
@@ -272,6 +253,7 @@ private:
     }
 
     void Worker(std::stop_token stopToken) {
+        const Diagnostics::ThreadRole threadRole(L"IMao.ocr");
         const auto start = std::chrono::steady_clock::now();
         try {
             CtcCoordinateRecognizer::WarmupColorConversion();
@@ -293,6 +275,7 @@ private:
                 pendingRequest_.reset();
             }
 
+            const auto workerStart = ThreadWorkTiming::Read();
             // OCR runs in its own jthread.  Treat an inference/preprocessing
             // failure as a no-candidate result instead of terminating the host
             // process because an exception escaped the thread entry point.
@@ -317,7 +300,9 @@ private:
             catch (...) {
                 Diagnostics::Record("ocr-worker", "unknown exception");
             }
-            result.processingFinishedAt = std::chrono::steady_clock::now();
+            const auto workerEnd = ThreadWorkTiming::Read();
+            const double inferenceMs = result.inferenceMilliseconds;
+            result.processingFinishedAt = workerEnd.at;
             const auto publishLockStartedAt = std::chrono::steady_clock::now();
             {
                 std::scoped_lock lock(mutex_);
@@ -329,6 +314,16 @@ private:
                 latestResult_ = std::move(result);
             }
             if (auto signal = request.completionSignal.lock()) signal->NotifyResult();
+            if (workerEnd.at - request.submittedAt >= std::chrono::milliseconds(50) ||
+                !workerStart.cpu100ns || !workerEnd.cpu100ns || !workerStart.cycles || !workerEnd.cycles) {
+                Diagnostics::Record("recovery-worker-timing", "worker=ocr session=" + std::to_string(request.sessionId) +
+                    " generation=" + std::to_string(request.uiGeneration) + " frame=" + std::to_string(request.frameId) +
+                    " request=" + std::to_string(request.requestId) +
+                    " prepareMs=" + std::to_string(ThreadWorkTiming::Ms(queued.queuedAt - request.submittedAt)) +
+                    " queueMs=" + std::to_string(ThreadWorkTiming::Ms(workerStart.at - queued.queuedAt)) +
+                    " inferenceMs=" + std::to_string(inferenceMs) +
+                    ThreadWorkTiming::Fields(workerStart, workerEnd));
+            }
         }
     }
 
@@ -344,6 +339,7 @@ private:
     struct QueuedRequest {
         CoordinateRecognitionRequest request;
         cv::Size sourceFrameSize;
+        std::chrono::steady_clock::time_point queuedAt{};
     };
     std::optional<QueuedRequest> pendingRequest_;
     size_t inputStorageTraces_ = 0;
@@ -357,9 +353,8 @@ CoordinateRecognizerRuntime& Runtime() {
 }
 }
 
-void IdentifyWorldCoordinates::BeginPreload(const std::string& recognitionModelDirectory,
-    const std::string& characterDictionaryPath) {
-    Runtime().Begin(recognitionModelDirectory, characterDictionaryPath);
+void IdentifyWorldCoordinates::BeginPreload(const std::string& recognitionModelDirectory) {
+    Runtime().Begin(recognitionModelDirectory);
 }
 
 bool IdentifyWorldCoordinates::AwaitReady(std::string& error) {
@@ -380,18 +375,18 @@ bool IdentifyWorldCoordinates::TryTakeLatestResult(CoordinateRecognitionResult& 
 }
 
 CoordinateRecognitionResult IdentifyWorldCoordinates::RecognizeCropForDiagnostics(
-    const cv::Mat& coordinateCrop, std::optional<Coordinate> previousTrusted, bool useTopHatRoute) {
+    const cv::Mat& coordinateCrop) {
     std::string error;
     if (!AwaitReady(error)) {
         CoordinateRecognitionResult result;
         result.status = CoordinateRecognitionStatus::ModelUnavailable;
         return result;
     }
-    return Runtime().RecognizeCrop(coordinateCrop, previousTrusted, useTopHatRoute);
+    return Runtime().RecognizeCrop(coordinateCrop);
 }
 
 CoordinateRecognitionResult IdentifyWorldCoordinates::RecognizeSnapshotForDiagnostics(
-    const cv::Mat& snapshot, std::optional<Coordinate> previousTrusted, bool useTopHatRoute) {
+    const cv::Mat& snapshot) {
     std::string error;
     if (!AwaitReady(error)) {
         CoordinateRecognitionResult result;
@@ -400,45 +395,11 @@ CoordinateRecognitionResult IdentifyWorldCoordinates::RecognizeSnapshotForDiagno
     }
     CoordinateRecognitionRequest request;
     request.snapshot = snapshot;
-    request.clientRect = RECT{ 0, 0, snapshot.cols, snapshot.rows };
-    request.previousTrusted = previousTrusted;
-    request.useTopHatRoute = useTopHatRoute;
     return Runtime().Recognize(request);
 }
 
 void IdentifyWorldCoordinates::Shutdown() {
     Runtime().Shutdown();
-}
-
-void IdentifyWorldCoordinates::Init(std::string, std::string recModelDirectory,
-    std::string recCharacterDictionaryPath, std::string) {
-    BeginPreload(recModelDirectory, recCharacterDictionaryPath);
-    std::string ignored;
-    AwaitReady(ignored);
-}
-
-bool IdentifyWorldCoordinates::IdentifyCoordinate(const cv::Mat& image, Coordinate& output) {
-    std::string error;
-    if (!AwaitReady(error)) return false;
-    return Runtime().RecognizePrepared(image, output);
-}
-
-bool IdentifyWorldCoordinates::IdentifyCoordinateFromSnapshot(const cv::Mat& snapshot, Coordinate& output, RECT rect) {
-    std::string error;
-    if (!AwaitReady(error)) return false;
-    CoordinateRecognitionRequest request;
-    request.snapshot = snapshot;
-    request.clientRect = rect;
-    const auto result = Runtime().Recognize(request);
-    if (result.candidates.empty()) return false;
-    output = result.candidates.front().Position();
-    return true;
-}
-
-bool IdentifyWorldCoordinates::IdentifyCoordinateFromSnapshot(const cv::Mat& snapshot, Coordinate& output, HWND hwnd) {
-    RECT rect{};
-    if (!GetClientRect(hwnd, &rect)) return false;
-    return IdentifyCoordinateFromSnapshot(snapshot, output, rect);
 }
 
 bool IdentifyWorldCoordinates::HasLatestResult() { return Runtime().HasResult(); }

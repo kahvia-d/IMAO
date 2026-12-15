@@ -2,6 +2,7 @@
 #include <functional>
 #include "../Feature/Match/ExactDescriptorMatcher.h"
 #include "MapViewportLocalizer.h"
+#include "../Diagnostics/ThreadRole.h"
 #include "MapViewportWorkBudget.h"
 #include "ViewportRanking.h"
 #include "ViewportCacheBudget.h"
@@ -1191,6 +1192,7 @@ private:
     }
 
     void Worker(std::stop_token token) {
+        const Diagnostics::ThreadRole threadRole(L"IMao.viewport");
         FrameStorage::Scope workerOrigin(FrameStorage::Origin::ViewportWork);
         ViewportWorkerPool workers;
         while (!token.stop_requested()) {

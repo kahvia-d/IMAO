@@ -9,9 +9,8 @@
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <opencv2/imgcodecs.hpp>
-#include <set>
-#include <tuple>
-#include <unordered_map>
+#include <optional>
+#include <vector>
 
 namespace {
 std::optional<CoordinateCandidate> ParseExpected(const std::string& expectedText) {
@@ -57,7 +56,6 @@ int wmain(int argumentCount, wchar_t** arguments) {
     int labeledExactMatched = 0;
     int producedCandidates = 0;
     std::vector<double> inferenceTimes;
-    std::unordered_map<std::string, Coordinate> previousBySession;
     nlohmann::json sampleResults = nlohmann::json::array();
     for (const auto& sample : manifest.at("samples")) {
         const auto imagePath = repositoryRoot / sample.at("image").get<std::string>();
@@ -67,31 +65,13 @@ int wmain(int argumentCount, wchar_t** arguments) {
             continue;
         }
         ++processed;
-        const std::string sampleId = sample.at("id").get<std::string>();
-        const std::string sessionId = sampleId.substr(0, std::min<std::size_t>(15, sampleId.size()));
-        std::optional<Coordinate> previousTrusted;
-        if (const auto previous = previousBySession.find(sessionId); previous != previousBySession.end()) {
-            previousTrusted = previous->second;
-        }
-        const bool fullSnapshot = sample.value("fullSnapshot", false);
-        const auto claheResult = fullSnapshot
-            ? IdentifyWorldCoordinates::RecognizeSnapshotForDiagnostics(image, previousTrusted)
-            : IdentifyWorldCoordinates::RecognizeCropForDiagnostics(image, previousTrusted);
-        const auto topHatResult = fullSnapshot
-            ? IdentifyWorldCoordinates::RecognizeSnapshotForDiagnostics(image, previousTrusted, true)
-            : IdentifyWorldCoordinates::RecognizeCropForDiagnostics(image, previousTrusted, true);
-        inferenceTimes.push_back(claheResult.inferenceMilliseconds);
-        inferenceTimes.push_back(topHatResult.inferenceMilliseconds);
-        std::vector<CoordinateCandidate> combinedCandidates;
-        std::set<std::tuple<int, int, int>> seen;
-        for (const auto* routeResult : { &claheResult, &topHatResult }) {
-            for (const auto& candidate : routeResult->candidates) {
-                if (seen.emplace(candidate.x, candidate.y, candidate.z).second) {
-                    combinedCandidates.push_back(candidate);
-                }
-            }
-        }
-        producedCandidates += static_cast<int>(combinedCandidates.size());
+        // CTC retries low-confidence input internally. Submitting the same
+        // pixels twice would also count two observations in the sign guard.
+        const auto result = sample.value("fullSnapshot", false)
+            ? IdentifyWorldCoordinates::RecognizeSnapshotForDiagnostics(image)
+            : IdentifyWorldCoordinates::RecognizeCropForDiagnostics(image);
+        inferenceTimes.push_back(result.inferenceMilliseconds);
+        producedCandidates += static_cast<int>(result.candidates.size());
 
         const bool hasExpected = sample.contains("expectedText") && !sample.at("expectedText").is_null();
         bool matched = false;
@@ -100,7 +80,7 @@ int wmain(int argumentCount, wchar_t** arguments) {
             ++labeled;
             const std::string expected = sample.at("expectedText").get<std::string>();
             const auto expectedCandidate = ParseExpected(expected);
-            for (const auto& candidate : combinedCandidates) {
+            for (const auto& candidate : result.candidates) {
                 if (expectedCandidate.has_value()) {
                     if (candidate.x == expectedCandidate->x && candidate.y == expectedCandidate->y) matched = true;
                     if (candidate.x == expectedCandidate->x && candidate.y == expectedCandidate->y &&
@@ -109,13 +89,10 @@ int wmain(int argumentCount, wchar_t** arguments) {
             }
             if (matched) ++labeledMatched;
             if (exactMatched) ++labeledExactMatched;
-            if (expectedCandidate.has_value()) {
-                previousBySession[sessionId] = expectedCandidate->Position();
-            }
         }
 
         nlohmann::json candidates = nlohmann::json::array();
-        for (const auto& candidate : combinedCandidates) {
+        for (const auto& candidate : result.candidates) {
             candidates.push_back({
                 {"rawText", candidate.rawText}, {"score", candidate.modelScore},
                 {"x", candidate.x}, {"y", candidate.y}, {"z", candidate.z},
@@ -125,8 +102,7 @@ int wmain(int argumentCount, wchar_t** arguments) {
         sampleResults.push_back({
             {"id", sample.at("id")}, {"labeled", hasExpected}, {"matched", matched},
             {"exact3dMatched", exactMatched},
-            {"claheInferenceMilliseconds", claheResult.inferenceMilliseconds},
-            {"topHatInferenceMilliseconds", topHatResult.inferenceMilliseconds},
+            {"inferenceMilliseconds", result.inferenceMilliseconds},
             {"candidates", candidates}
         });
     }

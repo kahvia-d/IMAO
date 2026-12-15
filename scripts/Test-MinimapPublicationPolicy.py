@@ -8,6 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 class MinimapPublicationPolicy(unittest.TestCase):
     def test_no_short_window_position_extrapolator(self):
         for name in ("App/App.cpp", "App/App.h",
+                     "App/MinimapPass.cpp", "App/MinimapPass.h", "App/MinimapFix.h",
+                     "App/MinimapCommit.cpp", "App/MinimapReadout.cpp", "App/MinimapProbe.cpp",
+                     "App/MinimapSearch.cpp", "App/MinimapTracking.cpp",
                      "Coordinate/IdentifyWorldCoordinates/CoordinateTrust.h"):
             code = (ROOT / "IMao-Core/src" / name).read_text(encoding="utf-8-sig")
             for forbidden in ("PredictAt(", "predictedShadow", "drawnMinimapROC",

@@ -413,6 +413,9 @@ void CtcCoordinateRecognizer::WarmupColorConversion() {
 
 nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool calibrated, Timing* timing) {
     if (crop.empty() || !state_ || !state_->session) return nullptr;
+    // RunCtcPass reads one Vec3b per pixel after grayscale/BGRA conversion.
+    if (crop.type() != CV_8UC1 && crop.type() != CV_8UC3 && crop.type() != CV_8UC4)
+        throw std::invalid_argument("unsupported coordinate crop pixels");
 
     // 默认通用（原生高清 v1）采用 0.78 门限保证 98.8% 高精度低误读；云游戏增强（v2）采用 0.70 提升糊帧召回。
     const double minProb = cloudEnhanced_ ? 0.70 : 0.78;

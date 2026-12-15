@@ -1,5 +1,6 @@
 #include "RoutePlanningService.h"
 #include "RoutePlanStore.h"
+#include "../Diagnostics/ThreadRole.h"
 #include "RouteCollections.h"
 #include "RouteBundle.h"
 #include "LegacyHandRouteImportFile.h"
@@ -733,6 +734,7 @@ void QueueSolveLocked(bool replan){
         replan&&r.active?AutoRoute::NormalizeCollectionId(r.active->collection):std::string{}};r.wake.notify_one();
 }
 void Worker(){
+    const Diagnostics::ThreadRole threadRole(L"IMao.route");
     auto& r=R();for(;;){
         Job job;{std::unique_lock lock(r.mutex);r.wake.wait(lock,[&]{return r.stopping||r.pending.has_value();});
             if(r.stopping)return;job=std::move(*r.pending);r.pending.reset();}
@@ -777,6 +779,7 @@ bool ProximityValidLocked(Clock::time_point now){
         now-p.presentedAt<std::chrono::milliseconds(100)&&std::isfinite(p.distancePixels);
 }
 void AutoWorker(){
+    const Diagnostics::ThreadRole threadRole(L"IMao.auto-route");
     auto& r=R();
     for(;;){
         AutoRoute::Plan original;std::unordered_set<std::string> completed;

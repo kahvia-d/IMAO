@@ -1,5 +1,6 @@
 #pragma once
 #include "Coordinate/VisualLocalization/MinimapTerrainRefinement.h"
+#include "App/RegionRecovery.h"
 
 inline void TestMinimapTerrainRefinement(void (*check)(bool, const std::string&)) {
     using namespace MinimapTerrainRefinement;
@@ -54,6 +55,27 @@ inline void TestMinimapTerrainRefinement(void (*check)(bool, const std::string&)
         repeated.imgKeypoints[i].pt = clustered.imgKeypoints[i].pt + cv::Point2f(position - center);
     }
     check(!Verify(repeated, clustered, size, 7, 1., position), "one HUD corner cannot pass even a perfect fit");
+    // A coastline can cover just the left half of the minimap. Its spread
+    // and its fit to north-up geometry distinguish it from a single icon.
+    auto coastalMap = map, coast = query;
+    const std::array<cv::Point2f, 8> coastline{{
+        {54, 26}, {70, 43}, {42, 59}, {22, 80},
+        {47, 105}, {32, 125}, {61, 141}, {78, 164}
+    }};
+    for (int i = 0; i < 8; ++i) {
+        coast.imgKeypoints[i].pt = coastline[i];
+        coastalMap.imgKeypoints[i].pt = coastline[i] + cv::Point2f(position - center);
+    }
+    const auto coastal = Verify(coastalMap, coast, size, 7, 1., position);
+    check(coastal && coastal->coveredQuadrants == 2 && coastal->inlierCount == 8 &&
+        RegionRecovery::Supported(*coastal, {7,{813,470}}),
+        "eight independent terrain points along a curved coast support a region check");
+    for (int i = 0; i < 8; ++i) {
+        coast.imgKeypoints[i].pt = {42.f, 25.f + 18.f * i};
+        coastalMap.imgKeypoints[i].pt = coast.imgKeypoints[i].pt + cv::Point2f(position - center);
+    }
+    check(!Verify(coastalMap, coast, size, 7, 1., position),
+        "a single straight edge cannot establish shoreline relief");
     bool cancelled = false;
     try { (void)Verify(map, query, size, 7, 1., position, [] { return true; }); }
     catch (const SearchInterrupted&) { cancelled = true; }

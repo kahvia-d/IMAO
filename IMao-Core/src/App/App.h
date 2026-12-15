@@ -18,7 +18,10 @@
 #include "../Runtime/LayeredMapState.h"
 #include "ReadoutVisualWorker.h"
 #include "VisualRecoveryHints.h"
+#include "MinimapRecoverySchedule.h"
 #include "RegionRecovery.h"
+#include "ReadoutRegion.h"
+#include "ReadoutRetry.h"
 #include "../Coordinate/IdentifyWorldCoordinates/CoordinateHandoff.h"
 #include "..\Coordinate\IdentifyWorldCoordinates\CoordinateTrust.h"
 #include "..\Coordinate\VisualLocalization\GlobalVisualLocalizer.h"
@@ -260,6 +263,12 @@ private:
 	static std::atomic_bool enabledMapShowItem;
 	static std::atomic_bool enabledMinMapShowItem;
 	// 由主定位循环同步给采集线程，用于在坐标 OCR 读数模式下降频采集。
+    // The capture and localization threads use the same bounded retry rate.
+    OverlayPacing::EffectivePacing LocalizationPacing() const {
+        return ReadoutRetry::Pacing(CurrentEffectivePacing(), retryReadoutCapture.load());
+    }
+    ReadoutRetry readoutRetry;
+    std::atomic_bool retryReadoutCapture{false};
 	std::atomic_bool readoutActiveForCapture = false;
 
 	Coordinate identifyCoordinate = { 0,0 };
@@ -341,7 +350,9 @@ private:
 	std::uint64_t activeVisualRequestId = 0;
 	std::uint64_t visualHintVersion = 0;
     VisualRecoveryHints visualRecoveryHints;
+    MinimapRecoverySchedule recoverySchedule;
     RegionRecovery regionRecovery;
+    ReadoutRegion readoutRegion;
 	std::vector<VisualMapHint> latestOcrHints;
 	CoordinateRecoveryController::Clock::time_point lastVisualSubmitAt{};
 	// Confirming the current position from the map's own pixels costs tens of milliseconds,
@@ -378,9 +389,6 @@ private:
     std::uint64_t lastOcrSubmittedFrame = 0;
     std::chrono::steady_clock::time_point lastPositionCapturedAt{};
     std::chrono::steady_clock::time_point lastVisualRequestCapturedAt{};
-    // Own YOLO runs in standby and may publish through the readout gates.
-    // Region identity remains owned by independent visual/map evidence.
-    bool ocrAssistEnabled = true;
     // The game's own coordinate readout is the only source that knows the position outright,
     // so while the visual lock is doubtful it may publish one directly - but only through
     // this gate (score, jump budget, agreement streak).  See OcrCoordinateGate.h for the
@@ -508,12 +516,16 @@ private:
 	bool IsOpenMap(const CapturePixels& snapshot, const RECT& captureRect, int* goodMatchSize, bool useMapFeatureFallback,
 		bool* comparable = nullptr);
 	MapCompassDetection IsBigMapCompass(const CapturePixels& snapshot, const RECT& captureRect);
-	int ValidateCoordinateCandidate(const Coordinate& identifyCoordinate, const Mat& minMapImg,
-		const ImageFeatureData& minMapFeatureData, int preferredSceneId, bool searchAllScenes,
-		bool commitPosition, std::size_t* outSupportingMatchCount = nullptr);
 	bool IsExistMinMap(const CapturePixels& snapshot, const RECT& captureRect, int* goodMatchSize);
 
-	winrt::IAsyncOperation<bool> GetMinMapPlayerROC(const CapturePixels& snapshot, Coordinate& outPlayerROC, float& outMinMapRadius);
+    class MinimapPass;
+    static Coordinate ImgMapToWorldCoordinate(const Coordinate& mapCoordinate, int sceneId);
+    void UpdatePlanningPlayer();
+    bool GetMinMapPlayerROC(const CapturePixels& snapshot, Coordinate& outPlayerROC, float& outMinMapRadius);
+    void StartCoordinateReader(const char* trigger);
+    void RecordReadoutLatency(const CoordinateRecognitionResult& ocrResult, bool eligible,
+        CoordinateHandoff::Clock::time_point consumedAt);
+    void ResetMinimapRequests();
 	void SuspendPlayerLocationForMapTransition();
 	void BeginMinimapReacquisition();
 	void BeginMapViewportSession();

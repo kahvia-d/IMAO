@@ -443,6 +443,10 @@ add_executable(IMaoCoordinateRuntimeTests
 target_include_directories(IMaoCoordinateRuntimeTests PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src)
 target_compile_definitions(IMaoCoordinateRuntimeTests PRIVATE NOMINMAX)
 target_link_libraries(IMaoCoordinateRuntimeTests PRIVATE ${DEPS})
+set_target_properties(IMaoCoordinateRuntimeTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
+add_test(NAME IMaoCoordinateRuntimeTests COMMAND IMaoCoordinateRuntimeTests
+    "${CMAKE_SOURCE_DIR}/Assets/models/coordinate-ctc"
+    "${CMAKE_SOURCE_DIR}/Tests/MapUi/black-shores-gameplay.png" --snapshot)
 add_test(NAME IMaoOptimizationTests COMMAND IMaoOptimizationTests)
 
 add_executable(IMaoResourceSnapshotTests
@@ -615,6 +619,8 @@ set_target_properties(IMaoCoordinateRegression PROPERTIES
 )
 target_include_directories(IMaoCoordinateRegression PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src)
 target_link_libraries(IMaoCoordinateRegression PRIVATE ${DEPS})
+add_test(NAME IMaoCtcWorkerTests COMMAND IMaoCoordinateRegression --check-ctc-worker
+    "${CMAKE_SOURCE_DIR}" "Tests/MapUi/black-shores-gameplay.png")
 
 add_custom_command(TARGET ${DEMO_NAME} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different

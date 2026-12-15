@@ -7,6 +7,37 @@
 #include <cstdint>
 #include <vector>
 
+// A shore can span two sectors. Require separated, non-collinear landmarks
+// consistent with the known north-up transform, independent of the fitted
+// rotation/zoom and of any OCR prior. Ignore duplicate SURF octaves.
+inline bool HasDistributedTerrain(const std::vector<cv::Point2f>& src, const std::vector<cv::Point2f>& dst,
+    const cv::Mat& mask, cv::Point2d center, cv::Point2d position, double scale) {
+    if (src.size() != dst.size() || mask.total() != src.size() || mask.type() != CV_8UC1 ||
+        !std::isfinite(scale) || scale <= 0) return false;
+    std::vector<std::size_t> kept;
+    for (std::size_t i = 0; i < src.size(); ++i) {
+        if (!mask.at<unsigned char>(static_cast<int>(i))) continue;
+        const auto offset = position + (cv::Point2d(src[i]) - center) * scale - cv::Point2d(dst[i]);
+        if (!(offset.dot(offset) <= 4.)) continue;
+        if (std::none_of(kept.begin(), kept.end(), [&](auto j) {
+                return cv::norm(src[i] - src[j]) < 4. || cv::norm(dst[i] - dst[j]) < 4.;
+            })) kept.push_back(i);
+    }
+    if (kept.size() < 6) return false;
+    auto farthest = [&](std::size_t from) {
+        return *std::max_element(kept.begin(), kept.end(), [&](auto a, auto b) {
+            return cv::norm(src[a] - src[from]) < cv::norm(src[b] - src[from]);
+        });
+    };
+    const auto first = farthest(kept.front());
+    const auto axis = src[farthest(first)] - src[first];
+    const double span = cv::norm(axis);
+    if (span < 68.) return false;
+    return std::count_if(kept.begin(), kept.end(), [&](auto j) {
+        return std::abs(axis.cross(src[j] - src[first])) >= 14. * span;
+    }) >= 2;
+}
+
 // The terrain in a normalized gameplay minimap is north-up and its scale is
 // fixed. A changing set of SURF detections must not introduce a fresh rotation
 // or zoom into the player-center estimate on every frame.

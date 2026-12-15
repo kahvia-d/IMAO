@@ -287,6 +287,7 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
         m_lastFrameSummaryAt = frameNow;
         StructuredLogger::Record("info", "capture", "capture-wgc-frames",
             "arrived=" + std::to_string(m_framesArrived.load()) + " published=" + std::to_string(m_framesPublished.load()) +
+            " callbackTid=" + std::to_string(GetCurrentThreadId()) +
             " skipped=" + std::to_string(m_framesSkipped.load()) + " stagingFailures=" + std::to_string(m_stagingFailures.load()) +
             // How long the callback waited for the frame it published: this is the cost the capture
             // method adds to the frame pool's thread, and what a mode switch is traded against.

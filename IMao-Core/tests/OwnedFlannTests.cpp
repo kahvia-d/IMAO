@@ -10,7 +10,13 @@ int main() {
         cv::RNG rng(19);rng.fill(train,cv::RNG::UNIFORM,-.1,.1);rng.fill(query,cv::RNG::UNIFORM,-.1,.1);
         train.row(0).copyTo(query.row(0));
         cv::setRNGSeed(73);
-        cv::FlannBasedMatcher original;original.add(std::vector<cv::Mat>{train});original.train();
+        // Match the candidate index explicitly. OpenCV's four-tree default
+        // visits different leaves under the same 32-check search budget.
+        constexpr int candidateTrees = 2;
+        static_assert(OwnedFlannMatcher::TreeCount == candidateTrees);
+        cv::FlannBasedMatcher original(cv::makePtr<cv::flann::KDTreeIndexParams>(candidateTrees));
+        original.add(std::vector<cv::Mat>{train});
+        original.train();
         std::vector<std::vector<cv::DMatch>> before,after;
         original.knnMatch(query,before,2);
         cv::setRNGSeed(73);

@@ -129,10 +129,15 @@ inline std::optional<VisualLocalizationCandidate> Verify(const ImageFeatureData&
         errors.push_back(cv::norm(position + delta * scale - cv::Point2d(dst[i])));
     }
     const int coverage = static_cast<int>(std::count(quadrants.begin(), quadrants.end(), true));
-    if (coverage < 3 || errors.size() < minimum || errors.size() * 2 < src.size()) return {};
+    if (coverage < 2 || errors.size() < minimum || errors.size() * 2 < src.size()) return {};
     std::sort(errors.begin(), errors.end());
     if (errors[errors.size()/2] > 1.5) return {};
     VisualLocalizationCandidate result;
+    if (coverage == 2) {
+        if (errors.size() < .65 * src.size() || errors[errors.size()/2] > 1.2 ||
+            !HasDistributedTerrain(src, dst, mask, center, position, scale)) return {};
+        result.distributedTerrain = true;
+    }
     result.sceneId = scene;
     result.mapCenter = {position.x, position.y};
     result.affineEstimated = result.scaleWithinExpectedRange = true;

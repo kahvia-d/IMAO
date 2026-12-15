@@ -1,5 +1,5 @@
 #include "Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.h"
-#include "Coordinate/IdentifyWorldCoordinates/YoloCoordinateRecognizer.h"
+#include "Coordinate/IdentifyWorldCoordinates/CtcCoordinateRecognizer.h"
 #include "Runtime/RuntimeStatus.h"
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -32,12 +32,21 @@ public:
 int main(int argc,char**argv) {
     auto require=[](bool b){if(!b)throw std::runtime_error("coordinate runtime invariant failed");};
     try {
-        if(argc!=3)throw std::runtime_error("Usage: model-directory source-crop.png");
+        const bool fullFrame = argc == 4 && std::string_view(argv[3]) == "--snapshot";
+        if(argc!=3 && !fullFrame)throw std::runtime_error("Usage: model-directory image.png [--snapshot]");
         const auto model=std::filesystem::absolute(argv[1]);
         IdentifyWorldCoordinates::BeginPreload(model.string());std::string error;
         require(IdentifyWorldCoordinates::AwaitReady(error));
-        const auto crop=cv::imread(argv[2]);require(crop.size()==cv::Size(608,33));
-        cv::Mat frame(1440,2560,CV_8UC3,cv::Scalar::all(0));crop.copyTo(frame(YoloCoordinateRecognizer::Region(frame.size())));
+        auto crop=cv::imread(argv[2]);
+        if (fullFrame) {
+            const auto region = CtcCoordinateRecognizer::Region(crop.size());
+            require(!region.empty());
+            cv::Mat resized;
+            cv::resize(crop(region), resized, cv::Size(608,33));
+            crop = std::move(resized);
+        }
+        require(crop.size()==cv::Size(608,33));
+        cv::Mat frame(1440,2560,CV_8UC3,cv::Scalar::all(0));crop.copyTo(frame(CtcCoordinateRecognizer::Region(frame.size())));
         CoordinateRecognitionRequest request;
         request.sessionId=13;request.uiGeneration=7;request.frameId=42;request.requestId=99;
         request.capturedAt=std::chrono::steady_clock::now();const auto captured=request.capturedAt;
@@ -65,7 +74,7 @@ int main(int argc,char**argv) {
         for(int i=0;i<1000&&!arrived;++i){arrived=IdentifyWorldCoordinates::TryTakeLatestResult(result);if(!arrived)std::this_thread::sleep_for(5ms);}
         require(arrived&&result.sessionId==13&&result.uiGeneration==7&&result.frameId==42&&result.requestId==99&&result.capturedAt==captured);
         require(!IdentifyWorldCoordinates::HasLatestResult());
-        YoloCoordinateRecognizer direct(model);const auto selected=direct.Recognize(crop,true);
+        CtcCoordinateRecognizer direct(model);const auto selected=direct.Recognize(crop,true);
         require(!selected.is_null()&&result.status==CoordinateRecognitionStatus::Ready&&result.candidates.size()==1);
         require(result.candidates[0].x==selected["xy"][0]&&result.candidates[0].y==selected["xy"][1]);
         // Exercise original-size calibration, BGRA capture, non-contiguous frames,
@@ -78,7 +87,7 @@ int main(int argc,char**argv) {
                 if (!size.empty()) {
                     backing = cv::Mat(size.height, size.width + 16, type, cv::Scalar::all(0));
                     source = backing(cv::Rect({}, size));
-                    const auto region = YoloCoordinateRecognizer::Region(size);
+                    const auto region = CtcCoordinateRecognizer::Region(size);
                     if (!region.empty()) {
                         cv::Mat pixels; cv::resize(crop, pixels, region.size());
                         if (type == CV_8UC4) cv::cvtColor(pixels, pixels, cv::COLOR_BGR2BGRA);
@@ -101,7 +110,7 @@ int main(int argc,char**argv) {
                 catch (...) { cv::Mat::setDefaultAllocator(measured.base); throw; }
                 cv::Mat::setDefaultAllocator(measured.base);
                 require(accepted);
-                const auto region = YoloCoordinateRecognizer::Region(size);
+                const auto region = CtcCoordinateRecognizer::Region(size);
                 const size_t ownedBytes = region.area() * CV_ELEM_SIZE(type);
                 require(measured.maximumBytes == ownedBytes);
                 source.setTo(cv::Scalar::all(0));
@@ -130,7 +139,7 @@ int main(int argc,char**argv) {
             next.capturedAt = std::chrono::steady_clock::now();
             next.deadlineScheduled = true;
             next.snapshot = cv::Mat(1440, 2560, malformed ? CV_8UC2 : CV_8UC3, cv::Scalar::all(0));
-            if (!malformed) crop.copyTo(next.snapshot(YoloCoordinateRecognizer::Region(next.snapshot.size())));
+            if (!malformed) crop.copyTo(next.snapshot(CtcCoordinateRecognizer::Region(next.snapshot.size())));
             const auto pending = signal->Snapshot(); next.completionSignal = signal;
             require(IdentifyWorldCoordinates::Submit(std::move(next)));
             require(signal->WaitUntil(pending, std::chrono::steady_clock::now()+5s, false));
@@ -150,7 +159,7 @@ int main(int argc,char**argv) {
         }
         std::cout << "PASS real worker failure publishes failed backend and later successful recognition recovers\n";
         IdentifyWorldCoordinates::Shutdown();require(!IdentifyWorldCoordinates::isLoaded.load());
-        IdentifyWorldCoordinates::BeginPreload((model/"missing"/"coordinate-yolo").string());
+        IdentifyWorldCoordinates::BeginPreload((model/"missing"/"coordinate-ctc").string());
         require(!IdentifyWorldCoordinates::AwaitReady(error)&&!error.empty());
         IdentifyWorldCoordinates::Shutdown();
         std::cout<<"Coordinate async runtime tests passed\n";

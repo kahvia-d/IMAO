@@ -23,7 +23,6 @@ public:
     bool HasStopped() const { return finished.load(); }
 	static bool LoadTextureFromPath(const char* filePath, ID3D11ShaderResourceView** out_srv, int* out_width, int* out_height);
 	static bool LoadTextureFromResource(const wchar_t* resourceName, ID3D11ShaderResourceView** out_srv, int* out_width, int* out_height);
-	static void ReleaseTexture(ID3D11ShaderResourceView* texture);
 
 	static std::atomic<HWND> overWindowsHwnd;
 	// Diagnostic only. While this is set the overlay still captures, tracks and renders, but its

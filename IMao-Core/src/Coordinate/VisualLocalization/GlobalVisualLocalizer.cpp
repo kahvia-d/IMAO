@@ -2,6 +2,8 @@
 #include "GlobalVisualLocalizer.h"
 
 #include "../../Diagnostics/Diagnostics.h"
+#include "../../Diagnostics/ThreadRole.h"
+#include "../../Diagnostics/ThreadWorkTiming.h"
 #include "../../Diagnostics/ReproCapture.h"
 #include "../../Runtime/ThreadPriority.h"
 #include "RecoveryPolicy.h"
@@ -9,6 +11,7 @@
 #include "MinimapTrackingGeometry.h"
 #include "MinimapTerrainEvidence.h"
 #include "MinimapTerrainRefinement.h"
+#include "MinimapTranslation.h"
 #include "../../Feature/Match/UniqueMapFeatures.h"
 #include "../../Feature/Match/FeatureRowCache.h"
 #ifdef IMAO_VISUAL_REGRESSION
@@ -199,6 +202,13 @@ double Distance(const Coordinate& left, const Coordinate& right) {
     return std::hypot(left.x - right.x, left.y - right.y);
 }
 
+bool MatchesProjectedReadout(const VisualLocalizationCandidate& candidate, const std::vector<VisualMapHint>& hints) {
+    return std::any_of(hints.begin(), hints.end(), [&](const auto& hint) {
+        return hint.sceneId == candidate.sceneId &&
+            Distance(candidate.mapCenter, hint.mapCoordinate) <= kOcrHintDistance;
+    });
+}
+
 bool TileMatchesHint(const MapVisualTile& tile, int resultSceneId,
     const std::vector<VisualMapHint>& hints) {
     for (const auto& hint : hints) {
@@ -213,11 +223,7 @@ bool TileMatchesHint(const MapVisualTile& tile, int resultSceneId,
     return false;
 }
 
-struct TranslationVote {
-    cv::Point2d mapCenter;
-    cv::Point2f minimapPoint;
-    float descriptorDistance = 0.0f;
-};
+using MinimapTranslation::TranslationVote;
 
 double Median(std::vector<double> values) {
     if (values.empty()) return 0.0;
@@ -238,24 +244,7 @@ VisualLocalizationCandidate BuildTranslationVoteCandidate(const std::vector<Tran
     candidate.mutualMatchCount = mutualMatchCount;
     if (votes.size() < static_cast<std::size_t>(kMinimumTranslationVotes)) return candidate;
 
-    std::vector<std::size_t> bestSupport;
-    double bestDistanceSum = std::numeric_limits<double>::infinity();
-    for (std::size_t anchor = 0; anchor < votes.size(); ++anchor) {
-        std::vector<std::size_t> support;
-        double distanceSum = 0.0;
-        for (std::size_t index = 0; index < votes.size(); ++index) {
-            const double distance = std::hypot(votes[index].mapCenter.x - votes[anchor].mapCenter.x,
-                votes[index].mapCenter.y - votes[anchor].mapCenter.y);
-            if (distance > kTranslationVoteRadius) continue;
-            support.push_back(index);
-            distanceSum += distance;
-        }
-        if (support.size() > bestSupport.size() ||
-            (support.size() == bestSupport.size() && distanceSum < bestDistanceSum)) {
-            bestSupport = std::move(support);
-            bestDistanceSum = distanceSum;
-        }
-    }
+    const auto bestSupport = MinimapTranslation::Support(votes, kTranslationVoteRadius);
     if (bestSupport.size() < static_cast<std::size_t>(kMinimumTranslationVotes)) return candidate;
 
     std::vector<double> centerXs;
@@ -392,7 +381,8 @@ class VisualLocalizationEngine {
         }
     }
 public:
-    explicit VisualLocalizationEngine(std::shared_ptr<const RuntimeFeatureResources> resources)
+    explicit VisualLocalizationEngine(std::shared_ptr<const RuntimeFeatureResources> resources,
+        const std::vector<VisualMapHint>& beacons = {})
         : resources_(std::move(resources)),
           tileGroups_(resources_->visualIndex.tiles, resources_->baseVisualTileCount, Scene::SceneNameToId("World")),
           rowCache_(resources_->map, 64 * 1024 * 1024, EncodedMinimapCacheEnabled()), vocabularyIndex_([&] {
@@ -402,6 +392,7 @@ public:
             const auto& words = resources_->visualIndex.vocabulary;
             return ViewportFlann::WordIndex(words.isContinuous() ? words : words.clone(), {}, {});
         }()) {
+        IndexBeacons(beacons);
         if (Diagnostics::MemoryTraceEnabled()) Diagnostics::Record("minimap-candidate-storage",
             std::string("mode=") + (EncodedMinimapCacheEnabled() ? "encoded" : "float") + " budgetCharge=float-equivalent");
     }
@@ -474,6 +465,26 @@ public:
         return result;
     }
 
+    // A weak translation close to the window can justify a more sensitive
+    // extraction. A distant or empty window must not pay this cost, and the
+    // new correspondences must independently pass all geometry checks.
+    void RetrySparseWindow(VisualLocalizationCandidate& candidate, const cv::Mat& minimap,
+        const ImageFeatureData& features, int sceneId, double scale, std::span<const uint32_t> rows,
+        MatchedRows& matched, const std::function<bool()>& interrupted) const {
+        if (features.imgDescriptors.rows >= 48 || rows.size() > 4096 ||
+            candidate.inlierCount < 3 || (candidate.affineEstimated &&
+            candidate.quality != VisualLocalizationQuality::Rejected)) return;
+        if (interrupted && interrupted()) throw SearchInterrupted{};
+        if (!matched.detail) {
+            matched.detail.emplace();
+            ExtractPreparedMinimapFeatures(minimap, *matched.detail, nullptr, nullptr, 15.);
+        }
+        const auto count = matched.detail->imgDescriptors.rows;
+        if (count <= features.imgDescriptors.rows || count > 160) return;
+        auto fit = VerifyRows(rows, *matched.detail, minimap.size(), sceneId, 0., {}, interrupted, matched, scale);
+        if (fit.SupportsTerrainWindow()) candidate = fit;
+    }
+
     // One OCR observation is projected into every approved scene. Try all
     // those small windows before paying for vocabulary retrieval and a full
     // page. A floor scope or multiple competing readings use the normal path.
@@ -506,12 +517,14 @@ public:
             hint.sceneId, 0.0, hints, interrupted, matched);
         RefineIfWeak(candidate, normalized, features, hint.sceneId,
             scale, matched, interrupted);
+        if (Distance(candidate.mapCenter, hint.mapCoordinate) <= kDuplicateCenterDistance)
+            RetrySparseWindow(candidate, normalized, features, hint.sceneId, scale, rows, matched, interrupted);
         return candidate;
     }
 
     VisualLocalizationCandidate ProbeRegion(const cv::Mat& normalized, const ImageFeatureData& features,
         const VisualMapHint& hint, std::chrono::steady_clock::time_point deadline) const {
-        if (normalized.empty() || features.imgDescriptors.rows < 8 ||
+        if (normalized.empty() || features.imgDescriptors.rows < 6 ||
             !Scene::IsRuntimeApproved(hint.sceneId)) return {};
         MatchedRows matched;
         matched.scratch.streamSmallQueries = true;
@@ -524,12 +537,106 @@ public:
         return {};
     }
 
+    struct BeaconWindow {
+        VisualMapHint hint;
+        double scale;
+        std::vector<uint32_t> rows;
+    };
+
+    // Index only row numbers. Avoid copying descriptors or retaining a mapped
+    // read view. A missed beacon is harmless; ordinary retrieval still runs.
+    void IndexBeacons(const std::vector<VisualMapHint>& anchors) {
+        for (const auto& hint : anchors) {
+            const auto& p = hint.mapCoordinate;
+            const auto scale = Scene::MinimapScale(hint.sceneId);
+            BeaconWindow window{hint, scale, {}};
+            const double radius = kMinimapTerrainRadius * scale + 12.;
+            for (auto tileId : tileGroups_.InScene(hint.sceneId)) {
+                const auto& t = resources_->visualIndex.tiles[tileId];
+                if (p.x < t.minX || p.x >= t.maxX || p.y < t.minY || p.y >= t.maxY) continue;
+                resources_->VisitTileRows(tileId, [&](uint32_t row) {
+                    if (!resources_->FeatureRowEnabled(row)) return;
+                    const auto pt = resources_->map.imgKeypoints.at(row).pt;
+                    const auto dx = pt.x - p.x, dy = pt.y - p.y;
+                    if (dx*dx + dy*dy <= radius*radius) window.rows.push_back(row);
+                });
+            }
+            auto& rows = window.rows;
+            std::sort(rows.begin(), rows.end());
+            rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+            if (rows.size() >= 8) beacons_.push_back(std::move(window));
+        }
+    }
+
+    // Screen by spatially plausible descriptor pairs. Do not turn the marker
+    // position into a match or a seed. Fit the shortlisted windows from scratch.
+    std::optional<VisualLocalizationCandidate> CheckBeacons(const VisualLocalizationRequest& request,
+        MatchedRows& matched, const std::function<bool()>& interrupted) const {
+        const auto& q = request.minimapFeatures;
+        const auto n = q.imgDescriptors.rows;
+        if (beacons_.empty() || n < 6 || n > 192 || q.imgKeypoints.size() != n ||
+            request.normalizedMinimap.size() != cv::Size(184,184) ||
+            resources_->map.imgDescriptors.cols != 128) return {};
+        constexpr int side = 12;
+        std::array<std::vector<int>,side*side> cells;
+        for (int j = 0; j < n; ++j) {
+            const auto& pt = q.imgKeypoints[j].pt;
+            // Insert each query point into all 16-pixel cells it can reach.
+            for (int y = std::max(0,int(pt.y-9)/16); y <= std::min(side-1,int(pt.y+9)/16); ++y)
+                for (int x = std::max(0,int(pt.x-9)/16); x <= std::min(side-1,int(pt.x+9)/16); ++x)
+                    cells[y*side+x].push_back(j);
+        }
+        ScopedFeatureRows view(resources_->map, ScopedFeatureRows::Reader::Minimap);
+        const auto map = view.Rows();
+        std::vector<std::pair<int,size_t>> ranks;
+        for (size_t i = 0; i < beacons_.size(); ++i) {
+            if (interrupted && interrupted()) throw SearchInterrupted{};
+            const auto& w = beacons_[i];
+            std::array<bool,192> seen{};
+            int count = 0;
+            for (auto row : w.rows) {
+                const auto& key = map.points[row];
+                const double x = 92. + (key.pt.x - w.hint.mapCoordinate.x)/w.scale;
+                const double y = 92. + (key.pt.y - w.hint.mapCoordinate.y)/w.scale;
+                if (x < 0 || y < 0 || x >= 184 || y >= 184) continue;
+                float descriptor[128];
+                bool decoded = false;
+                for (int j : cells[(int(y)/16)*side + int(x)/16]) {
+                    if (seen[j]) continue;
+                    const auto& kp = q.imgKeypoints[j];
+                    const double dx = x - kp.pt.x, dy = y - kp.pt.y;
+                    if (dx*dx + dy*dy > 81. || key.size < kp.size*w.scale*.75 || key.size > kp.size*w.scale*1.35) continue;
+                    if (!decoded) { map.descriptors.CopyDescriptorRowTo(row,descriptor); decoded=true; }
+                    if (cv::hal::normL2Sqr_(descriptor,q.imgDescriptors.ptr<float>(j),128) > .55f*.55f) continue;
+                    ++count;
+                    seen[j] = true;
+                    break;
+                }
+            }
+            if (count >= 3) ranks.emplace_back(-count,i);
+        }
+        std::sort(ranks.begin(), ranks.end());
+        if (ranks.size() > 4 && -ranks[4].first*4 >= -ranks.front().first*3) return {};
+        std::optional<VisualLocalizationCandidate> best;
+        std::vector<uint32_t> rows;
+        for (size_t i = 0; i < std::min<size_t>(4,ranks.size()); ++i) {
+            if (interrupted && interrupted()) throw SearchInterrupted{};
+            const auto& hint = beacons_[ranks[i].second].hint;
+            const auto c = VerifyWindow(request.normalizedMinimap, q, hint, {}, matched, rows, interrupted);
+            if (!c.SupportsTerrainWindow() || Distance(c.mapCenter,hint.mapCoordinate) > 14.) continue;
+            if (best && (best->sceneId != c.sceneId || Distance(best->mapCenter,c.mapCenter) > 12.)) return {};
+            best = c;
+        }
+        if (interrupted && interrupted()) throw SearchInterrupted{};
+        return best;
+    }
+
     std::optional<VisualLocalizationCandidate> CheckReadoutWindows(
         const VisualLocalizationRequest& request, MatchedRows& matched,
         const std::function<bool()>& interrupted) const {
         const auto& hints = request.ocrHints;
         if (!request.requireOcrHint || hints.size() < 2 || hints.size() > Scene::sceneIds.size() ||
-            request.minimapFeatures.imgDescriptors.rows < 8) return {};
+            request.minimapFeatures.imgDescriptors.rows < 6) return {};
         // A partial list could hide a competing scene. Only the complete
         // single-readout set is eligible for this shortcut.
         size_t approved = 0;
@@ -549,9 +656,8 @@ public:
                 hint, hints, matched, rows, interrupted);
             if (!HasReacquisitionSupport(candidate.affineEstimated, candidate.inlierCount,
                     candidate.inlierRatio, candidate.coveredQuadrants)) continue;
-            if (best || candidate.quality == VisualLocalizationQuality::Rejected ||
-                candidate.inlierCount < 8 || candidate.inlierRatio < 0.5 || candidate.coveredQuadrants < 3 ||
-                candidate.medianReprojectionError > 1.5 || Distance(candidate.mapCenter, hint.mapCoordinate) > 24)
+            const double maxDistance = candidate.distributedTerrain ? 8. : 24.;
+            if (best || !candidate.SupportsTerrainWindow() || Distance(candidate.mapCenter, hint.mapCoordinate) > maxDistance)
                 return {}; // Ambiguous or weak. Compare the whole page instead.
             candidate.ocrHintMatched = true;
             best = candidate;
@@ -580,8 +686,16 @@ public:
         MatchedRows matched;
         matched.scratch.streamSmallQueries = true;
         if (progress && request.requireOcrHint) progress->verificationStart = totalStart;
-        if (auto nearby = CheckReadoutWindows(request, matched, interrupted)) {
-            result.usedReadoutWindow = true;
+        auto nearby = CheckReadoutWindows(request, matched, interrupted);
+        const bool readout = nearby.has_value();
+        // When there are many landmarks the ordinary visual index is usually
+        // cheaper. Reserve the beacon sweep for a miss on those images.
+        const bool tryBeacons = !request.requireOcrHint && request.ocrHints.empty();
+        const bool sparse = request.minimapFeatures.imgDescriptors.rows < 64;
+        if (tryBeacons && fullShardRecovery && sparse)
+            nearby = CheckBeacons(request, matched, interrupted);
+        if (nearby) {
+            result.usedReadoutWindow = readout;
             result.quality = nearby->quality;
             result.candidates.push_back(*nearby);
             result.bestMutualMatchCount = nearby->mutualMatchCount;
@@ -589,7 +703,7 @@ public:
             result.bestObservedScale = nearby->scale;
             result.bestAffineEstimated = result.bestScaleWithinExpectedRange = true;
             result.totalMilliseconds = result.verificationMilliseconds = ElapsedMilliseconds(totalStart);
-            Diagnostics::Record("visual-readout-window", "request=" + std::to_string(request.requestId) +
+            Diagnostics::Record(readout ? "visual-readout-window" : "visual-beacon-window", "request=" + std::to_string(request.requestId) +
                 " scene=" + std::to_string(nearby->sceneId) + " inliers=" + std::to_string(nearby->inlierCount) +
                 " ms=" + std::to_string(result.totalMilliseconds));
             return result;
@@ -688,12 +802,22 @@ public:
         // enough to reach verification at all.  When it found no geometric
         // candidate, make one bounded exact pass over optional scene features.
         // This remains image-only: it does not use the game's coordinate text.
-        const bool hasSupportedGeometricCandidate = std::any_of(candidates.begin(), candidates.end(),
+        bool hasSupportedGeometricCandidate = std::any_of(candidates.begin(), candidates.end(),
             [](const auto& candidate) {
                 return candidate.quality != VisualLocalizationQuality::Rejected &&
                     HasReacquisitionSupport(candidate.affineEstimated, candidate.inlierCount,
                         candidate.inlierRatio, candidate.coveredQuadrants);
             });
+        if (tryBeacons && !sparse && fullShardRecovery && !hasSupportedGeometricCandidate) {
+            if (auto anchor = CheckBeacons(request, matched, interrupted)) {
+                candidates.push_back(*anchor);
+                recordVerification(*anchor);
+                hasSupportedGeometricCandidate = true;
+                Diagnostics::Record("visual-beacon-window", "request=" + std::to_string(request.requestId) +
+                    " scene=" + std::to_string(anchor->sceneId) + " inliers=" + std::to_string(anchor->inlierCount) +
+                    " ms=" + std::to_string(ElapsedMilliseconds(totalStart)));
+            }
+        }
         // A two-quadrant affine candidate can already be revalidated nearby.
         // Scanning every full shard again cannot supply an independent frame;
         // it only delays publication and repeats the same observations.
@@ -773,9 +897,40 @@ public:
         }
         std::sort(distinct.begin(), distinct.end(), BetterCandidate);
         if (distinct.size() > kMaximumCoarseCandidates) distinct.resize(kMaximumCoarseCandidates);
+        // A precise translation can be a repeated corner. Give runners-up
+        // the same local fit before App revalidates the winner on a new frame.
+        const auto supported = [](const VisualLocalizationCandidate& c) {
+            return c.quality != VisualLocalizationQuality::Rejected &&
+                HasReacquisitionSupport(c.affineEstimated, c.inlierCount, c.inlierRatio, c.coveredQuadrants);
+        };
+        if (!distinct.empty() && !supported(distinct.front())) {
+            std::vector<uint32_t> rows;
+            for (size_t i = 0; i < std::min<size_t>(3,distinct.size()); ++i) {
+                auto& c = distinct[i];
+                if (supported(c)) continue;
+                if (interrupted && interrupted()) throw SearchInterrupted{};
+                const VisualMapHint hint{c.sceneId,c.mapCenter};
+                auto fit = VerifyWindow(request.normalizedMinimap,request.minimapFeatures,
+                    hint,request.ocrHints,matched,rows,interrupted);
+                if (supported(fit) && Distance(fit.mapCenter,c.mapCenter) <= kDuplicateCenterDistance) {
+                    fit.retrievalScore = c.retrievalScore;
+                    c = fit;
+                }
+            }
+            std::sort(distinct.begin(), distinct.end(), [&](const auto& a, const auto& b) {
+                if (supported(a) != supported(b)) return supported(a);
+                return BetterCandidate(a,b);
+            });
+        }
 
         if (!distinct.empty()) {
             result.quality = distinct.front().quality;
+            // Tile overlap admits a broad search. After local refinement a weak
+            // vote far from every projected readout cannot justify rechecking
+            // that same landmark. Keep the candidate for diagnostics.
+            if (request.requireOcrHint && !supported(distinct.front()) &&
+                !MatchesProjectedReadout(distinct.front(), request.ocrHints))
+                result.quality = VisualLocalizationQuality::Rejected;
             const bool fixedScaleRunnerUpIsClearlyLessPrecise = distinct.size() > 1 &&
                 !distinct.front().affineEstimated && !distinct[1].affineEstimated &&
                 distinct[1].medianReprojectionError > distinct.front().medianReprojectionError * 1.5;
@@ -1055,34 +1210,37 @@ private:
         candidate.medianReprojectionError = errors[errors.size() / 2];
         candidate.inlierRatio = static_cast<double>(candidate.inlierCount) / matches.size();
         candidate.coveredQuadrants = static_cast<int>(std::count(quadrants.begin(), quadrants.end(), true));
+        if ((candidate.inlierCount < 8 || candidate.coveredQuadrants == 2) &&
+            candidate.inlierCount >= 6 && candidate.coveredQuadrants >= 2 &&
+            candidate.inlierRatio >= .65 && candidate.medianReprojectionError <= 1.2) {
+            candidate.distributedTerrain = HasDistributedTerrain(minimapPoints, mapPoints, inlierMask,
+                center, { candidate.mapCenter.x, candidate.mapCenter.y }, translationScale);
+        }
         if (candidate.inlierCount >= 12 && candidate.inlierRatio >= 0.35 &&
             candidate.medianReprojectionError <= 3.0 && candidate.coveredQuadrants >= 3) {
             candidate.quality = VisualLocalizationQuality::Strong;
         }
-        else if (candidate.inlierCount >= 8 && candidate.inlierRatio >= 0.25 &&
-            candidate.medianReprojectionError <= 4.5 && candidate.coveredQuadrants >= 2) {
+        else if (candidate.distributedTerrain || (candidate.inlierCount >= 8 && candidate.inlierRatio >= 0.25 &&
+            candidate.medianReprojectionError <= 4.5 && candidate.coveredQuadrants >= 2)) {
             candidate.quality = VisualLocalizationQuality::Marginal;
         }
         if (candidate.quality == VisualLocalizationQuality::Rejected &&
             translationCandidate.inlierCount >= kMinimumTranslationVotes) return translationCandidate;
-        for (const auto& hint : hints) {
-            if (hint.sceneId == sceneId && Distance(candidate.mapCenter, hint.mapCoordinate) <= kOcrHintDistance) {
-                candidate.ocrHintMatched = true;
-                break;
-            }
-        }
+        candidate.ocrHintMatched = MatchesProjectedReadout(candidate, hints);
         return candidate;
     }
 
     std::shared_ptr<const RuntimeFeatureResources> resources_;
     MinimapTileGroups tileGroups_;
+    std::vector<BeaconWindow> beacons_;
     FeatureRowCache rowCache_;
     ViewportFlann::WordIndex vocabularyIndex_;
 };
 
 class VisualRuntime {
 public:
-    bool Initialize(std::shared_ptr<const RuntimeFeatureResources> resources, std::string& error) {
+    bool Initialize(std::shared_ptr<const RuntimeFeatureResources> resources, std::string& error,
+        const std::vector<VisualMapHint>& beacons) {
         std::scoped_lock lock(mutex_);
         if (ready_) return true;
         if (!resources || !resources->visualIndexReady) {
@@ -1091,7 +1249,7 @@ public:
         }
         try {
             resources_ = std::move(resources);
-            engine_ = std::make_shared<VisualLocalizationEngine>(resources_);
+            engine_ = std::make_shared<VisualLocalizationEngine>(resources_, beacons);
             worker_ = std::jthread([this](std::stop_token token) { Worker(token); });
             ThreadPriority::MakeBackground(worker_);
             ready_ = true;
@@ -1139,6 +1297,7 @@ public:
         if (!ready_) return false;
         ++epoch_;
         result_.reset();
+        submittedAt_ = ThreadWorkTiming::Clock::now();
         request_ = std::move(request);
         condition_.notify_one();
         return true;
@@ -1186,21 +1345,25 @@ public:
 
 private:
     void Worker(std::stop_token token) {
+        const Diagnostics::ThreadRole threadRole(L"IMao.visual");
         FrameStorage::Scope workerOrigin(FrameStorage::Origin::MinimapMatch);
         for (;;) {
             VisualLocalizationRequest request;
             VisualLocalizationEngine* engine = nullptr;
             uint64_t epoch = 0;
+            ThreadWorkTiming::Clock::time_point submittedAt;
             {
                 std::unique_lock lock(mutex_);
                 condition_.wait(lock, [&] { return token.stop_requested() || request_.has_value(); });
                 if (token.stop_requested()) return;
                 request = std::move(*request_);
+                submittedAt = submittedAt_;
                 request_.reset();
                 engine = engine_.get();
                 epoch = epoch_.load();
             }
 
+            const auto workerStart = ThreadWorkTiming::Read();
             // A bad or partially updated capture must only reject this request.
             // Letting an exception escape a std::jthread invokes std::terminate
             // and closes the whole WinUI application.
@@ -1313,6 +1476,8 @@ private:
                 hint.reset(); coverage.Reset();
                 Diagnostics::Record("visual-localization-worker", "unknown exception");
             }
+            const auto workerEnd = ThreadWorkTiming::Read();
+            bool published = false;
             {
                 std::scoped_lock lock(mutex_);
                 if (epoch_.load() == epoch && !token.stop_requested()) {
@@ -1327,8 +1492,16 @@ private:
                     if (candidateHint_) { candidateHintAt_ = hintTime; candidateHintFrame_ = request.frameId; }
                     result.totalMilliseconds = ElapsedMilliseconds(searchStart);
                     result_ = std::move(result);
+                    published = true;
                 }
             }
+            // Also account for abandoned work, invisible to result consumers.
+            Diagnostics::Record("recovery-worker-timing", "worker=visual session=" + std::to_string(request.sessionId) +
+                " generation=" + std::to_string(request.uiGeneration) + " frame=" + std::to_string(request.frameId) +
+                " request=" + std::to_string(request.requestId) + " published=" + std::to_string(published) +
+                " ocrBound=" + std::to_string(request.requireOcrHint) +
+                " queueMs=" + std::to_string(ThreadWorkTiming::Ms(workerStart.at - submittedAt)) +
+                ThreadWorkTiming::Fields(workerStart, workerEnd));
         }
     }
 
@@ -1349,6 +1522,7 @@ private:
     std::shared_ptr<const RuntimeFeatureResources> resources_;
     std::shared_ptr<VisualLocalizationEngine> engine_;
     std::optional<VisualLocalizationRequest> request_;
+    ThreadWorkTiming::Clock::time_point submittedAt_{};
     std::optional<VisualLocalizationResult> result_;
 };
 
@@ -1358,8 +1532,9 @@ VisualRuntime& Runtime() {
 }
 }
 
-bool GlobalVisualLocalizer::Initialize(std::shared_ptr<const RuntimeFeatureResources> resources, std::string& error) {
-    return Runtime().Initialize(std::move(resources), error);
+bool GlobalVisualLocalizer::Initialize(std::shared_ptr<const RuntimeFeatureResources> resources, std::string& error,
+    const std::vector<VisualMapHint>& beacons) {
+    return Runtime().Initialize(std::move(resources), error, beacons);
 }
 
 void GlobalVisualLocalizer::Shutdown() {
@@ -1395,11 +1570,11 @@ VisualLocalizationResult GlobalVisualLocalizer::LocateForDiagnostics(
 }
 
 VisualLocalizationCandidate GlobalVisualLocalizer::ProbeRegion(const cv::Mat& normalized,
-    const ImageFeatureData& features, const VisualMapHint& hint) {
+    const ImageFeatureData& features, const VisualMapHint& hint, std::chrono::steady_clock::time_point deadline) {
     FrameStorage::Scope origin(FrameStorage::Origin::MinimapMatch);
     auto engine = Runtime().ActiveEngine();
-    return engine ? engine->ProbeRegion(normalized, features, hint,
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(20)) : VisualLocalizationCandidate{};
+    const auto limit = (std::min)(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(20));
+    return engine ? engine->ProbeRegion(normalized, features, hint, limit) : VisualLocalizationCandidate{};
 }
 
 bool GlobalVisualLocalizer::TrackLocal(const cv::Mat& normalizedMinimap,

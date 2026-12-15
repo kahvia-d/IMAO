@@ -55,9 +55,7 @@ public:
         return last_.hint;
     }
     static bool Supported(const VisualLocalizationCandidate& c, const VisualMapHint& h) {
-        return c.sceneId == h.sceneId && c.quality != VisualLocalizationQuality::Rejected &&
-            c.scaleWithinExpectedRange && c.affineEstimated && c.inlierCount >= 8 && c.inlierRatio >= 0.50 &&
-            c.coveredQuadrants >= 3 && c.medianReprojectionError <= 1.5 &&
+        return c.sceneId == h.sceneId && c.SupportsTerrainWindow() &&
             std::hypot(c.mapCenter.x - h.mapCoordinate.x, c.mapCenter.y - h.mapCoordinate.y) <= 8.0;
     }
     bool Verify(const VisualLocalizationCandidate& c, Clock::time_point now) {
