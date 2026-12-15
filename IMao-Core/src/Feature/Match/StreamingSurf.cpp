@@ -690,6 +690,12 @@ static void RunViewportChunks(ViewportWorkerPool& workers, int chunks, unsigned 
             while (!stopped.load(std::memory_order_relaxed)) {
                 const int chunk = next.fetch_add(1, std::memory_order_relaxed);
                 if (chunk >= chunks) break;
+#ifdef IMAO_TEST_SURF_CHUNK_CLAIM
+                // A second participant must be able to reach this point while
+                // the first is waiting, before either takes the callback mutex.
+                if (workerCount > 1 && chunks > 1 && workers.onChunkClaim)
+                    workers.onChunkClaim(chunk);
+#endif
                 {
                     // Callbacks remain serialized; pixel work holds no mutex.
                     std::scoped_lock lock(callbackMutex);

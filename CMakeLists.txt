@@ -652,6 +652,7 @@ add_test(NAME IMaoOwnedFlannTests COMMAND IMaoOwnedFlannTests)
 add_executable(IMaoStreamingSurfTests IMao-Core/tests/StreamingSurfTests.cpp
     IMao-Core/src/Feature/Match/StreamingSurf.cpp)
 target_include_directories(IMaoStreamingSurfTests PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src)
+target_compile_definitions(IMaoStreamingSurfTests PRIVATE IMAO_TEST_SURF_CHUNK_CLAIM)
 set_target_properties(IMaoStreamingSurfTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
 target_link_libraries(IMaoStreamingSurfTests PRIVATE ${OpenCV_LIBS})
 add_test(NAME IMaoStreamingSurfTests COMMAND IMaoStreamingSurfTests)

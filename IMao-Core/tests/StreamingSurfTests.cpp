@@ -38,6 +38,23 @@ static bool Equal(const ImageFeatureData&a,const ImageFeatureData&b){
  for(size_t i=0;i<a.imgKeypoints.size();++i){const auto&x=a.imgKeypoints[i];const auto&y=b.imgKeypoints[i];if(x.pt!=y.pt||x.size!=y.size||x.angle!=y.angle||x.response!=y.response||x.octave!=y.octave||x.class_id!=y.class_id)return false;}
  return a.imgDescriptors.empty()||std::memcmp(a.imgDescriptors.data,b.imgDescriptors.data,a.imgDescriptors.total()*a.imgDescriptors.elemSize())==0;
 }
+// A fresh pool may legally let the caller drain every chunk. For the two
+// tests that require a descriptor helper, make the first claimant wait for a
+// second claim. The other extractions keep their ordinary scheduling.
+struct DescriptorParticipants {
+    std::promise<void> secondClaim;
+    ViewportWorkerPool pool;
+
+    explicit DescriptorParticipants(const ViewportSurfStatistics& phase) {
+        pool.onChunkClaim = [this, &phase](int chunk) {
+            if (!phase.descriptorWorkers) return;
+            if (chunk == 1) secondClaim.set_value();
+            if (chunk == 0 && secondClaim.get_future().wait_for(std::chrono::seconds(10)) != std::future_status::ready)
+                throw std::logic_error("second descriptor participant did not claim work");
+        };
+    }
+};
+
 int main(int argc,char**) {
     Allocator allocator; cv::Mat::setDefaultAllocator(&allocator);
     int failures=0;
@@ -215,12 +232,13 @@ int main(int argc,char**) {
                 cv::Mat descriptors;
                 bool propagated = false;
                 ViewportSurfStatistics measured;
+                DescriptorParticipants participants(measured);
                 try {
                     ExtractViewportSurf(input, points, descriptors, [&] {
                         if (!measured.descriptorWorkers || std::this_thread::get_id() == caller) return false;
                         if (fail) throw std::runtime_error("descriptor worker failed");
                         return true;
-                    }, &measured);
+                    }, &measured, 0, &participants.pool);
                 } catch (const SearchInterrupted&) {
                     propagated = !fail;
                 } catch (const std::runtime_error& e) {
@@ -270,11 +288,12 @@ int main(int argc,char**) {
             {std::unique_lock lock(mutex);condition.wait(lock,[&]{return entered;});}
             ImageFeatureData actual,expected;ViewportSurfStatistics measured;
             int calls=0;std::set<std::thread::id> describingThreads;
+            DescriptorParticipants participants(measured);
             try {
                 ExtractViewportSurf(input,actual.imgKeypoints,actual.imgDescriptors,[&] {
                     if (++calls>34) describingThreads.insert(std::this_thread::get_id());
                     return false;
-                },&measured);
+                },&measured,0,&participants.pool);
             } catch(...) {
                 {std::scoped_lock lock(mutex);release=true;}condition.notify_all();throw;
             }

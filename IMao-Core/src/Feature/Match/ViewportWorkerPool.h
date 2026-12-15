@@ -50,6 +50,10 @@ class ViewportWorkerPool {
     }
 
 public:
+#ifdef IMAO_TEST_SURF_CHUNK_CLAIM
+    // Only the standalone SURF test executable can control worker interleaving.
+    std::function<void(int)> onChunkClaim;
+#endif
     template<class Function>
     void RunBatches(unsigned participants, int rows, int grain, const Function& process) {
         std::atomic<int> next{0};
