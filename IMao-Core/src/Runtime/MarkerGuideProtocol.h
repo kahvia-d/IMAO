@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -9,9 +10,9 @@
 namespace MarkerGuideProtocol {
 inline std::uint64_t Integer(const nlohmann::json& value, bool allowZero) {
     if (!value.is_number_integer() || (!value.is_number_unsigned() && value.get<std::int64_t>() < 0))
-        throw std::invalid_argument("攻略窗口身份必须使用非负整数");
+        throw std::invalid_argument(DisplayLanguage::Choose("攻略窗口身份必须使用非负整数", "Guide window ID must be nonnegative"));
     const auto result = value.get<std::uint64_t>();
-    if (!allowZero && result == 0) throw std::invalid_argument("攻略窗口身份必须使用正整数");
+    if (!allowZero && result == 0) throw std::invalid_argument(DisplayLanguage::Choose("攻略窗口身份必须使用正整数", "Guide window ID must be positive"));
     return result;
 }
 
@@ -23,12 +24,12 @@ inline nlohmann::json Registration(const nlohmann::json& command, const std::str
         hasIdentity = hasIdentity || command.contains(name);
     if (!hasIdentity) return result; // The overlap chooser only registers its HWND.
     for (const auto* name : {"profileId", "stateId", "pointId", "selectionGeneration"})
-        if (!command.contains(name)) throw std::invalid_argument("攻略窗口点位身份不完整");
+        if (!command.contains(name)) throw std::invalid_argument(DisplayLanguage::Choose("攻略窗口点位身份不完整", "Incomplete guide marker ID"));
     if (hwnd == 0 || !command.at("profileId").is_string() || command.at("profileId").get<std::string>() != currentProfile ||
         !command.at("pointId").is_string() || command.at("pointId").get<std::string>().empty())
-        throw std::invalid_argument("攻略窗口点位身份无效或档案已切换");
+        throw std::invalid_argument(DisplayLanguage::Choose("攻略窗口点位身份无效或档案已切换", "Guide marker ID invalid or profile changed"));
     const auto state = Integer(command.at("stateId"), false);
-    if (state > 2147483647ULL) throw std::invalid_argument("攻略窗口 stateId 超出范围");
+    if (state > 2147483647ULL) throw std::invalid_argument(DisplayLanguage::Choose("攻略窗口 stateId 超出范围", "Guide state ID out of range"));
     result["profileId"] = currentProfile;
     result["stateId"] = static_cast<int>(state);
     result["pointId"] = command.at("pointId");
@@ -38,6 +39,8 @@ inline nlohmann::json Registration(const nlohmann::json& command, const std::str
     // 只接受 true：没带这个字段就是攻略正文，缺省 false。
     if (command.contains("picture") && command.at("picture").is_boolean() && command.at("picture").get<bool>())
         result["picture"] = true;
+    if (result.contains("picture") && command.contains("guideHwnd"))
+        result["guideHwnd"] = Integer(command.at("guideHwnd"), false);
     return result;
 }
 

@@ -122,7 +122,9 @@ public sealed partial class FilterControl : UserControl
         var query = SearchBox.Text.Trim();
         var group = PresetPicker.SelectedItem as MapFilterGroup;
         bool groupNameMatches = choice?.Key is "characters" or "weapons" && group is not null && query.Length > 0 &&
-            (group.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || group.Acronym.Contains(query, StringComparison.OrdinalIgnoreCase));
+            (group.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+             IMao_WinUI.Core.Helpers.GameText.InEnglish(group.Name).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+             group.Acronym.Contains(query, StringComparison.OrdinalIgnoreCase));
         var next = items.Where(item => groupNameMatches || item.Matches(query)).Select(item => rows[item.Id])
             .Where(row => SelectedOnly.IsChecked != true || row.IsEnabled).ToList();
         if (!next.SequenceEqual(visibleRows))

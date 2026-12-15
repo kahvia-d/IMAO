@@ -1,3 +1,4 @@
+#include "../../Runtime/UiLanguage.h"
 #include "../../Runtime/OverlayUiScale.h"
 #include "../../Runtime/GameCaptureTarget.h"
 #ifndef NOMINMAX
@@ -28,19 +29,19 @@ struct StatusLayout {
 StatusLayout layout;
 ImFont* uiFont = nullptr;
 const char* GameStateText(const std::string& state) {
-    if (state == "gameplay") return "小地图";
-    if (state == "bigMap") return "大地图";
-    if (state == "enteringBigMap") return "正在打开大地图";
-    if (state == "leavingBigMap") return "正在返回游戏";
-    return "等待游戏界面";
+    if (state == "gameplay") return DisplayLanguage::Choose("小地图", "Minimap");
+    if (state == "bigMap") return DisplayLanguage::Choose("大地图", "World map");
+    if (state == "enteringBigMap") return DisplayLanguage::Choose("正在打开大地图", "Opening map");
+    if (state == "leavingBigMap") return DisplayLanguage::Choose("正在返回游戏", "Returning to game");
+    return DisplayLanguage::Choose("等待游戏界面", "Waiting for game");
 }
 std::string LocalizationText(const std::string& state) {
-    if (state == "tracking") return "小地图追踪中";
-    if (state == "mapTracking") return "大地图定位完成";
-    if (state == "mapLocating") return "大地图定位中";
-    if (state == "stale") return "等待更新定位";
-    if (state == "recovering") return "正在恢复定位";
-    return "等待定位";
+    if (state == "tracking") return DisplayLanguage::Choose("小地图追踪中", "Tracking");
+    if (state == "mapTracking") return DisplayLanguage::Choose("大地图定位完成", "Map located");
+    if (state == "mapLocating") return DisplayLanguage::Choose("大地图定位中", "Locating map");
+    if (state == "stale") return DisplayLanguage::Choose("等待更新定位", "Awaiting update");
+    if (state == "recovering") return DisplayLanguage::Choose("正在恢复定位", "Recovering");
+    return DisplayLanguage::Choose("等待定位", "Locating");
 }
 }
 
@@ -68,10 +69,10 @@ void RuntimeStatusBar::Prepare(HWND gameWindow, bool bigMap) {
     const float width = std::min(450 * s, std::max(1.0f, client.right - 32 * s));
     layout.first = "IMao  ·  " + LocalizationText(status.localization);
     layout.second = std::string(GameStateText(status.gameState));
-    if (status.gameState == "bigMap") layout.second += " · " + std::to_string(status.mapMarkers) + " 个标记";
-    else if (status.gameState == "gameplay") layout.second += " · " + std::to_string(status.minimapMarkers) + " 个标记";
+    if (status.gameState == "bigMap") layout.second += " · " + std::to_string(status.mapMarkers) + DisplayLanguage::Choose(" 个标记", " markers");
+    else if (status.gameState == "gameplay") layout.second += " · " + std::to_string(status.minimapMarkers) + DisplayLanguage::Choose(" 个标记", " markers");
     if (status.frameMilliseconds > 0) layout.second += " · " + std::to_string(status.frameMilliseconds) + " ms";
-    if (status.localization == "stale") layout.second += " · 定位暂留";
+    if (status.localization == "stale") layout.second += DisplayLanguage::Choose(" · 定位暂留", " · Last position");
     if (status.localization == "faulted") layout.color = IM_COL32(245, 118, 123, 255);
     else if (status.localization == "recovering" || status.localization == "stale" || status.localization == "mapLocating")
         layout.color = IM_COL32(233, 191, 113, 255);
@@ -84,7 +85,7 @@ void RuntimeStatusBar::Prepare(HWND gameWindow, bool bigMap) {
     }
     const auto returning = RouteGamepadBridge::Shared().ReturnDisplay(gameWindow, DrawItemBase::MarkerProfile());
     if (returning.visible) {
-        layout.first = returning.failed ? "IMao  ·  未能返回游戏" : "IMao  ·  正在返回游戏";
+        layout.first = returning.failed ? DisplayLanguage::Choose("IMao  ·  未能返回游戏", "IMao  ·  Could not return") : DisplayLanguage::Choose("IMao  ·  正在返回游戏", "IMao  ·  Returning to game");
         layout.second = returning.Message();
         layout.color = IM_COL32(233, 191, 113, 255);
     }

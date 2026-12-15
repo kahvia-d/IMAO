@@ -78,7 +78,7 @@ public sealed class MirrorChyanCredentialVault
     {
         var value = (cdk ?? "").Trim();
         if (value.Length is 0 or > MaxLength || value.Any(char.IsWhiteSpace) || value.Any(char.IsControl))
-            throw new ArgumentException("无效的 Mirror酱 CDK。", nameof(cdk));
+            throw new ArgumentException(UiLanguage.English ? "Invalid MirrorChyan CDK." : "无效的 Mirror酱 CDK。", nameof(cdk));
         return value;
     }
 

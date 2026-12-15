@@ -2,14 +2,15 @@
 <Page
     x:Class="IMao_WinUI.Views.SuggestionDialog"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:loc="using:IMao_WinUI.Helpers"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:IMao_WinUI.Views"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
     <RichTextBlock>
-        <Paragraph>IMao无法替代官方地图工具。该工具目前仅支持70%的地图区域，且没有图片/文字引导，极端情况下识别准确率低。建议与官方工具
-            <Hyperlink NavigateUri="https://www.kurobbs.com/mc/map/">库街区</Hyperlink> 一起搭配使用。
+        <Paragraph><Run Text="{loc:Localized Source='IMao无法替代官方地图工具。该工具目前仅支持70%的地图区域，且没有图片/文字引导，极端情况下识别准确率低。建议与官方工具'}" />
+            <Hyperlink NavigateUri="https://www.kurobbs.com/mc/map/"><Run Text="{loc:Localized Source='库街区'}" /></Hyperlink><Run Text="{loc:Localized Source='一起搭配使用。'}" />
         </Paragraph>
     </RichTextBlock>
 </Page>

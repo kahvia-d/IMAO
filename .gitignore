@@ -30,6 +30,8 @@ Tests/ResourceBootstrapRuntime/obj/
 Tests/StartPageRuntime/obj/
 Tests/StartupPreparation/obj/
 Tests/StartupPreparationRuntime/obj/
+Tests/UiLocalization/obj/
+Tests/LanguageRuntime/obj/
 Tests/WindowPlacement/obj/
 Tests/WindowPlacementRuntime/obj/
 tools/ProgramLauncher/obj/

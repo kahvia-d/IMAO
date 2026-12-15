@@ -17,16 +17,17 @@ $ninja = ((Get-Content "$buildPath\CMakeCache.txt" | Select-String '^CMAKE_MAKE_
 $compile = & $ninja -C $buildPath -t commands IMao-CoreHost | Where-Object { $_ -match ' /Fo\S+CoreHostMain.cpp.obj ' }
 $manifest = Get-Content "$buildPath\build.ninja"
 $rule = $manifest | Select-String '^build .*IMao-CoreHost.exe: CXX_EXECUTABLE_LINKER' -Context 0,4
-$objects = ($rule.Line -split 'Release ',2)[1].Split('|')[0] -split ' ' | Where-Object { $_ -and $_ -notmatch 'CoreHostMain.cpp.obj$' }
+$objects = ($rule.Line -split 'Release ',2)[1].Split('|')[0] -split ' ' | Where-Object { $_ -and $_ -notmatch '(CoreHostMain|DrawMarkerInteraction).cpp.obj$' }
 $libs = ($rule.Context.PostContext | Where-Object { $_ -match '^  LINK_LIBRARIES = ' }) -replace '^  LINK_LIBRARIES = ', ''
 if (!$vc -or !$compile -or !$libs -or !($objects -match 'NativeGuide.cpp.obj$')) { throw 'Build Release IMao-CoreHost with Ninja first.' }
 $flags = ($compile -split ' /nologo ',2)[1].Split('/showIncludes')[0]
 $flags + " /Fo""$dest\host.obj"" /c ""$PSScriptRoot\HostProbe.cpp""" | Set-Content "$dest\cc.rsp" -Encoding ascii
-@('/nologo /subsystem:console',"/out:""$dest\HostProbe.exe""","""$dest\host.obj""") + $objects + $libs |
+$flags + " /Fo""$dest\input.obj"" /c ""$PSScriptRoot\InputProbe.cpp""" | Set-Content "$dest\input.rsp" -Encoding ascii
+@('/nologo /subsystem:console',"/out:""$dest\HostProbe.exe""","""$dest\host.obj""","""$dest\input.obj""") + $objects + $libs |
     Set-Content "$dest\link.rsp" -Encoding ascii
 Push-Location $buildPath
 try {
-    $command = 'call "'+$vc+'" >nul && cl /nologo @"'+$dest+'\cc.rsp" && link @"'+$dest+'\link.rsp"'
+    $command = 'call "'+$vc+'" >nul && cl /nologo @"'+$dest+'\cc.rsp" && cl /nologo @"'+$dest+'\input.rsp" && link @"'+$dest+'\link.rsp"'
     & $env:ComSpec /d /c $command
     if ($LASTEXITCODE) { throw 'Probe compilation failed' }
 } finally { Pop-Location }
@@ -47,9 +48,11 @@ foreach ($url in $photos) {
     [IO.File]::SetLastWriteTimeUtc("$isolated\images\$name", [datetime]::UtcNow)
 }
 $previous = $env:LOCALAPPDATA
+$oldLanguage = $env:IMAO_UI_LANGUAGE
 $oldPath = $env:PATH
 try {
     $env:LOCALAPPDATA = $run
+    $env:IMAO_UI_LANGUAGE = 'zh-CN'
     $env:PATH = "$PWD\x64\Release;$oldPath"
     if ($CheckOnline) {
         & "$dest\HostProbe.exe" "$PWD\x64\Release\Assets" "$run" '--check-online'
@@ -57,7 +60,15 @@ try {
         & "$dest\HostProbe.exe" "$PWD\x64\Release\Assets" "$run"
     }
     if ($LASTEXITCODE) { throw "Host guide regression failed ($LASTEXITCODE)" }
-} finally { $env:LOCALAPPDATA = $previous; $env:PATH = $oldPath }
+    # Keep the English fixture and its executable-local language files isolated.
+    $english = Join-Path $run 'english'
+    [void][IO.Directory]::CreateDirectory("$english\Languages\en-US")
+    Copy-Item -LiteralPath "$dest\HostProbe.exe" -Destination $english
+    $env:LOCALAPPDATA = $english
+    $env:IMAO_UI_LANGUAGE = 'en-US'
+    & "$english\HostProbe.exe" "$PWD\x64\Release\Assets" $english
+    if ($LASTEXITCODE) { throw "English guide regression failed ($LASTEXITCODE)" }
+} finally { $env:LOCALAPPDATA = $previous; $env:PATH = $oldPath; $env:IMAO_UI_LANGUAGE = $oldLanguage }
 Add-Type -AssemblyName System.Drawing
 Get-ChildItem $run -Filter '*.bmp' | ForEach-Object {
     $image = [Drawing.Image]::FromFile($_.FullName)

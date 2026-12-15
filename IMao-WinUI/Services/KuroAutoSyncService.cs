@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using CommunityToolkit.Mvvm.ComponentModel;
 using IMao_WinUI.Contracts.Services;
 using IMao_WinUI.Core.KuroSync;
@@ -47,7 +48,7 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
     private bool disposed;
 
     [ObservableProperty] private bool isEnabled;
-    [ObservableProperty] private string status = "自动同步未启用";
+    [ObservableProperty] private string status = UiText.Get("自动同步未启用");
     [ObservableProperty] private string lastResult = "";
 
     public KuroAutoSyncService(KuroProgressSyncService sync, ILocalSettingsService? settings, CoreHostService core)
@@ -69,12 +70,12 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
         if (!enabled)
         {
             lock (transfer) { initializing = false; instant.Clear(); }
-            Status = "自动同步未启用";
+            Status = UiText.Get("自动同步未启用");
             return;
         }
         if (resumed != null && resumed.Profile == ActiveLedger()) { ResumeHandoff(resumed); return; }
         schedule.RecordStartup();
-        Status = "自动同步已启用，稍后开始第一次同步";
+        Status = UiText.Get("自动同步已启用，稍后开始第一次同步");
         ScheduleNext();
         lock (transfer)
         {
@@ -90,14 +91,14 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
         if (enabled)
         {
             schedule.RecordStartup();
-            Status = "自动同步已启用，稍后开始第一次同步";
+            Status = UiText.Get("自动同步已启用，稍后开始第一次同步");
             ScheduleNext();
         }
         else
         {
             timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             LastResult = "";
-            Status = "自动同步未启用";
+            Status = UiText.Get("自动同步未启用");
         }
     }
 
@@ -131,13 +132,13 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
             if (profile.Length == 0)
             {
                 schedule.RecordSuccess();
-                Status = "自动同步已暂停：还没有选择本地点位记录本";
+                Status = UiText.Get("自动同步已暂停：还没有选择本地点位记录本");
                 return null;
             }
             if ((core.ActiveLocalAccount?.KuroAccountId ?? "").Length == 0)
             {
                 schedule.RecordSuccess();
-                Status = $"自动同步已暂停：记录本“{core.ActiveLocalAccount?.Name}”还没有绑定库街区账号";
+                Status = UiText.Format($"自动同步已暂停：记录本“{core.ActiveLocalAccount?.Name}”还没有绑定库街区账号");
                 return null;
             }
             // A ledger without a stored credential cannot be synced at all; pause
@@ -145,7 +146,7 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
             if (!sync.IsConnected(profile))
             {
                 schedule.RecordSuccess();
-                Status = $"自动同步已暂停：记录本 {profile} 在本机没有库街区凭据，请在设置页重新连接";
+                Status = UiText.Format($"自动同步已暂停：记录本 {profile} 在本机没有库街区凭据，请在设置页重新连接");
                 return null;
             }
             int state = resumedState ?? await settings!.ReadSettingAsync<int?>(KuroSyncSettings.State) ?? 0;
@@ -153,20 +154,20 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
             if (!comparison.NeedsApply)
             {
                 schedule.RecordSuccess();
-                LastResult = $"{DateTime.Now:HH:mm} 已是最新（本地 {comparison.LocalCompleted} · 云端 {comparison.CloudCompleted}）";
+                LastResult = UiText.Format($"{DateTime.Now:HH:mm} 已是最新（本地 {comparison.LocalCompleted} · 云端 {comparison.CloudCompleted}）");
                 Status = LastResult;
                 return null;
             }
             var result = await sync.ApplyAsync(profile, comparison, cancellationToken);
             schedule.RecordSuccess();
-            LastResult = $"{DateTime.Now:HH:mm} 推送 {result.Pushed} 个、拉取 {result.Fetched} 个；本地还有 {result.PendingLocal} 个待推送";
+            LastResult = UiText.Format($"{DateTime.Now:HH:mm} 推送 {result.Pushed} 个、拉取 {result.Fetched} 个；本地还有 {result.PendingLocal} 个待推送");
             Status = LastResult;
             return result;
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
             schedule.RecordFailure();
-            Status = $"自动同步失败（约 {schedule.NextDelay.TotalMinutes:0} 分钟后重试）：{error.Message}";
+            Status = UiText.Format($"自动同步失败（约 {schedule.NextDelay.TotalMinutes:0} 分钟后重试）：{error.Message}");
             return null;
         }
         finally { gate.Release(); }
@@ -197,7 +198,7 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
     internal void ResumeHandoff(Handoff continuation)
     {
         if (continuation.Profile != ActiveLedger())
-            throw new InvalidOperationException("自动同步记录本已切换");
+            throw new InvalidOperationException(UiText.Get("自动同步记录本已切换"));
         lock (transfer)
         {
             IsEnabled = true;
@@ -206,7 +207,7 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
             schedule.RecordStartup();
             for (int i = 0; i < Math.Clamp(continuation.Failures, 0, 32); i++) schedule.RecordFailure();
             due = continuation.Due;
-            Status = "自动同步已恢复";
+            Status = UiText.Get("自动同步已恢复");
             RollbackHandoff();
         }
     }
@@ -290,9 +291,9 @@ public sealed partial class KuroAutoSyncService : ObservableObject, IDisposable
     {
         if (pushed == 0 && failed == 0) return;
         LastResult = pushed > 0
-            ? $"{DateTime.Now:HH:mm} 已立即推送 {pushed} 个点位"
-            : $"{DateTime.Now:HH:mm} 立即推送失败：{message}";
-        if (failed > 0 && pushed > 0) LastResult += $"（{failed} 个稍后重试）";
+            ? UiText.Format($"{DateTime.Now:HH:mm} 已立即推送 {pushed} 个点位")
+            : UiText.Format($"{DateTime.Now:HH:mm} 立即推送失败：{message}");
+        if (failed > 0 && pushed > 0) LastResult += UiText.Format($"（{failed} 个稍后重试）");
         Status = LastResult;
     }
 

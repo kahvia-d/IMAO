@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Core.Updates;
 
 namespace IMao_WinUI.Helpers;
@@ -14,7 +15,7 @@ internal static class ResourceSessionPaths
     internal static void UseServiceRoots(string map, string icons, bool strict)
     {
         if (Snapshots != null || serviceMap != null || !Path.IsPathFullyQualified(map) || !Path.IsPathFullyQualified(icons))
-            throw new InvalidOperationException("无法确认后台地图资源");
+            throw new InvalidOperationException(UiText.Get("无法确认后台地图资源"));
         serviceMap = map;
         serviceIcons = icons;
         serviceStrict = strict;
@@ -24,7 +25,7 @@ internal static class ResourceSessionPaths
     public static string MapIconRoot => Snapshots?.Current.MapIconRoot is { Length: > 0 } root ? root : serviceIcons ?? MapDataRoot;
     public static void Initialize(ResourceSnapshotService snapshots)
     {
-        if (Snapshots is not null) throw new InvalidOperationException("资源会话已经初始化，请重启后切换。");
+        if (Snapshots is not null) throw new InvalidOperationException(UiText.Get("资源会话已经初始化，请重启后切换。"));
         Snapshots = snapshots;
     }
 }

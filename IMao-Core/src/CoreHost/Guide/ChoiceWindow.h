@@ -1,11 +1,13 @@
 #pragma once
 #include "Canvas.h"
 #include "../../Runtime/OverlayUiScale.h"
+#include "../../Runtime/DisplayLanguage.h"
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <deque>
 
 namespace guide {
+using DisplayLanguage::Choose;
 // The owner consumes commands after DispatchMessage, never from a window
 // procedure. A new page invalidates any mouse press or queued confirmation.
 class ChoiceWindow {
@@ -79,8 +81,8 @@ class ChoiceWindow {
                 c.Box(area,hover==id?RGB(40,51,68):RGB(23,31,46),S(7));
                 c.Label(area,padLabels.Format(label),S(14),hover==id?gold:ink,false,true);
             };
-            button(-3,20,140,routeMenu?L"B · 返回列表":L"B · 退出助手");
-            if (!routeMenu) button(-4,149,271,L"Y · 路线操作");
+            button(-3,20,140,routeMenu?Choose(L"B · 返回列表",L"B · List"):Choose(L"B · 退出助手",L"B · Exit"));
+            if (!routeMenu) button(-4,149,271,Choose(L"Y · 路线操作",L"Y · Route"));
         }
         if (compact) c.Label({S(20),foot-S(33),S(410),foot},summary,S(13),gray);
         c.Box({S(20),foot,S(409),foot+1},RGB(42,51,64));
@@ -153,7 +155,7 @@ public:
         wc.lpfnWndProc=Procedure;
         wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         if (!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) throw std::runtime_error("choices class");
-        hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,L"地图助手 · IMao",
+        hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,Choose(L"地图助手 · IMao",L"Map assistant · IMao"),
             WS_POPUP,0,0,1,1,nullptr,nullptr,wc.hInstance,nullptr);
         if (!hwnd) throw std::runtime_error("choices window");
         SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(this));

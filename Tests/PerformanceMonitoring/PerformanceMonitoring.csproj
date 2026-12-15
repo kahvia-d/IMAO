@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../IMao-WinUI.Core/Helpers/UiText.cs" Link="Production/UiText.cs" />
     <Compile Include="../../IMao-WinUI/Services/Performance*.cs" Link="%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

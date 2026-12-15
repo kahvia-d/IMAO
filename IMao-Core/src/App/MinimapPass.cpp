@@ -1,3 +1,4 @@
+#include "../Runtime/UiLanguage.h"
 #include "MinimapPass.h"
 #include "../Runtime/PositionDisplayPolicy.h"
 #include "../Runtime/RuntimeStatus.h"
@@ -38,7 +39,7 @@ bool App::MinimapPass::Run() {
     // Normally started by Init. Delayed startup is only needed when isolation ends.
     if (!app.ocrPreloadStarted) {
         app.StartCoordinateReader("minimap-recovery-bootstrap");
-        RuntimeStatus::SetLocalization("recovering", {}, "正在加载小地图坐标文本识别");
+        RuntimeStatus::SetLocalization("recovering", {}, DisplayLanguage::Choose("正在加载小地图坐标文本识别", "Loading minimap OCR"));
     }
     const bool needsReadout = app.coordinateHandoff.NeedsReadout(now);
     if (app.coordinateHandoff.ReadoutActive() || needsReadout) {

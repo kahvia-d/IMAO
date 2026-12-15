@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using IMao_WinUI.Core.KuroSync;
 using IMao_WinUI.Helpers;
@@ -46,7 +47,7 @@ public sealed class KuroWebDavCredentialSyncService
     {
         ArgumentNullException.ThrowIfNull(settings);
         if (string.IsNullOrWhiteSpace(settings.Passphrase))
-            throw new ArgumentException("请输入同步加密口令。", nameof(settings));
+            throw new ArgumentException(UiText.Get("请输入同步加密口令。"), nameof(settings));
         using var client = clientFactory(settings);
         return await client.TestConnectionAsync(cancellationToken);
     }
@@ -164,7 +165,7 @@ public sealed class KuroWebDavCredentialSyncService
     {
         var settings = settingsStore.Load();
         if (!settings.IsReady)
-            throw new InvalidOperationException("WebDAV 凭证同步尚未启用或配置不完整。");
+            throw new InvalidOperationException(UiText.Get("WebDAV 凭证同步尚未启用或配置不完整。"));
 
         await gate.WaitAsync(cancellationToken);
         try
@@ -236,7 +237,7 @@ public sealed class KuroWebDavCredentialSyncService
     {
         var settings = settingsStore.Load();
         if (!settings.IsReady)
-            throw new InvalidOperationException("WebDAV 凭证同步尚未启用或配置不完整。");
+            throw new InvalidOperationException(UiText.Get("WebDAV 凭证同步尚未启用或配置不完整。"));
         await gate.WaitAsync(cancellationToken);
         try
         {

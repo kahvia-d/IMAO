@@ -6,6 +6,13 @@ using IMao_WinUI.Models;
 using Microsoft.UI.Xaml;
 namespace IMao_WinUI
 {
+    // The standalone shell fixture always starts in the foreground.
+    internal static class Program
+    {
+        internal sealed record Session(bool Show);
+        internal static Session? Resume => null;
+    }
+
     public static class App
     {
         public static Window MainWindow { get; set; } = null!;

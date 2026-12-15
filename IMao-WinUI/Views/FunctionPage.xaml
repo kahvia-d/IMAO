@@ -1,6 +1,7 @@
 <Page x:Class="IMao_WinUI.Views.FunctionPage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:loc="using:IMao_WinUI.Helpers"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:controls="using:CommunityToolkit.WinUI.Controls"
       xmlns:helpers="using:IMao_WinUI.Helpers">
     <Page.Resources>
@@ -10,8 +11,8 @@
     <StackPanel x:Name="ContentArea" Spacing="14" Padding="0,2,0,20">
         <!-- 页面标题 -->
         <StackPanel Spacing="3">
-            <TextBlock Text="路线导航" Style="{StaticResource IMaoPageTitleStyle}" />
-            <TextBlock Text="按合集管理、拖拽排序或批量导入导出已保存的探索路线。" Style="{StaticResource IMaoSecondaryTextStyle}" />
+            <TextBlock Text="{loc:Localized Source='路线导航'}" Style="{StaticResource IMaoPageTitleStyle}" />
+            <TextBlock Text="{loc:Localized Source='按合集管理、拖拽排序或批量导入导出已保存的探索路线。'}" Style="{StaticResource IMaoSecondaryTextStyle}" />
         </StackPanel>
 
         <InfoBar x:Name="AutoRouteMessage" IsOpen="False" IsClosable="True" Visibility="Collapsed" />
@@ -43,13 +44,13 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="2" VerticalAlignment="Center">
-                                        <TextBlock Text="路线合集" Style="{StaticResource IMaoSectionTitleStyle}" FontSize="14.5" />
-                                        <TextBlock Text="游戏内保存的新路线将自动归入当前选中的合集" Style="{StaticResource IMaoSecondaryTextStyle}" />
+                                        <TextBlock Text="{loc:Localized Source='路线合集'}" Style="{StaticResource IMaoSectionTitleStyle}" FontSize="14.5" />
+                                        <TextBlock Text="{loc:Localized Source='游戏内保存的新路线将自动归入当前选中的合集'}" Style="{StaticResource IMaoSecondaryTextStyle}" />
                                     </StackPanel>
                                     <controls:WrapPanel Grid.Column="1" HorizontalSpacing="6" VerticalSpacing="6" VerticalAlignment="Center">
-                                        <Button x:Name="RouteCollectionNew" Content="新建合集" Click="RouteCollectionNew_Click" />
-                                        <Button x:Name="RouteCollectionRename" Content="重命名合集" Click="RouteCollectionRename_Click" />
-                                        <Button x:Name="RouteCollectionDelete" Content="删除合集" Click="RouteCollectionDelete_Click" />
+                                        <Button x:Name="RouteCollectionNew" Content="{loc:Localized Source='新建合集'}" Click="RouteCollectionNew_Click" />
+                                        <Button x:Name="RouteCollectionRename" Content="{loc:Localized Source='重命名合集'}" Click="RouteCollectionRename_Click" />
+                                        <Button x:Name="RouteCollectionDelete" Content="{loc:Localized Source='删除合集'}" Click="RouteCollectionDelete_Click" />
                                     </controls:WrapPanel>
                                 </Grid>
                                 <controls:WrapPanel x:Name="RouteCollectionChips" HorizontalSpacing="8" VerticalSpacing="8" />
@@ -65,11 +66,11 @@
                                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <Button Grid.Column="0" Content="全选" Click="RouteBatchSelectAll_Click" />
-                                <Button Grid.Column="1" Content="导出所选" Click="RouteBatchExport_Click" />
-                                <Button Grid.Column="2" Content="移动到合集" Click="RouteBatchMove_Click" />
-                                <Button Grid.Column="3" Content="删除所选" Click="RouteBatchDelete_Click" />
-                                <Button Grid.Column="4" Content="退出批量" Click="RouteBatchExit_Click" />
+                                <Button Grid.Column="0" Content="{loc:Localized Source='全选'}" Click="RouteBatchSelectAll_Click" />
+                                <Button Grid.Column="1" Content="{loc:Localized Source='导出所选'}" Click="RouteBatchExport_Click" />
+                                <Button Grid.Column="2" Content="{loc:Localized Source='移动到合集'}" Click="RouteBatchMove_Click" />
+                                <Button Grid.Column="3" Content="{loc:Localized Source='删除所选'}" Click="RouteBatchDelete_Click" />
+                                <Button Grid.Column="4" Content="{loc:Localized Source='退出批量'}" Click="RouteBatchExit_Click" />
                             </Grid>
                         </StackPanel>
 
@@ -123,7 +124,7 @@
                         </Grid>
 
                         <TextBlock x:Name="AutoRouteEmptyHint"
-                                   Text="当前合集还没有保存的路线。可在游戏内大地图框选生成预览后保存，或点击下方「导入路线包」载入外部路线。"
+                                   Text="{loc:Localized Source='当前合集还没有保存的路线。可在游戏内大地图框选生成预览后保存，或点击下方「导入路线包」载入外部路线。'}"
                                    Style="{StaticResource IMaoSecondaryTextStyle}" TextWrapping="Wrap" Visibility="Collapsed" />
 
                         <!-- 底部操作按钮行（保持 Auto 五列不截断按钮文字） -->
@@ -133,11 +134,11 @@
                                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <Button Grid.Column="0" Content="刷新列表" Tag="list" Click="AutoRouteAction_Click" />
-                                <Button Grid.Column="1" x:Name="AutoRouteDelete" Content="删除所选路线" Click="AutoRouteDelete_Click" />
-                                <Button Grid.Column="2" Content="批量操作" Click="RouteBatchEnter_Click" />
-                                <Button Grid.Column="3" Content="导入路线包" Click="RouteImport_Click" />
-                                <Button Grid.Column="4" Content="导出当前合集" Click="RouteExportCollection_Click" />
+                                <Button Grid.Column="0" Content="{loc:Localized Source='刷新列表'}" Tag="list" Click="AutoRouteAction_Click" />
+                                <Button Grid.Column="1" x:Name="AutoRouteDelete" Content="{loc:Localized Source='删除所选路线'}" Click="AutoRouteDelete_Click" />
+                                <Button Grid.Column="2" Content="{loc:Localized Source='批量操作'}" Click="RouteBatchEnter_Click" />
+                                <Button Grid.Column="3" Content="{loc:Localized Source='导入路线包'}" Click="RouteImport_Click" />
+                                <Button Grid.Column="4" Content="{loc:Localized Source='导出当前合集'}" Click="RouteExportCollection_Click" />
                             </Grid>
                         </Border>
                     </StackPanel>

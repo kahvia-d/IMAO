@@ -23,6 +23,19 @@ if (args.FirstOrDefault() == "worker")
     await Task.Delay(Timeout.Infinite);
     return 0;
 }
+if (args.FirstOrDefault() == "migration-worker")
+{
+    var keys = JsonSerializer.Deserialize<TrustedUpdateKeys>(File.ReadAllText(args[2]), UpdateJson.Options)!;
+    var store = new ProgramUpdateStore(args[1], keys.Keys, "", true);
+    using var parent = Process.GetProcessById(int.Parse(Environment.GetEnvironmentVariable("IMAO_LAUNCH_PARENT")!));
+    if (await LauncherMigration.WaitForHandoffAsync(parent))
+    {
+        await LauncherMigration.PromoteAsync(store, args[3]);
+        File.WriteAllText(Path.Combine(args[1], "migrated"), "ok");
+    }
+    else File.WriteAllText(Path.Combine(args[1], "cancelled"), "ok");
+    return 0;
+}
 if (args.FirstOrDefault() == "launcher")
 {
     var registry = JsonSerializer.Deserialize<TrustedUpdateKeys>(File.ReadAllText(args[2]), UpdateJson.Options)!;
@@ -33,7 +46,7 @@ if (args.FirstOrDefault() == "launcher")
     await new ProgramLauncher(store, path =>
     {
         var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
-        foreach (var value in new[] { typeof(Program).Assembly.Location, "child", path, args[3] }) start.ArgumentList.Add(value);
+        foreach (var value in new[] { typeof(Program).Assembly.Location, "child", path, args[3], args[2] }) start.ArgumentList.Add(value);
         return start;
     }).RunAsync();
     return 0;
@@ -49,6 +62,10 @@ if (args.FirstOrDefault() == "resumed-shell")
 if (args.FirstOrDefault() == "child")
 {
     var directory = args[1]; var mode = args[2];
+    using var migration = mode.StartsWith("legacy-") ? LauncherMigration.StartWorker(new ProcessStartInfo(Environment.ProcessPath!)
+    {
+        ArgumentList = { typeof(Program).Assembly.Location, "migration-worker", ProgramUpdateStore.FindInstallRoot(directory), args[3], Directory.GetParent(directory)!.Name }
+    }) : null;
     File.AppendAllText(Path.Combine(ProgramUpdateStore.FindInstallRoot(directory), "child-trace.log"), "Child started: " + mode + "\n");
     using var lease = ProgramLauncher.AcquireChildLease(ProgramUpdateStore.FindInstallRoot(directory));
     if (mode == "crash") return 17;
@@ -63,6 +80,11 @@ if (args.FirstOrDefault() == "child")
     if (mode == "hang") { await Task.Delay(TimeSpan.FromMinutes(2)); return 0; }
     var build = JsonSerializer.Deserialize<BuildInfo>(File.ReadAllText(Path.Combine(directory, "build-info.json")), UpdateJson.Options)!;
     await ProgramLaunchSession.ReportHealthyAsync(mode == "wrong-version" ? "2000.1.1.1" : build.AppVersion, "fixture-snapshot");
+    if (migration != null)
+    {
+        await migration.WaitForReadyAsync(default);
+        if (mode == "legacy-handoff") migration.RequestRestart();
+    }
     if (mode == "handoff")
     {
         var root = ProgramUpdateStore.FindInstallRoot(directory);
@@ -283,6 +305,27 @@ bool MakeJunction(string linkPath, string targetPath)
 }
 
 await Test("legacy release-page catalogs remain valid", () => { UpdateSignature.ValidateCatalog(catalog with { App = catalog.App with { Package = null } }); return Task.CompletedTask; });
+await Test("English update messages preserve activation and rollback behavior", async () =>
+{
+    var original = UiLanguage.English ? "en-US" : "zh-CN";
+    try
+    {
+        UiLanguage.Apply("en-US");
+        var store = Store();
+        await store.PrepareAsync(envelope, Download);
+        Assert(store.ReadState().Notice.Contains("restart", StringComparison.OrdinalIgnoreCase));
+        var trial = await store.BeginLaunchAsync();
+        UiLanguage.Apply("zh-CN"); // The installed protocol-1 launcher commits a Chinese notice.
+        await store.ConfirmHealthyAsync(trial.Id);
+        UiLanguage.Apply("en-US");
+        Assert(store.ReadState().Notice.Contains("complete", StringComparison.OrdinalIgnoreCase));
+        await store.QueueRollbackAsync();
+        Assert(store.ReadState().Notice.Contains("rollback", StringComparison.OrdinalIgnoreCase));
+        var error = await Capture(() => store.QueueRollbackAsync());
+        Assert(error?.Message.Contains("rollback", StringComparison.OrdinalIgnoreCase) == true);
+    }
+    finally { UiLanguage.Apply(original); }
+});
 await Test("production verification rejects test-signed program", () => Reject(() => { UpdateSignature.Verify(envelope, [key]); return Task.CompletedTask; }));
 await Test("program payload signature tampering rejected before network", async () =>
 {
@@ -442,6 +485,68 @@ UpdateCatalog ShardCatalog(BuildInfo build, string tag, ProgramPackage pkg, long
 /// that recognises only the canonical host hands the mirror a zip and the check fails parsing it as JSON.
 /// </summary>
 bool IsManifestUrl(string url) => url == UpdateService.StableUri.AbsoluteUri || UpdateService.ManifestMirrors.Any(mirror => mirror.AbsoluteUri == url);
+async Task<ProgramUpdateStore> LegacyInstall()
+{
+    var store = Store();
+    File.WriteAllText(Path.Combine(store.InstallRoot, "IMao-Launcher.exe"), "legacy");
+    File.WriteAllText(Path.Combine(store.InstallRoot, "launcher-build-info.json"), "legacy receipt");
+    var tree = ShardTree(shardBuild1, "migration");
+    tree["launcher-build-info.json"] = JsonSerializer.SerializeToUtf8Bytes(new { appVersion = shardBuild1.AppVersion,
+        sourceCommit = shardBuild1.SourceCommit, launcherSha256 = Convert.ToHexString(SHA256.HashData(tree["IMao-Launcher.exe"])) });
+    var (pkg, served, _) = ShardPackage(shardBuild1, "migration", tree);
+    await store.PrepareAsync(Sign(ShardCatalog(shardBuild1, "migration", pkg, 10)), Serve(served, []));
+    return store;
+}
+await Test("only a committed signed launcher can replace a legacy entry, never beside an active lease or rollback", async () =>
+{
+    var store = await LegacyInstall();
+    var trial = await store.BeginLaunchAsync();
+    await Reject(() => LauncherMigration.PromoteAsync(store, trial.Id));
+    await store.ConfirmHealthyAsync(trial.Id);
+    foreach (var name in new[] { "launcher.lock", "running.lock" })
+    using (File.Open(Path.Combine(store.Root, name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        await Reject(() => LauncherMigration.PromoteAsync(store, trial.Id));
+    var staged = Path.Combine(store.AppDirectory(trial.Id), "IMao-Launcher.exe");
+    var bytes = File.ReadAllBytes(staged);
+    File.AppendAllText(staged, "changed");
+    await Reject(() => LauncherMigration.PromoteAsync(store, trial.Id));
+    await Reject(async () => { using var invalid = await LauncherMigration.OpenVerifiedAsync(store, trial.Id, default); });
+    File.WriteAllBytes(staged, bytes);
+    if (OperatingSystem.IsWindows())
+    {
+        using var locked = File.OpenRead(Path.Combine(store.InstallRoot, "IMao-Launcher.exe"));
+        var error = await Capture(() => LauncherMigration.PromoteAsync(store, trial.Id));
+        Assert(error is IOException or UnauthorizedAccessException, "a locked legacy entry must prevent replacement");
+        Assert(File.ReadAllText(Path.Combine(store.InstallRoot, "launcher-build-info.json")) == "legacy receipt");
+    }
+    await store.QueueRollbackAsync();
+    await Reject(() => LauncherMigration.PromoteAsync(store, trial.Id));
+    Assert(File.ReadAllText(Path.Combine(store.InstallRoot, "IMao-Launcher.exe")) == "legacy");
+    Assert(File.ReadAllText(Path.Combine(store.InstallRoot, "launcher-build-info.json")) == "legacy receipt");
+});
+if (OperatingSystem.IsWindows())
+foreach (var mode in new[] { "legacy-handoff", "legacy-close" })
+await Test("migration survives old kill-on-close job and respects the explicit close decision " + mode, async () =>
+{
+    var store = await LegacyInstall();
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+    var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+    foreach (var value in new[] { typeof(Program).Assembly.Location, "launcher", store.InstallRoot, publicKeysPath, mode }) start.ArgumentList.Add(value);
+    using var parent = Process.Start(start)!;
+    await parent.WaitForExitAsync(deadline.Token);
+    Assert(parent.ExitCode == 0);
+    var migrated = mode == "legacy-handoff";
+    while (!File.Exists(Path.Combine(store.InstallRoot, migrated ? "migrated" : "cancelled"))) await Task.Delay(50, deadline.Token);
+    Assert(File.ReadAllText(Path.Combine(store.InstallRoot, "IMao-Launcher.exe")) == (migrated ? "launcher:migration" : "legacy"));
+    if (migrated)
+    {
+        Assert(File.ReadAllText(Path.Combine(store.Root, "IMao-Launcher.exe.previous")) == "legacy");
+        Assert(File.ReadAllText(Path.Combine(store.InstallRoot, "launcher-build-info.json")) ==
+               File.ReadAllText(Path.Combine(store.AppDirectory(store.ReadState().Current), "launcher-build-info.json")));
+    }
+    await store.QueueRollbackAsync();
+    Assert((await store.BeginLaunchAsync()).Id == "", "manual rollback still works");
+});
 await Test("shard release downloads every shard once and assembles a verified program", async () =>
 {
     var store = Store(); var tree = ShardTree(shardBuild1, "v1");

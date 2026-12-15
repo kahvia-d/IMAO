@@ -17,9 +17,9 @@ public sealed class FilterSelectionRow : INotifyPropertyChanged
     private readonly bool english;
     private bool enabled;
     public string Id => Item.Id;
-    public string Name => english && Item.Name != Item.Id ? Item.Name : Item.OfficialName;
+    public string Name => english ? Item.EnglishName : Item.OfficialName;
     public string? IconPath => Item.IconPath is { } path ? new Uri(path).AbsoluteUri : null;
-    public string Detail => $"{Item.OfficialName}\n{Item.Category}\n{Item.Id}";
+    public string Detail => $"{Item.OfficialName}\n{IMao_WinUI.Core.Helpers.GameText.Display(Item.Category)}\n{Item.Id}";
     public bool IsEnabled => enabled;
     public event PropertyChangedEventHandler? PropertyChanged;
     internal FilterSelectionRow(MapFilterItem item, bool value, bool english) { Item = item; enabled = value; this.english = english; }
@@ -57,7 +57,7 @@ public sealed class FilterSelectionService : IDisposable
     internal string CategoryLabel(string name) => !English ? name : name switch
     {
         "收集物" => "Collectibles", "探索" => "Exploration", "采集物" => "Gathering", "敌人" => "Enemies",
-        "强敌" => "Elite enemies", "挑战" => "Challenges", "NPC及服务点" => "NPCs and services", "补充分类" => "Other points", _ => name
+        "强敌" => "Elite enemies", "挑战" => "Challenges", "NPC及服务点" => "NPCs and services", "补充分类" => "Other points", _ => IMao_WinUI.Core.Helpers.GameText.InEnglish(name)
     };
 
     internal string L(string chinese, string english) => English ? english : chinese;
@@ -107,7 +107,9 @@ public sealed class FilterSelectionService : IDisposable
         if (catalog is null)
         {
             var strings = new StringItem();
-            strings.LoadString(English ? "en-US" : "zh-CN");
+            // The resource pack may contain a placeholder ID in en-US. Keep the
+            // Chinese name searchable even when the optional catalog is missing.
+            strings.LoadString("zh-CN");
             catalog = MapFilterCatalog.Load(strings.itemsDatas.SelectMany(category => category.ItemDatas
                 .Select(item => new MapFilterSourceItem(item.Id, item.Name_SpecifiedLanguage, category.Category))));
         }

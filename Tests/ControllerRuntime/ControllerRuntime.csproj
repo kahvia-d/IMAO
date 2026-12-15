@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../IMao-WinUI.Core/Helpers/UiText.cs" Link="Production/UiText.cs" />
     <Compile Include="../../IMao-WinUI/Models/GamepadInput.cs" Link="GamepadInput.cs" />
     <Compile Include="../../IMao-WinUI/Models/GamepadDevices.cs" Link="GamepadDevices.cs" />
     <Compile Include="../../IMao-WinUI/Services/XInputControllerReader.cs" Link="XInputControllerReader.cs" />

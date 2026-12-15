@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using System.Diagnostics;
 using System.Text;
@@ -74,7 +75,7 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
                     var window = rolling.Take();
                     if (!IsRecording) Publish(sampler.Sample(target(), window, storage, clock.Elapsed.TotalSeconds, null));
                 }
-                catch (Exception e) { error = $"日常采样失败（{e.GetType().Name}）"; }
+                catch (Exception e) { error = UiText.Format($"日常采样失败（{e.GetType().Name}）"); }
             } while (await timer.WaitForNextTickAsync(lifetime.Token).ConfigureAwait(false));
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
@@ -86,7 +87,7 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(lifetime.IsCancellationRequested, this);
-            if (!completion.IsCompleted) throw new InvalidOperationException("已有采集正在进行");
+            if (!completion.IsCompleted) throw new InvalidOperationException(UiText.Get("已有采集正在进行"));
             stop?.Dispose();
             stop = new CancellationTokenSource();
             var events = new PerformanceEvents();
@@ -97,7 +98,7 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
             completion = Task.Run(async () =>
             {
                 try { await CaptureAsync(limit, events, token).ConfigureAwait(false); }
-                catch (Exception e) { error = $"性能采集或保存失败（{e.GetType().Name}，0x{e.HResult:X8}）"; }
+                catch (Exception e) { error = UiText.Format($"性能采集或保存失败（{e.GetType().Name}，0x{e.HResult:X8}）"); }
                 finally { Volatile.Write(ref recording, null); }
             });
         }
@@ -112,7 +113,7 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
     public async Task StartRecordingAsync(TimeSpan? limit)
     {
         if (RemoteCommand is null) { Start(limit); return; }
-        if (IsRecording) throw new InvalidOperationException("已有采集正在进行");
+        if (IsRecording) throw new InvalidOperationException(UiText.Get("已有采集正在进行"));
         await RemoteCommand("start", (int)(limit?.TotalSeconds ?? 0));
     }
 
@@ -158,7 +159,7 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
         lock (gate)
         {
             if (remote is null) return;
-            error = "与采集进程断开，请检查本地报告";
+            error = UiText.Get("与采集进程断开，请检查本地报告");
             remote.TrySetResult();
             remote = null;
         }
@@ -249,7 +250,7 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
             point = point with { ThreadSampleQpc = snapshot.EndQpc, BusiestCoreThread = hottest };
             windows.Merge(point.Events);
             foreach (var warning in point.Warning.Split(" · ", StringSplitOptions.RemoveEmptyEntries))
-                if (warning != "GPU 计数器预热中" && warnings.Count < 12) warnings.Add(warning);
+                if (warning != UiText.Get("GPU 计数器预热中") && warnings.Count < 12) warnings.Add(warning);
             if (point.Resolution.Length > 0) resolution = point.Resolution;
             if (point.Events.GlobalSearches > 0) related += point.Frames.Stutters;
             // A manual stop just after a tick can contain more events but
@@ -318,11 +319,11 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
         Sample(endState, length, true);
         storage = PerformanceSampler.MeasureStorage(Path.GetDirectoryName(Root)!);
         if (storage.Incomplete)
-            warnings.Add("部分存储目录无法读取");
-        if (uiGpu.Count + coreGpu.Count + gameGpu.Count == 0) warnings.Add("未取得 GPU 样本");
+            warnings.Add(UiText.Get("部分存储目录无法读取"));
+        if (uiGpu.Count + coreGpu.Count + gameGpu.Count == 0) warnings.Add(UiText.Get("未取得 GPU 样本"));
         var total = trace.Frames?.Total ?? default;
         if (trace.Frames?.Untimed is > 0)
-            warnings.Add($"有 {trace.Frames.Untimed} 条显示间隔缺少有效时间戳");
+            warnings.Add(UiText.Format($"有 {trace.Frames.Untimed} 条显示间隔缺少有效时间戳"));
         var report = new PerformanceReport
         {
             QpcFrequency = Stopwatch.Frequency, LogicalProcessors = Environment.ProcessorCount,
@@ -339,8 +340,8 @@ internal sealed class PerformanceMonitor : IAsyncDisposable
             TrackingPercent = windows.TrackingPercent, TrackCount = windows.Tracking.Count, MapCount = windows.Map.Count,
             StaleOcrCount = windows.StaleOcrAge.Count, StaleOcrPeakMs = windows.StaleOcrAge.Peak,
             OcrCount = windows.OcrAge.Count, Lost = windows.Lost, Reacquired = windows.Reacquired, Teleports = windows.Teleports,
-            Errors = windows.Errors, Storage = storage, FrameStatus = endState.Cloud ? "云游戏无本地显示帧" :
-                trace.Pid is null ? "未找到可采集的本地游戏" : trace.Status,
+            Errors = windows.Errors, Storage = storage, FrameStatus = endState.Cloud ? UiText.Get("云游戏无本地显示帧") :
+                trace.Pid is null ? UiText.Get("未找到可采集的本地游戏") : trace.Status,
             Warning = string.Join("；", warnings)
         };
         report.Save(directory, chart, eventLines);

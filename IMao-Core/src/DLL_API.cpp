@@ -1,3 +1,4 @@
+#include "Runtime/UiLanguage.h"
 #include "DLL_API.h"
 #include "Runtime/GameCaptureTarget.h"
 #include "Runtime/CaptureApartment.h"
@@ -96,9 +97,9 @@ bool RunOverlayAttempt(HWND hwnd, const RECT& clientRect, bool useGraphicsCaptur
     if (!currentApp->StartTasks()) return false;
 
     if (fallback) {
-        Notification::AddInfo(NotificationDatas("Windows Graphics Capture 启动失败，已自动改用 BitBlt 捕获画面", 10));
+        Notification::AddInfo(NotificationDatas(DisplayLanguage::Choose("Windows Graphics Capture 启动失败，已自动改用 BitBlt 捕获画面", "Windows Graphics Capture failed. Switched to BitBlt."), 10));
     }
-    RuntimeStatus::SetCoreState("running", "核心正在运行");
+    RuntimeStatus::SetCoreState("running", DisplayLanguage::Choose("核心正在运行", "Core running"));
     {
         std::unique_lock lock(runtimeMutex);
         while (!stopToken.stop_requested() && !shutdownRequested && runRequested && !currentApp->HasStopped() &&
@@ -106,7 +107,7 @@ bool RunOverlayAttempt(HWND hwnd, const RECT& clientRect, bool useGraphicsCaptur
             runtimeCondition.wait_for(lock, std::chrono::milliseconds(100));
         if (runRequested && (currentApp->HasStopped() || session.overlay->HasStopped()) && !shutdownRequested &&
             RuntimeStatus::Snapshot().coreState != "faulted")
-            RuntimeStatus::SetCoreState("faulted", "运行任务意外停止，请检查游戏窗口后重试");
+            RuntimeStatus::SetCoreState("faulted", DisplayLanguage::Choose("运行任务意外停止，请检查游戏窗口后重试", "Task stopped unexpectedly. Check the game window and try again."));
         runRequested = false;
     }
     return true;
@@ -225,7 +226,7 @@ void RuntimeMain(std::stop_token stopToken) {
 			runtimeRunning = true;
 		}
         FrameStorage::Mark("recognition-start");
-		RuntimeStatus::SetCoreState("startingOverlay", "正在初始化游戏叠加层");
+		RuntimeStatus::SetCoreState("startingOverlay", DisplayLanguage::Choose("正在初始化游戏叠加层", "Preparing overlay"));
 
 		RECT clientRect{};
 		if (!GetUsableClientRect(hwnd, clientRect) || !GameCaptureTarget::Client(hwnd, clientRect)) {
@@ -234,7 +235,7 @@ void RuntimeMain(std::stop_token stopToken) {
 			std::scoped_lock lock(runtimeMutex);
 			runRequested = false;
 			runtimeRunning = false;
-			RuntimeStatus::SetCoreState("waitingForGame", "未找到可用的游戏窗口");
+			RuntimeStatus::SetCoreState("waitingForGame", DisplayLanguage::Choose("未找到可用的游戏窗口", "No game window available"));
 			continue;
 		}
 
@@ -271,18 +272,18 @@ void RuntimeMain(std::stop_token stopToken) {
 		if (!started && canStart()) {
 			if (RuntimeStatus::Snapshot().coreState != "faulted") {
 				RuntimeStatus::SetCoreState("faulted", cloud ?
-                    "未能获取云鸣潮画面，请保持游戏标签页可见并重新选择窗口" :
-                    "叠加层启动失败，请回到可见的游戏窗口后重试");
+                    DisplayLanguage::Choose("未能获取云鸣潮画面，请保持游戏标签页可见并重新选择窗口", "Keep the cloud game tab visible and select its window again.") :
+                    DisplayLanguage::Choose("叠加层启动失败，请回到可见的游戏窗口后重试", "Overlay failed. Return to the visible game window and try again."));
 			}
 			Notification::AddError(NotificationDatas(RuntimeStatus::Snapshot().message, 10));
 		}
 
         } catch (const std::exception& exception) {
             Diagnostics::Record("runtime-session-error", exception.what());
-            RuntimeStatus::SetCoreState("faulted", "运行会话异常，已停止并释放资源");
+            RuntimeStatus::SetCoreState("faulted", DisplayLanguage::Choose("运行会话异常，已停止并释放资源", "Session stopped after an error. Resources released."));
         } catch (...) {
             Diagnostics::Record("runtime-session-error", "unknown exception");
-            RuntimeStatus::SetCoreState("faulted", "运行会话异常，已停止并释放资源");
+            RuntimeStatus::SetCoreState("faulted", DisplayLanguage::Choose("运行会话异常，已停止并释放资源", "Session stopped after an error. Resources released."));
         }
         DrawItemOnGameMap::ClearNearItemsData();
         DrawItemOnMinMap::ClearNearItemsData();
@@ -306,7 +307,7 @@ void RuntimeMain(std::stop_token stopToken) {
 			runtimeRunning = false;
             runRequested = false;
 		}
-		if (!stopToken.stop_requested() && (started || cancelled) && RuntimeStatus::Snapshot().coreState != "faulted") RuntimeStatus::SetCoreState("ready", "核心已就绪");
+		if (!stopToken.stop_requested() && (started || cancelled) && RuntimeStatus::Snapshot().coreState != "faulted") RuntimeStatus::SetCoreState("ready", DisplayLanguage::Choose("核心已就绪", "Core ready"));
 		if (stopToken.stop_requested()) return;
 	}
 }
@@ -344,7 +345,7 @@ void Initi()
 	runtimeRunning = false;
 	runtimeThread = std::jthread(RuntimeMain);
 	runtimeInitialized = true;
-	RuntimeStatus::SetCoreState("ready", "核心已就绪，等待游戏启动");
+	RuntimeStatus::SetCoreState("ready", DisplayLanguage::Choose("核心已就绪，等待游戏启动", "Core ready. Waiting for the game"));
 }
 
 int Start() { return StartWithCaptureTarget(std::nullopt); }
@@ -365,7 +366,7 @@ int StartWithCaptureTarget(std::optional<GameCaptureTarget::Selection> target) {
         GetWindowThreadProcessId(gameWindow, &requestedProcessId);
 		runRequested = true;
 		runtimeCondition.notify_all();
-		RuntimeStatus::SetCoreState("startingOverlay", "已找到游戏窗口，正在启动");
+		RuntimeStatus::SetCoreState("startingOverlay", DisplayLanguage::Choose("已找到游戏窗口，正在启动", "Game window detected. Starting"));
         return 1;
     }
     return 0;
@@ -404,7 +405,7 @@ void Stop(){
 	std::scoped_lock lock(runtimeMutex);
 	runRequested = false;
 	runtimeCondition.notify_all();
-	RuntimeStatus::SetCoreState(runtimeRunning ? "stopping" : "ready", runtimeRunning ? "正在停止核心" : "核心已就绪");
+	RuntimeStatus::SetCoreState(runtimeRunning ? "stopping" : "ready", runtimeRunning ? DisplayLanguage::Choose("正在停止核心", "Stopping core") : DisplayLanguage::Choose("核心已就绪", "Core ready"));
 }
 
 void Shutdown() {
@@ -434,7 +435,7 @@ void Shutdown() {
 		requestedWindow = nullptr;
         requestedProcessId = 0;
 	}
-	RuntimeStatus::SetCoreState("stopped", "核心已停止");
+	RuntimeStatus::SetCoreState("stopped", DisplayLanguage::Choose("核心已停止", "Core stopped"));
 }
 
 void EnabledMinMapShowItem(bool setValue)

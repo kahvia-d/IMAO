@@ -4,6 +4,7 @@
 #include "Canvas.h"
 #include "../../Runtime/ResourceSnapshotContext.h"
 #include "../../Runtime/StructuredLogger.h"
+#include "../../Runtime/DisplayLanguage.h"
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <array>
@@ -14,11 +15,21 @@
 #include <stop_token>
 
 namespace guide {
+using DisplayLanguage::Choose;
 using Json = nlohmann::json;
 struct Detail {
     std::wstring name, description, metadata, status;
+    std::wstring translatedName, translatedText;
     std::vector<std::string> pictures;
     std::string source, link;
+    void OfficialName(const std::string& value) {
+        name=Wide(value);
+        if (DisplayLanguage::English()) translatedName=Wide(DisplayLanguage::Term(value));
+    }
+    void OfficialText(const std::string& value) {
+        description=Wide(value);
+        translatedText=Wide(DisplayLanguage::Guide(value));
+    }
 };
 inline void Note(const char* event) { StructuredLogger::Record("warning","guide",event); }
 inline std::string Text(const Json& j, const char* key) {
@@ -49,7 +60,7 @@ inline std::string Encode(const std::string& s) {
     }
     return out;
 }
-struct Address { std::string host, path; };
+struct Address { std::string host, path; bool preview=false; };
 inline std::optional<Address> Https(const std::string& value, bool image) {
     if (value.size()>8192 || !value.starts_with("https://") ||
         value.find_first_of("\\\"<>")!=std::string::npos ||
@@ -67,6 +78,16 @@ inline std::optional<Address> Https(const std::string& value, bool image) {
     if (auto fragment = path.find('#'); fragment!=std::string::npos) path.resize(fragment);
     return Address{host,path};
 }
+inline std::string PreviewUrl(const std::string& value) {
+    const auto address=Https(value,true);
+    if (!address || address->host!="prod-alicdn-community.kurobbs.com" ||
+        value.find_first_of("?#")!=std::string::npos) return {};
+    auto path=address->path;
+    std::transform(path.begin(),path.end(),path.begin(),[](unsigned char c) { return char(std::tolower(c)); });
+    if (!path.ends_with(".jpg") && !path.ends_with(".jpeg") && !path.ends_with(".png")) return {};
+    auto preview=value+"?x-oss-process=image/resize,w_640/quality,q_80/format,webp";
+    return Https(preview,true)?preview:std::string{};
+}
 inline Json ReadJson(const fs::path& file, uintmax_t maximum) {
     if (!fs::exists(file)) return nullptr;
     Need(fs::file_size(file)<=maximum);
@@ -75,7 +96,8 @@ inline Json ReadJson(const fs::path& file, uintmax_t maximum) {
 }
 inline void WriteFileAtomic(const fs::path& file, const std::string& bytes) {
     fs::create_directories(file.parent_path());
-    const auto tmp=fs::path(file.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp");
+    const auto tmp=fs::path(file.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L"."+
+        std::to_wstring(GetCurrentThreadId())+L".tmp");
     try {
         std::ofstream output(tmp,std::ios::binary|std::ios::trunc);
         output.write(bytes.data(),bytes.size());
@@ -122,7 +144,8 @@ inline std::wstring FloorName(const fs::path& root,const std::string& level,bool
                 if (f.path().filename()!="floor-index.json") continue;
                 auto index=ReadJson(f.path(),8*1024*1024);
                 if (index.contains("floors")) for (const auto& item:index.at("floors"))
-                    floors[Text(item,"floorId")]={Wide(Text(item,"floorName")),Wide(Text(item,"layerName"))};
+                    floors[Text(item,"floorId")]={Wide(DisplayLanguage::Term(Text(item,"floorName"))),
+                        Wide(DisplayLanguage::Term(Text(item,"layerName")))};
             }
         } catch (...) { Note("floor-label-failed"); }
     }
@@ -138,6 +161,15 @@ inline std::wstring FloorName(const fs::path& root,const std::string& level,bool
 
 class Content {
     static constexpr size_t detailLimit=2*1024*1024, imageLimit=12*1024*1024;
+    // Foreground, next-page and current-target jobs share one bounded set of
+    // locks. A foreground request waiting for the same URL reuses its result.
+    static auto Acquire(const fs::path& file,std::stop_token token) {
+        static std::array<std::timed_mutex,32> gates;
+        std::unique_lock lock(gates[fs::hash_value(file)%gates.size()],std::defer_lock);
+        while (!token.stop_requested() && !lock.try_lock_for(std::chrono::milliseconds(50))) {}
+        Need(lock.owns_lock());
+        return lock;
+    }
     fs::path root, cache;
     struct Handle {
         HINTERNET h;
@@ -146,7 +178,7 @@ class Content {
     // Each transfer is bounded and cancellable between reads, on the content thread only.
     static std::string Fetch(const Address& url, std::stop_token stop, const std::string& id={}, int state=0) {
         const bool image=id.empty();
-        const auto until=GetTickCount64()+20000;
+        const auto until=GetTickCount64()+(url.preview?5000:20000);
         Handle session{WinHttpOpen(L"IMao",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr,nullptr,0)};
         Need(session.h && WinHttpSetTimeouts(session.h,2500,3000,3000,4000));
         Handle server{WinHttpConnect(session.h,Wide(url.host).c_str(),INTERNET_DEFAULT_HTTPS_PORT,0)};
@@ -167,7 +199,7 @@ class Content {
             wchar_t mime[256]{}; size=sizeof(mime);
             Need(WinHttpQueryHeaders(req.h,WINHTTP_QUERY_CONTENT_TYPE,nullptr,mime,&size,nullptr));
             const auto type=std::wstring(mime).substr(0,std::wstring(mime).find(L';'));
-            Need(type==L"image/png" || type==L"image/jpeg" || type==L"image/gif" || type==L"image/webp");
+            Need(type==L"image/webp" || (!url.preview && (type==L"image/png" || type==L"image/jpeg" || type==L"image/gif")));
         }
         std::string data;
         std::array<char,32768> buffer{};
@@ -175,7 +207,7 @@ class Content {
             DWORD n=0;
             Need(!stop.stop_requested() && GetTickCount64()<until && WinHttpReadData(req.h,buffer.data(),DWORD(buffer.size()),&n));
             if (n==0) break;
-            Need(data.size()+n<=(image?imageLimit:detailLimit));
+            Need(data.size()+n<=((image && !url.preview)?imageLimit:detailLimit));
             data.append(buffer.data(),n);
         }
         Need(!image || Signature(data));
@@ -192,11 +224,12 @@ class Content {
                 int floor=0;
                 auto result=std::from_chars(number.data(),number.data()+number.size(),floor);
                 if (result.ec==std::errc{} && result.ptr==number.data()+number.size() && floor>=-20 && floor<=20 && floor)
-                    label=L"第 "+std::to_wstring(std::abs(floor))+L" 层";
+                    label=Choose(L"第 ",L"Floor ")+std::to_wstring(std::abs(floor))+Choose(L" 层",L"");
             }
         }
         auto layer=(!level.empty() && level!="0") || !Text(p,"floorId").empty();
-        return (layer? L"分层区域 · "+(label.empty()?std::wstring{}:label+L" · "):std::wstring{})+L"攻略来源：库街区";
+        return (layer? Choose(L"分层区域 · ",L"Layered map · ")+(label.empty()?std::wstring{}:label+L" · "):std::wstring{})+
+            Choose(L"攻略来源：库街区",L"Source: KuroBBS");
     }
 
     // Discard unrelated point objects during parsing. The full state DOM can be many
@@ -213,12 +246,12 @@ class Content {
             if (depth==3) {
                 if (Text(node,"id")==id) {
                     selected=true;
-                    out.description=Wide(Text(node,"description"));
+                    out.OfficialText(Text(node,"description"));
                 }
                 return false;
             }
             if (depth==1 && selected) {
-                if (auto name=Text(node,"name"); !name.empty()) out.name=Wide(name);
+                if (auto name=Text(node,"name"); !name.empty()) out.OfficialName(name);
                 selected=false;
             }
             return depth!=1;
@@ -231,8 +264,8 @@ class Content {
         if (Text(data,"id")!=Text(p,"pointId") || Text(data,"stateId")!=Text(p,"stateId")) return false;
         if (!data.contains("content") || !data.at("content").is_object()) return false;
         const auto& content=data.at("content");
-        if (auto name=Text(data,"name"); !name.empty()) out.name=Wide(name);
-        out.description=Wide(Text(content,"description"));
+        if (auto name=Text(data,"name"); !name.empty()) out.OfficialName(name);
+        out.OfficialText(Text(content,"description"));
         out.pictures.clear();
         out.link.clear();
         if (content.contains("picturesUrl") && content.at("picturesUrl").is_array())
@@ -267,14 +300,14 @@ public:
     Content(fs::path map, fs::path directory, decltype(&Fetch) transport=Fetch)
         :root(std::move(map)),cache(std::move(directory)),download(transport) {}
     Detail Resolve(const Json& p, bool refresh, std::stop_token token,
-                   const std::function<void(const Detail&)>& initial) {
+                   const std::function<void(const Detail&)>& initial, bool prefetch=false) {
         Detail out;
         out.metadata=Metadata(p);
         if (Text(p,"stopKind")=="free") {
             out.name=Wide(Text(p,"localName"));
-            out.description=Text(p,"freeCategory")=="collectible" ? L"本地收集物自由点：完成后长期保留，可取消完成。"
-                : L"本地非收集物自由点：完成记录每日凌晨 04:00 刷新。";
-            out.status=L"本地自由点";
+            out.description=Text(p,"freeCategory")=="collectible" ? Choose(L"本地收集物自由点：完成后长期保留，可取消完成。",L"This custom collectible stays completed until you undo it.")
+                : Choose(L"本地非收集物自由点：完成记录每日凌晨 04:00 刷新。",L"This custom point resets every day at 04:00.");
+            out.status=Choose(L"本地自由点",L"Custom point");
             out.metadata=out.status;
             return out;
         }
@@ -287,44 +320,66 @@ public:
         out.source="https://www.kurobbs.com/mc/map/?state="+state+"&country="+Encode(Text(p,"countryId"))+
             "&typeId="+Encode(type)+"&pointId="+id;
         const auto file=cache/"details"/(state+"-"+id+".json");
+        // A cancelled offline lookup is still allowed to return local text.
+        std::unique_lock<std::timed_mutex> guard;
+        if (!token.stop_requested()) guard=Acquire(file,token);
         bool cached=false;
         try {
             auto entry=ReadJson(file,detailLimit+1024);
             auto age=CacheAge(Text(entry,"savedAt"));
             cached=age>=-300 && age!=INT64_MAX && entry.contains("response") && Parse(entry.at("response"),p,out);
-            if (!refresh && cached && age<86400) { out.status=L"已加载缓存攻略"; return out; }
+            if (!refresh && cached && age<86400) { out.status=Choose(L"已加载缓存攻略",L"Cached guide"); return out; }
         } catch (...) { Note("cache-detail-invalid"); }
-        if (!cached) {
+        if (!cached && !prefetch) {
             try { Local(p,out); } catch (...) { Note("local-guide-unavailable"); }
         }
-        out.status=refresh ? L"正在刷新攻略…" : L"本地说明已就绪，正在加载图文攻略…";
+        out.status=refresh ? Choose(L"正在刷新攻略…",L"Refreshing guide…") : Choose(L"本地说明已就绪，正在加载图文攻略…",L"Loading online guide…");
         initial(out);
         if (token.stop_requested()) return out;
         try {
             const auto bytes=download({"api.kurobbs.com","/map/core/position/getDetailOnline"},token,id,p.at("stateId").get<int>());
             auto response=Json::parse(bytes);
             Need(Parse(response,p,out));
-            out.status=L"攻略来源：库街区";
+            out.status=Choose(L"攻略来源：库街区",L"Source: KuroBBS");
             if (!token.stop_requested()) try {
                 WriteFileAtomic(file,Json{{"savedAt",NowUtc()},{"response",std::move(response)}}.dump());
-            } catch (...) { out.status=L"攻略已加载，缓存暂不可写"; Note("guide-cache-write-failed"); }
+            } catch (...) { out.status=Choose(L"攻略已加载，缓存暂不可写",L"Guide loaded. Could not cache."); Note("guide-cache-write-failed"); }
         } catch (...) {
             if (!token.stop_requested()) Note("online-detail-unavailable");
-            out.status=cached?L"暂时无法更新，正在显示缓存攻略":L"暂时无法加载在线攻略，正在显示本地说明";
+            out.status=cached?Choose(L"暂时无法更新，正在显示缓存攻略",L"Offline. Showing cached guide."):Choose(L"暂时无法加载在线攻略，正在显示本地说明",L"Offline. Showing local notes.");
         }
         return out;
     }
-    fs::path Image(const std::string& url, std::stop_token token) {
-        const auto address=Https(url,true);
+    struct Picture { fs::path file; bool preview=false; };
+    static bool Cached(const fs::path& file) {
+        return fs::is_regular_file(file) && fs::file_size(file)>0 && fs::file_size(file)<=imageLimit &&
+            fs::file_time_type::clock::now()-fs::last_write_time(file)<std::chrono::days(30);
+    }
+    fs::path Image(const std::string& url, std::stop_token token, bool preview=false) {
+        auto address=Https(url,true);
         Need(address.has_value());
+        address->preview=preview;
         const auto file=cache/"images"/HashName(url);
-        if (fs::is_regular_file(file) && fs::file_size(file)>0 && fs::file_size(file)<=imageLimit &&
-            fs::file_time_type::clock::now()-fs::last_write_time(file)<std::chrono::days(30)) return file;
+        auto guard=Acquire(file,token);
+        if (Cached(file)) return file;
         const auto bytes=download(*address,token,{},0);
-        Need(!token.stop_requested());
+        Need(!token.stop_requested() && Signature(bytes) && bytes.size()<=imageLimit);
+        if (preview) Need(bytes.size()<=detailLimit && bytes.starts_with("RIFF") && bytes.substr(8,4)=="WEBP");
         WriteFileAtomic(file,bytes);
         try { Trim(file.parent_path()); } catch (...) { Note("image-cache-prune-failed"); }
         return file;
+    }
+    void Prefetch(const std::string& url,std::stop_token token) {
+        const auto preview=PreviewUrl(url);
+        if (!preview.empty() && !Cached(cache/"images"/HashName(url))) Image(preview,token,true);
+    }
+    Picture Preview(const std::string& url,std::stop_token token) {
+        const auto preview=PreviewUrl(url);
+        if (!preview.empty() && !Cached(cache/"images"/HashName(url))) {
+            try { return {Image(preview,token,true),true}; }
+            catch (...) { if (token.stop_requested()) throw; Note("thumbnail-unavailable"); }
+        }
+        return {Image(url,token)};
     }
 };
 } // namespace guide

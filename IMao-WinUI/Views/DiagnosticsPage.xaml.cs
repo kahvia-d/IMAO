@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Models;
 using IMao_WinUI.Services;
 using IMao_WinUI.ViewModels;
@@ -55,7 +56,7 @@ public sealed partial class DiagnosticsPage : Page
         }
         UpdateStatus(coreHost.Status);
         try { await coreHost.EnsureStartedAsync(); }
-        catch (Exception error) { captureError = "连接失败：" + error.Message; }
+        catch (Exception error) { captureError = UiText.Get("连接失败：") + error.Message; }
         UpdateStatus(coreHost.Status);
     }
 
@@ -86,8 +87,8 @@ public sealed partial class DiagnosticsPage : Page
         if (!DesktopPageActivity.Active || DiagnosticsContent.Visibility != Visibility.Visible) return;
         Diagnostics_StatusTitle.Text = status.DisplayState;
         Diagnostics_StatusDetail.Text = status.Message;
-        Diagnostics_CoreVersion.Text = $"CoreHost：{status.CoreVersion} · 协议 v1";
-        Diagnostics_OcrBackend.Text = status.OcrBackend?.DisplayText ?? "OCR：等待核心报告实际后端";
+        Diagnostics_CoreVersion.Text = UiText.Format($"CoreHost：{status.CoreVersion} · 协议 v1");
+        Diagnostics_OcrBackend.Text = status.OcrBackend?.DisplayText ?? UiText.Get("OCR：等待核心报告实际后端");
         Diagnostics_Status.Severity = status.CoreState switch
         {
             "faulted" => InfoBarSeverity.Error,
@@ -119,40 +120,40 @@ public sealed partial class DiagnosticsPage : Page
         string detail;
         if (!available || !supported)
         {
-            title = "采集暂不可用";
+            title = UiText.Get("采集暂不可用");
             detail = coreHost.IsConnected && capture is null
-                ? "当前核心未提供短时完整采集状态，请检查程序版本。"
-                : "核心未连接或状态不可用，无法确认采集是否仍在进行。";
+                ? UiText.Get("当前核心未提供短时完整采集状态，请检查程序版本。")
+                : UiText.Get("核心未连接或状态不可用，无法确认采集是否仍在进行。");
         }
         else
         {
             long remainingSeconds = (long)Math.Ceiling(Math.Max(0.0, (double)capture!.DurationMs - (capture.CaptureElapsedMs ?? capture.ElapsedMs)) / 1000);
             title = capture.State switch
             {
-                "recording" => $"正在采集 · 剩余 {remainingSeconds / 60:00}:{remainingSeconds % 60:00}",
-                "draining" => "正在保存，请稍候",
-                "completed" when capture.MissingImages > 0 => "采集结束，部分画面未保存",
-                "completed" => "采集已完成",
-                "failed" => "采集失败",
-                _ => "尚未开始采集"
+                "recording" => UiText.Format($"正在采集 · 剩余 {remainingSeconds / 60:00}:{remainingSeconds % 60:00}"),
+                "draining" => UiText.Get("正在保存，请稍候"),
+                "completed" when capture.MissingImages > 0 => UiText.Get("采集结束，部分画面未保存"),
+                "completed" => UiText.Get("采集已完成"),
+                "failed" => UiText.Get("采集失败"),
+                _ => UiText.Get("尚未开始采集")
             };
-            detail = capture.State == "idle" ? "点击开始后，在游戏中重现问题。"
-                : $"已保存 {capture.SavedImages} 张画面，占用 {capture.DiskBytes / (1024.0 * 1024):F0} MB；接收期间未保存 {capture.MissingImages} 张。";
-            if (capture.State == "draining") detail += " 保存完成后再发送整个采集文件夹。";
-            if (capture.State == "completed") detail += " 请发送整个采集文件夹。";
+            detail = capture.State == "idle" ? UiText.Get("点击开始后，在游戏中重现问题。")
+                : UiText.Format($"已保存 {capture.SavedImages} 张画面，占用 {capture.DiskBytes / (1024.0 * 1024):F0} MB；接收期间未保存 {capture.MissingImages} 张。");
+            if (capture.State == "draining") detail += UiText.Get(" 保存完成后再发送整个采集文件夹。");
+            if (capture.State == "completed") detail += UiText.Get(" 请发送整个采集文件夹。");
             if (capture.State != "idle" && capture.CaptureElapsedMs is long recordedMs)
-                detail += $" 已记录 {recordedMs / 1000.0:F1} 秒，待保存数据峰值 {capture.PeakQueuedBytes / (1024.0 * 1024):F0} MB。";
+                detail += UiText.Format($" 已记录 {recordedMs / 1000.0:F1} 秒，待保存数据峰值 {capture.PeakQueuedBytes / (1024.0 * 1024):F0} MB。");
             if (!string.IsNullOrWhiteSpace(capture.Error))
             {
                 if (capture.Error == "bounded evidence queue capacity exceeded")
-                    detail += " 保存速度暂时跟不上采集速度，待保存数据已达上限。";
-                detail += $" 已在 {(capture.CaptureElapsedMs ?? capture.ElapsedMs) / 1000.0:F1} 秒处停止接收，之后的画面未采集，不计入上述张数。已保存内容仍可用于排查。详情：{capture.Error}";
+                    detail += UiText.Get(" 保存速度暂时跟不上采集速度，待保存数据已达上限。");
+                detail += UiText.Format($" 已在 {(capture.CaptureElapsedMs ?? capture.ElapsedMs) / 1000.0:F1} 秒处停止接收，之后的画面未采集，不计入上述张数。已保存内容仍可用于排查。详情：{capture.Error}");
             }
             Diagnostics_CaptureStatus.Severity = capture.State == "failed" ? InfoBarSeverity.Error
                 : capture.MissingImages > 0 ? InfoBarSeverity.Warning
                 : capture.State == "completed" ? InfoBarSeverity.Success : InfoBarSeverity.Informational;
         }
-        if (busy && available) detail += " 正在等待核心确认操作。";
+        if (busy && available) detail += UiText.Get(" 正在等待核心确认操作。");
         if (!string.IsNullOrWhiteSpace(captureError))
         {
             detail += " " + captureError;
@@ -176,7 +177,7 @@ public sealed partial class DiagnosticsPage : Page
         catch (Exception error)
         {
             awaitingCaptureStatus = false;
-            captureError = (enabled ? "未能开始采集：" : "未能停止采集：") + error.Message;
+            captureError = (enabled ? UiText.Get("未能开始采集：") : UiText.Get("未能停止采集：")) + error.Message;
         }
         finally
         {
@@ -191,12 +192,12 @@ public sealed partial class DiagnosticsPage : Page
         {
             string directory = coreHost.LastDiagnosticCaptureDirectory;
             if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
-                throw new DirectoryNotFoundException("采集文件夹不存在或已被移走");
+                throw new DirectoryNotFoundException(UiText.Get("采集文件夹不存在或已被移走"));
             Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true, Verb = "open" });
         }
         catch (Exception error)
         {
-            captureError = "无法打开采集文件夹：" + error.Message;
+            captureError = UiText.Get("无法打开采集文件夹：") + error.Message;
             UpdateCaptureStatus(coreHost.Status);
         }
     }
@@ -225,7 +226,7 @@ public sealed partial class DiagnosticsPage : Page
     {
         CoreRuntimeStatus status = coreHost.Status;
         DataPackage package = new();
-        package.SetText($"IMao Core {status.CoreVersion}\n状态：{status.DisplayState}\n游戏界面：{status.GameState}\n定位：{status.Localization} {status.Quality}\n小地图标记：{status.MinimapMarkers}\n大地图标记：{status.MapMarkers}\n说明：{status.Message}\n日志：{coreHost.LogDirectory}");
+        package.SetText(UiText.Format($"IMao Core {status.CoreVersion}\n状态：{status.DisplayState}\n游戏界面：{status.GameState}\n定位：{status.Localization} {status.Quality}\n小地图标记：{status.MinimapMarkers}\n大地图标记：{status.MapMarkers}\n说明：{status.Message}\n日志：{coreHost.LogDirectory}"));
         Clipboard.SetContent(package);
     }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include "RoutePlanStore.h"
 #include "RouteCollections.h"
 #include <cstdint>
@@ -17,7 +18,7 @@ inline std::filesystem::path Utf8Path(const std::string& value) {
     if (value.empty()) return {};
     const auto length = static_cast<int>(value.size());
     const int wide = MultiByteToWideChar(CP_UTF8, 0, value.data(), length, nullptr, 0);
-    if (wide <= 0) throw std::invalid_argument("文件路径无法识别");
+    if (wide <= 0) throw std::invalid_argument(DisplayLanguage::Choose("文件路径无法识别", "Unknown path"));
     std::wstring text(static_cast<std::size_t>(wide), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, value.data(), length, text.data(), wide);
     return std::filesystem::path(text);
@@ -55,15 +56,15 @@ public:
     };
 
     static std::string Write(bool collection, const std::string& collectionName, const std::vector<Plan>& plans) {
-        if (plans.empty()) throw std::invalid_argument("路线包里没有路线");
-        if (plans.size() > MaxRoutes) throw std::invalid_argument("一次最多导出 500 条路线");
+        if (plans.empty()) throw std::invalid_argument(DisplayLanguage::Choose("路线包里没有路线", "Empty route pack"));
+        if (plans.size() > MaxRoutes) throw std::invalid_argument(DisplayLanguage::Choose("一次最多导出 500 条路线", "Export up to 500 routes at a time"));
         Json routes = Json::array();
         for (const auto& plan : plans) routes.push_back(RoutePlanStore::Document(plan));
         Json document = {{"formatVersion", FormatVersion}, {"app", App},
             {"kind", collection ? "collection" : "routes"}, {"routes", std::move(routes)}};
         if (collection) {
             const auto name = RouteCollections::TrimName(collectionName);
-            if (!RouteCollections::IsValidName(name)) throw std::invalid_argument("合集名字无法写进路线包");
+            if (!RouteCollections::IsValidName(name)) throw std::invalid_argument(DisplayLanguage::Choose("合集名字无法写进路线包", "Cannot write collection name"));
             document["collection"] = {{"name", name}};
         }
         return document.dump(2);
@@ -74,18 +75,18 @@ public:
         try {
             document = Json::parse(text);
         } catch (const Json::exception&) {
-            throw std::invalid_argument("这不是 IMao 路线包");
+            throw std::invalid_argument(DisplayLanguage::Choose("这不是 IMao 路线包", "Invalid IMao route pack"));
         }
-        if (!document.is_object()) throw std::invalid_argument("这不是 IMao 路线包");
+        if (!document.is_object()) throw std::invalid_argument(DisplayLanguage::Choose("这不是 IMao 路线包", "Invalid IMao route pack"));
         // A newer bundle is not guessed at, exactly like a newer route file: the version is how the
         // format says it changed, so ignoring it is how a field gets silently dropped.
         if (document.value("formatVersion", 0) != 1 && document.value("formatVersion", 0) != FormatVersion)
-            throw std::invalid_argument("路线包的版本不受支持，请用更新的 IMao 打开");
+            throw std::invalid_argument(DisplayLanguage::Choose("路线包的版本不受支持，请用更新的 IMao 打开", "Open this pack with a newer version of IMao"));
         const auto kind = document.value("kind", std::string{});
-        if (kind != "routes" && kind != "collection") throw std::invalid_argument("路线包的类型无法识别");
+        if (kind != "routes" && kind != "collection") throw std::invalid_argument(DisplayLanguage::Choose("路线包的类型无法识别", "Unknown route pack type"));
         if (!document.contains("routes") || !document.at("routes").is_array() || document.at("routes").empty())
-            throw std::invalid_argument("路线包里没有路线");
-        if (document.at("routes").size() > MaxRoutes) throw std::invalid_argument("路线包里的路线太多");
+            throw std::invalid_argument(DisplayLanguage::Choose("路线包里没有路线", "Empty route pack"));
+        if (document.at("routes").size() > MaxRoutes) throw std::invalid_argument(DisplayLanguage::Choose("路线包里的路线太多", "Too many routes"));
         Contents contents;
         contents.collection = kind == "collection";
         if (contents.collection) {
@@ -95,7 +96,7 @@ public:
             // A collection bundle without a usable name cannot be imported as a collection: the name
             // is the only thing that identifies it to the player.
             if (!RouteCollections::IsValidName(contents.collectionName))
-                throw std::invalid_argument("路线包里没有可用的合集名字");
+                throw std::invalid_argument(DisplayLanguage::Choose("路线包里没有可用的合集名字", "Missing collection name"));
         }
         for (const auto& entry : document.at("routes")) contents.routes.push_back(entry);
         return contents;
@@ -103,14 +104,14 @@ public:
 
     static Contents Load(const std::filesystem::path& path) {
         std::error_code error;
-        if (!std::filesystem::is_regular_file(path, error)) throw std::invalid_argument("找不到这个路线包文件");
-        if (std::filesystem::file_size(path, error) > MaxBytes) throw std::invalid_argument("路线包太大了，可能不是 IMao 的路线包");
+        if (!std::filesystem::is_regular_file(path, error)) throw std::invalid_argument(DisplayLanguage::Choose("找不到这个路线包文件", "Route pack not found"));
+        if (std::filesystem::file_size(path, error) > MaxBytes) throw std::invalid_argument(DisplayLanguage::Choose("路线包太大了，可能不是 IMao 的路线包", "Route pack too large. Check the file."));
         std::ifstream input(path, std::ios::binary);
-        if (!input) throw std::invalid_argument("无法读取这个路线包文件");
+        if (!input) throw std::invalid_argument(DisplayLanguage::Choose("无法读取这个路线包文件", "Could not read route pack"));
         return Read(std::string(std::istreambuf_iterator<char>(input), {}));
     }
     static void Save(const std::filesystem::path& path, const std::string& text) {
-        if (path.empty()) throw std::invalid_argument("请先选择要保存的位置");
+        if (path.empty()) throw std::invalid_argument(DisplayLanguage::Choose("请先选择要保存的位置", "Choose a save location"));
         WriteTextAtomically(path, text);
     }
 };

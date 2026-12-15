@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include <atomic>
 
 // Diagnostic only. The overlay's cost has been measured as a whole (about 26 fps with a long tail of
@@ -60,18 +61,18 @@ inline int Set(int value) {
 
 inline const char* Describe(int value) {
     switch (value & kAll) {
-    case 0: return "正常（全部开启）";
-    case kCapture: return "关闭画面采集";
-    case kGameStateDetection: return "关闭游戏状态检测";
-    case kLocalization: return "关闭定位";
-    case kOverlayRender: return "关闭覆盖层绘制";
-    case kOverlayClear: return "关闭覆盖层整屏清屏";
-    case kWindowSync: return "关闭窗口几何同步";
-    case kOverlayComposition: return "改用 DirectComposition 呈现";
-    case kForceFullReadback: return "强制整帧回读（回退/对照）";
-    case kForceFullOverlay: return "强制整屏覆盖层（对照/回滚）";
-    case kMarkerMouseHook: return "停用标记鼠标钩子（诊断）";
-    default: return "自定义组合";
+    case 0: return DisplayLanguage::Choose("正常（全部开启）", "Normal (all enabled)");
+    case kCapture: return DisplayLanguage::Choose("关闭画面采集", "Capture off");
+    case kGameStateDetection: return DisplayLanguage::Choose("关闭游戏状态检测", "Game state detection off");
+    case kLocalization: return DisplayLanguage::Choose("关闭定位", "Tracking off");
+    case kOverlayRender: return DisplayLanguage::Choose("关闭覆盖层绘制", "Overlay off");
+    case kOverlayClear: return DisplayLanguage::Choose("关闭覆盖层整屏清屏", "Full overlay clearing off");
+    case kWindowSync: return DisplayLanguage::Choose("关闭窗口几何同步", "Window sync off");
+    case kOverlayComposition: return DisplayLanguage::Choose("改用 DirectComposition 呈现", "DirectComposition");
+    case kForceFullReadback: return DisplayLanguage::Choose("强制整帧回读（回退/对照）", "Full frame readback");
+    case kForceFullOverlay: return DisplayLanguage::Choose("强制整屏覆盖层（对照/回滚）", "Full screen overlay");
+    case kMarkerMouseHook: return DisplayLanguage::Choose("停用标记鼠标钩子（诊断）", "Marker mouse hook off");
+    default: return DisplayLanguage::Choose("自定义组合", "Custom");
     }
 }
 

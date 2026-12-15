@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
@@ -12,7 +13,7 @@ internal sealed class RouteGamepadInputHost : IDisposable
     public RouteGamepadInputHost(IntPtr game)
     {
         if (!GetWindowRect(game, out var bounds)) throw new Win32Exception();
-        Handle = CreateWindowEx(0x00080080, "STATIC", "IMao 路线手柄输入", 0x80000000,
+        Handle = CreateWindowEx(0x00080080, "STATIC", UiText.Get("IMao 路线手柄输入"), 0x80000000,
             bounds.Left + 12, bounds.Top + 12, 1, 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         if (Handle == IntPtr.Zero) throw new Win32Exception();
         if (!SetLayeredWindowAttributes(Handle, 0, 1, 2)) { Dispose(); throw new Win32Exception(); }

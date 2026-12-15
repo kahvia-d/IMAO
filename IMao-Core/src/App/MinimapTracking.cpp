@@ -1,3 +1,4 @@
+#include "../Runtime/UiLanguage.h"
 #include "MinimapPass.h"
 #include "../Runtime/RuntimeStatus.h"
 #include "../ImguiDraw/Items/DrawItemOnMinMap.h"
@@ -17,9 +18,9 @@ bool App::MinimapPass::RecoverPosition() {
     // terrain check before prompting the user to open the map.
     const bool acquiringRegion = now - *app.coordinateRecoveryStartedAt < std::chrono::milliseconds(1500);
     RuntimeStatus::SetLocalizationHint(
-        app.coordinateTrust.HasScene() || acquiringRegion ? std::string{} : "请打开一次大地图以确定所在区域");
+        app.coordinateTrust.HasScene() || acquiringRegion ? std::string{} : DisplayLanguage::Choose("请打开一次大地图以确定所在区域", "Open the map once to identify the region"));
     if (!minimapFeaturesReady) {
-        RuntimeStatus::SetLocalization("recovering", {}, "小地图特征不足，等待清晰画面");
+        RuntimeStatus::SetLocalization("recovering", {}, DisplayLanguage::Choose("小地图特征不足，等待清晰画面", "Waiting for clearer minimap features"));
     }
     if (ConsumeGlobalResult() || TryRegionHint()) return true;
     const auto resume = TryResumeHint();
@@ -29,14 +30,14 @@ bool App::MinimapPass::RecoverPosition() {
         // replace the lock. That pending confirmation is not a reason to
         // remove the already trusted markers.
         if (HasDisplayLock()) {
-            ReportHeldPosition("正在复核候选位置，使用上次可信定位");
+            ReportHeldPosition(DisplayLanguage::Choose("正在复核候选位置，使用上次可信定位", "Checking candidates. Using last confirmed position"));
             return true;
         }
         return false;
     }
     SubmitRecovery();
     if (HasDisplayLock()) {
-        ReportHeldPosition("正在使用上次可信定位");
+        ReportHeldPosition(DisplayLanguage::Choose("正在使用上次可信定位", "Using last confirmed position"));
         return true;
     }
     if (app.coordinateRecovery.ShouldHideMarkers(now)) {
@@ -118,7 +119,7 @@ App::MinimapPass::Resume App::MinimapPass::TryResumeHint() {
     }
     const bool awaiting = app.minimapResumePolicy.AwaitingConfirmation();
     RuntimeStatus::SetLocalization("recovering", {},
-        supported ? "小地图候选位置等待下一帧几何确认" : "小地图最近位置校验失败，正在尝试其他区域线索");
+        supported ? DisplayLanguage::Choose("小地图候选位置等待下一帧几何确认", "Waiting for next frame to confirm position") : DisplayLanguage::Choose("小地图最近位置校验失败，正在尝试其他区域线索", "Recent position unconfirmed. Checking other regions"));
     return awaiting ? Resume::Pending : Resume::Miss;
 }
 
@@ -166,7 +167,7 @@ bool App::MinimapPass::TrackPosition() {
         // The readout can only refresh the position once the region is known, so a stall in an
         // unnamed region is the same "open the big map" situation as a recovery there.
         RuntimeStatus::SetLocalizationHint(
-            app.coordinateTrust.HasScene() ? std::string{} : "请打开一次大地图以确定所在区域");
+            app.coordinateTrust.HasScene() ? std::string{} : DisplayLanguage::Choose("请打开一次大地图以确定所在区域", "Open the map once to identify the region"));
         SubmitReadout(true);
     }
     if (!minimapFeaturesReady) {
@@ -175,7 +176,7 @@ bool App::MinimapPass::TrackPosition() {
     }
     if (app.coordinateRecovery.State() == CoordinateLockState::Uninitialized ||
         app.coordinateRecovery.State() == CoordinateLockState::Hidden || app.playerCurrentSceneId == 0) {
-        if (!minimapFeaturesReady) RuntimeStatus::SetLocalization("recovering", {}, "小地图特征不足，等待清晰画面");
+        if (!minimapFeaturesReady) RuntimeStatus::SetLocalization("recovering", {}, DisplayLanguage::Choose("小地图特征不足，等待清晰画面", "Waiting for clearer minimap features"));
         return false;
     }
     if (!minimapFeaturesReady) return HoldFeatureless();
@@ -209,7 +210,7 @@ void App::MinimapPass::ObserveContinuityLoss() {
 bool App::MinimapPass::HoldFeatureless() {
     ObserveContinuityLoss();
     if (HasDisplayLock()) {
-        ReportHeldPosition("小地图特征不足，使用上次可信定位");
+        ReportHeldPosition(DisplayLanguage::Choose("小地图特征不足，使用上次可信定位", "Too few features. Using last confirmed position"));
         return true;
     }
     if (app.coordinateRecovery.ShouldHideMarkers(now)) {
@@ -330,7 +331,7 @@ bool App::MinimapPass::HandleTrackingLoss() {
         if (HasDisplayLock()) {
             Diagnostics::Record("minimap-continuity",
                 "action=hold-trusted previous=" + std::string(CoordinateRecoveryController::StateName(previousState)));
-            ReportHeldPosition("小地图短暂失配，使用上次可信定位");
+            ReportHeldPosition(DisplayLanguage::Choose("小地图短暂失配，使用上次可信定位", "Temporary mismatch. Using last confirmed position"));
             return true;
         }
         return false;
@@ -339,7 +340,7 @@ bool App::MinimapPass::HandleTrackingLoss() {
     if (HasDisplayLock()) {
         const int ageMs = app.coordinateRecovery.TrustedAgeMilliseconds(now);
         Diagnostics::Record("minimap-continuity", "action=hold-trusted-recovering ageMs=" + std::to_string(ageMs));
-        RuntimeStatus::SetLocalization("stale", "last-trusted", "小地图正在恢复，使用上次可信定位");
+        RuntimeStatus::SetLocalization("stale", "last-trusted", DisplayLanguage::Choose("小地图正在恢复，使用上次可信定位", "Recovering. Using last confirmed position"));
         RuntimeStatus::SetLastGoodAgeMilliseconds(ageMs);
         return true;
     }
@@ -367,6 +368,6 @@ void App::MinimapPass::StartTrackingRecovery() {
     Notification::AddInfo(
         NotificationDatas("Visual tracking paused; keeping the last trusted markers while recovering.", 3));
     Diagnostics::Record("coordinate-recovery", "reason=three-local-tracking-failures mode=global");
-    ReportHeldPosition("小地图正在恢复，保留上次可信标记");
+    ReportHeldPosition(DisplayLanguage::Choose("小地图正在恢复，保留上次可信标记", "Recovering. Keeping last confirmed markers"));
     SubmitRecovery();
 }

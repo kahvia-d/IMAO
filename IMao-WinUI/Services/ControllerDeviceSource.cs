@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Models;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -48,10 +49,10 @@ internal sealed class ControllerDeviceSource : IGamepadDeviceSource
             SdlNative.SetHint("SDL_JOYSTICK_HIDAPI_PS4_RUMBLE", "0");
             SdlNative.SetHint("SDL_JOYSTICK_HIDAPI_PS5_RUMBLE", "0");
             initialized = SdlNative.InitSubSystem(0x2000);
-            if (!initialized) Diagnostic = "原生 PS 手柄初始化失败：" + SdlNative.Error;
+            if (!initialized) Diagnostic = UiText.Get("原生 PS 手柄初始化失败：") + SdlNative.Error;
         }
         catch (Exception e) when (e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException or FileLoadException)
-        { Diagnostic = "原生 PS 手柄组件无法加载，Xbox 输入仍可使用：" + e.GetType().Name; }
+        { Diagnostic = UiText.Get("原生 PS 手柄组件无法加载，Xbox 输入仍可使用：") + e.GetType().Name; }
     }
 
     public IReadOnlyList<GamepadDeviceInfo> GetDevices()
@@ -82,7 +83,7 @@ internal sealed class ControllerDeviceSource : IGamepadDeviceSource
                 seen.Add(instance);
                 if (ps.Values.Any(d => d.Instance == instance && d.Controller != IntPtr.Zero)) continue;
                 string path = Marshal.PtrToStringUTF8(SdlNative.GetGamepadPathForId(instance)) ?? "";
-                if (path.Length == 0) { Diagnostic = "PS 手柄未提供稳定设备路径，暂不自动接管"; continue; }
+                if (path.Length == 0) { Diagnostic = UiText.Get("PS 手柄未提供稳定设备路径，暂不自动接管"); continue; }
                 string id = "ps:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path))).ToLowerInvariant();
                 if (!ps.TryGetValue(id, out var device))
                 {
@@ -92,7 +93,7 @@ internal sealed class ControllerDeviceSource : IGamepadDeviceSource
                 }
                 if (device.Controller != IntPtr.Zero) SdlNative.CloseGamepad(device.Controller);
                 device.Controller = SdlNative.OpenGamepad(instance); device.Instance = instance;
-                if (device.Controller == IntPtr.Zero) Diagnostic = "无法读取 PS 手柄：" + SdlNative.Error;
+                if (device.Controller == IntPtr.Zero) Diagnostic = UiText.Get("无法读取 PS 手柄：") + SdlNative.Error;
             }
             foreach (var device in ps.Values.Where(d => d.Controller != IntPtr.Zero && !seen.Contains(d.Instance)))
             { SdlNative.CloseGamepad(device.Controller); device.Controller = IntPtr.Zero; }
@@ -144,7 +145,7 @@ internal static class SdlNative
             installed = true;
         }
     }
-    public static string Error => Marshal.PtrToStringUTF8(GetError()) ?? "未知错误";
+    public static string Error => Marshal.PtrToStringUTF8(GetError()) ?? UiText.Get("未知错误");
     [DllImport(Library, EntryPoint = "SDL_SetHintWithPriority", CallingConvention = CallingConvention.Cdecl)]
     [return: MarshalAs(UnmanagedType.I1)] public static extern bool SetHint([MarshalAs(UnmanagedType.LPUTF8Str)] string name, [MarshalAs(UnmanagedType.LPUTF8Str)] string value, int priority = 2);
     [DllImport(Library, EntryPoint = "SDL_InitSubSystem", CallingConvention = CallingConvention.Cdecl)]

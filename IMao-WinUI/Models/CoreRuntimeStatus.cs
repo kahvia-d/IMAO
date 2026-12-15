@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using System.Text.Json.Serialization;
 
 namespace IMao_WinUI.Models;
@@ -35,7 +36,7 @@ public sealed class CoreRuntimeStatus
     public string Quality { get; init; } = string.Empty;
 
     [JsonPropertyName("message")]
-    public string Message { get; init; } = "正在连接核心";
+    public string Message { get; init; } = UiText.Get("正在连接核心");
 
     [JsonPropertyName("minimapMarkers")]
     public int MinimapMarkers { get; init; }
@@ -76,16 +77,16 @@ public sealed class CoreRuntimeStatus
 
     public string DisplayState => CoreState switch
     {
-        "connecting" => "正在连接核心",
-        "ready" => "核心已就绪",
-        "waitingForGame" => "等待游戏窗口",
-        "startingOverlay" => "正在启动叠加层",
-        "loading" => "正在加载资源",
-        "running" => "正在运行",
-        "recovering" => "正在恢复定位",
-        "stopping" => "正在停止",
-        "stopped" => "核心已停止",
-        "faulted" => "核心故障",
+        "connecting" => UiText.Get("正在连接核心"),
+        "ready" => UiText.Get("核心已就绪"),
+        "waitingForGame" => UiText.Get("等待游戏窗口"),
+        "startingOverlay" => UiText.Get("正在启动叠加层"),
+        "loading" => UiText.Get("正在加载资源"),
+        "running" => UiText.Get("正在运行"),
+        "recovering" => UiText.Get("正在恢复定位"),
+        "stopping" => UiText.Get("正在停止"),
+        "stopped" => UiText.Get("核心已停止"),
+        "faulted" => UiText.Get("核心故障"),
         _ => CoreState
     };
 }
@@ -103,9 +104,9 @@ public sealed class OcrBackendStatus
 
     public string DisplayText => Backend switch
     {
-        "waiting" => "坐标识别：等待初始化",
-        "failed" => $"坐标识别：不可用 · {Fallback}",
-        _ => Requested == "cloud" ? "坐标识别：云游戏增强（就绪）" : "坐标识别：默认通用（就绪）"
+        "waiting" => UiText.Get("坐标识别：等待初始化"),
+        "failed" => UiText.Format($"坐标识别：不可用 · {Fallback}"),
+        _ => Requested == "cloud" ? UiText.Get("坐标识别：云游戏增强（就绪）") : UiText.Get("坐标识别：默认通用（就绪）")
     };
 }
 

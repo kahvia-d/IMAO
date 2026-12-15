@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using System.Runtime.InteropServices;
 using IMao_WinUI.Helpers;
 using Microsoft.UI.Windowing;
@@ -57,7 +58,7 @@ internal sealed class MainWindowTray : IDisposable
     internal void ExplainRetention(string reason)
     {
         if (hiddenContent == null) return;
-        data.Tip = "IMao · 普通托盘 · " + reason;
+        data.Tip = UiText.Get("IMao · 普通托盘 · ") + reason;
         EnsureIcon();
     }
 
@@ -146,8 +147,8 @@ internal sealed class MainWindowTray : IDisposable
         uint choice;
         try
         {
-            AppendMenu(menu, 0, 1, "打开 IMao");
-            AppendMenu(menu, 0, 2, "完全退出");
+            AppendMenu(menu, 0, 1, UiText.Get("打开 IMao"));
+            AppendMenu(menu, 0, 2, UiText.Get("完全退出"));
             SetForegroundWindow(data.Window);
             choice = TrackPopupMenu(menu, 0x102, x, y, 0, data.Window, 0); // TPM_RETURNCMD | TPM_RIGHTBUTTON
             PostMessage(data.Window, 0, 0, 0);

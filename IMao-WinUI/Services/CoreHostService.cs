@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using CommunityToolkit.Mvvm.ComponentModel;
 using IMao_WinUI.Models;
 using IMao_WinUI.Helpers;
@@ -66,7 +67,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            ReportUserError("无法保存坐标识别模式：" + error.Message);
+            ReportUserError(UiText.Get("无法保存坐标识别模式：") + error.Message);
             return false;
         }
     }
@@ -154,7 +155,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         await lifecycleLock.WaitAsync(ct);
         try
         {
-            if (active is not null || disposed) throw new InvalidOperationException("已有核心连接");
+            if (active is not null || disposed) throw new InvalidOperationException(UiText.Get("已有核心连接"));
             var guard = Process.GetProcessById(pid);
             string channel = services ? "Services" : "Resume";
             var pipe = new NamedPipeClientStream(".", $"IMao.{channel}.{pid}.{ticket:B}",
@@ -163,10 +164,10 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
             {
                 _ = guard.Handle;
                 if (!string.Equals(guard.MainModule?.FileName, Path.Combine(hostDirectory, "IMao-CoreHost.exe"),
-                    StringComparison.OrdinalIgnoreCase)) throw new IOException("后台核心来源不匹配");
+                    StringComparison.OrdinalIgnoreCase)) throw new IOException(UiText.Get("后台核心来源不匹配"));
                 await pipe.ConnectAsync(5000, ct);
                 if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var server) || server != pid || guard.HasExited)
-                    throw new IOException("后台核心身份验证失败");
+                    throw new IOException(UiText.Get("后台核心身份验证失败"));
             }
             catch { guard.Dispose(); pipe.Dispose(); throw; }
             serviceClient = services;
@@ -178,7 +179,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
             session.Writer = new StreamWriter(pipe, new UTF8Encoding(false), 64 * 1024, leaveOpen: true);
             IsConnected = true;
             session.ReaderTask = ReadEventsAsync(session);
-            if (!services && !await SendLockedAsync(session, "resume", null, ct)) throw new IOException("后台核心拒绝恢复");
+            if (!services && !await SendLockedAsync(session, "resume", null, ct)) throw new IOException(UiText.Get("后台核心拒绝恢复"));
         }
         finally { lifecycleLock.Release(); }
     }
@@ -194,7 +195,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                 {
                     ["action"] = action, ["seconds"] = seconds, ["cloud"] = SelectedCaptureTarget is not null
                 }, CancellationToken.None))
-                throw new IOException("无法控制性能采集，请确认识别核心已连接");
+                throw new IOException(UiText.Get("无法控制性能采集，请确认识别核心已连接"));
         }
         finally { lifecycleLock.Release(); }
     }
@@ -206,7 +207,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         {
             if (!serviceClient || active is not { } session || !IsConnected ||
                 !await SendLockedAsync(session, command, fields, ct))
-                throw new IOException("后台服务命令未完成");
+                throw new IOException(UiText.Get("后台服务命令未完成"));
         }
         finally { lifecycleLock.Release(); }
     }
@@ -250,9 +251,9 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         // The companion borrows this exact session. It never launches a replacement.
         if (serviceClient) return null;
         await CloseLockedAsync();
-        SetConnectionState("connecting", "正在启动 CoreHost");
+        SetConnectionState("connecting", UiText.Get("正在启动 CoreHost"));
         string path = Path.Combine(hostDirectory, "IMao-CoreHost.exe");
-        if (!File.Exists(path)) { SetFault($"找不到 CoreHost：{path}"); return null; }
+        if (!File.Exists(path)) { SetFault(UiText.Format($"找不到 CoreHost：{path}")); return null; }
         string pipeName = $"IMao.CoreHost.{Environment.ProcessId}.{Guid.NewGuid():N}";
         var session = new Session
         {
@@ -280,7 +281,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         active = session;
         try
         {
-            if (!session.Process.Start()) throw new IOException("无法启动 CoreHost");
+            if (!session.Process.Start()) throw new IOException(UiText.Get("无法启动 CoreHost"));
             performancePid = session.Process.Id;
             MemoryTrace?.Attach(session.Process);
             session.StandardErrorTask = DrainStandardErrorAsync(session);
@@ -293,15 +294,15 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
             OnSessionUi(session, () => { IsConnected = true; LastFault = string.Empty; ApplyRoutePlanning(new(), reset: true); });
             session.ReaderTask = ReadEventsAsync(session);
             if (!await SendLockedAsync(session, "hello", null, cancellationToken))
-                throw new IOException("核心握手被拒绝");
+                throw new IOException(UiText.Get("核心握手被拒绝"));
             if (!await SendLockedAsync(session, "configure", Configuration.ToPayload(), cancellationToken))
-                throw new IOException("核心无法恢复已保存配置");
+                throw new IOException(UiText.Get("核心无法恢复已保存配置"));
             if (desiredMarkerProfile != "local")
                 await SendMarkerLockedAsync(session, "markerSelectProfile", new { profileId = desiredMarkerProfile }, cancellationToken);
             var enabled = filters.GetFilteredItemsDatas().Where(item => item.Status == 1 && !string.IsNullOrWhiteSpace(item.Name))
                 .Select(item => item.Name!).ToArray();
             if (!await SendLockedAsync(session, "setItems", new() { ["add"] = enabled }, cancellationToken))
-                throw new IOException("核心无法恢复筛选状态");
+                throw new IOException(UiText.Get("核心无法恢复筛选状态"));
             MemoryTrace?.Mark("core-ready");
             if (configuration.LoadError.Length > 0) ReportUserError(configuration.LoadError);
             if (filters.LastError.Length > 0) ReportUserError(filters.LastError);
@@ -311,13 +312,13 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await CloseLockedAsync();
-            SetConnectionState("stopped", "核心启动已取消");
+            SetConnectionState("stopped", UiText.Get("核心启动已取消"));
             throw;
         }
         catch (Exception exception)
         {
             await CloseLockedAsync();
-            SetFault($"无法启动或连接 CoreHost：{exception.Message}");
+            SetFault(UiText.Format($"无法启动或连接 CoreHost：{exception.Message}"));
             return null;
         }
     }
@@ -326,7 +327,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
     public void SelectCaptureTarget(BrowserCaptureSelection? target)
     {
         if (Status.IsRunning || Status.CoreState is "loading" or "startingOverlay" or "stopping")
-            throw new InvalidOperationException("请先停止探索，再切换游戏窗口。");
+            throw new InvalidOperationException(UiText.Get("请先停止探索，再切换游戏窗口。"));
         _ = target?.ToPayload();
         SelectedCaptureTarget = target;
     }
@@ -342,7 +343,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
             return await SendLockedAsync(session, "start", target is null ? null : new() { ["captureTarget"] = target.ToPayload() }, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception error) { ReportUserError("无法开始探索：" + error.Message); return false; }
+        catch (Exception error) { ReportUserError(UiText.Get("无法开始探索：") + error.Message); return false; }
         finally { lifecycleLock.Release(); }
     }
     public Task StopRuntimeAsync(CancellationToken cancellationToken = default) => SendCommandAsync("stop", null, cancellationToken);
@@ -367,12 +368,12 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
 
     public async Task<JsonElement> ExecuteMarkerAsync(string operation, object arguments, CancellationToken cancellationToken = default)
     {
-        if (!operation.StartsWith("marker", StringComparison.Ordinal)) throw new ArgumentException("无效点位命令");
+        if (!operation.StartsWith("marker", StringComparison.Ordinal)) throw new ArgumentException(UiText.Get("无效点位命令"));
         await lifecycleLock.WaitAsync(cancellationToken);
         try
         {
             var session = await EnsureStartedLockedAsync(cancellationToken)
-                ?? throw new IOException("核心尚未连接");
+                ?? throw new IOException(UiText.Get("核心尚未连接"));
             var data = await SendMarkerLockedAsync(session, operation, arguments, cancellationToken);
             if (operation == "markerSelectProfile")
             {
@@ -418,12 +419,12 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         var expected = active;
-        if (expected is null || !IsConnected) throw new IOException("核心连接已关闭");
+        if (expected is null || !IsConnected) throw new IOException(UiText.Get("核心连接已关闭"));
         await lifecycleLock.WaitAsync(cancellationToken);
         try
         {
             if (!ReferenceEquals(active, expected) || expected.Stop.IsCancellationRequested || !expected.Pipe.IsConnected)
-                throw new IOException("核心会话已变化");
+                throw new IOException(UiText.Get("核心会话已变化"));
             return await SendMarkerLockedAsync(expected, operation, arguments, cancellationToken);
         }
         finally { lifecycleLock.Release(); }
@@ -464,12 +465,12 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
             if ((expectedAutoReplanProfile is not null && expectedAutoReplanProfile != desiredMarkerProfile) ||
                 (expectedAutoReplanEnabled.HasValue && expectedAutoReplanEnabled != Configuration.AutoReplanEnabled))
             {
-                ReportUserError("实时规划设置已变化，请重试。");
+                ReportUserError(UiText.Get("实时规划设置已变化，请重试。"));
                 return false;
             }
             if (expectedGapFillModeEnabled.HasValue && expectedGapFillModeEnabled != Configuration.GapFillModeEnabled)
             {
-                ReportUserError("查漏补缺设置已变化，请重试。");
+                ReportUserError(UiText.Get("查漏补缺设置已变化，请重试。"));
                 return false;
             }
             // Persist the desired state before sending it. A disconnected core restores it on reconnect.
@@ -523,7 +524,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
             {
-                ReportUserError("无法保存运行配置：" + exception.Message);
+                ReportUserError(UiText.Get("无法保存运行配置：") + exception.Message);
                 return false;
             }
             var session = await EnsureStartedLockedAsync(cancellationToken);
@@ -542,7 +543,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         catch (Exception exception)
         {
             await CloseLockedAsync();
-            SetFault("CoreHost 配置同步失败：" + exception.Message);
+            SetFault(UiText.Get("CoreHost 配置同步失败：") + exception.Message);
             return false;
         }
         finally { lifecycleLock.Release(); }
@@ -581,7 +582,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception)
         {
-            ReportUserError("筛选已保存，等待同步：" + exception.Message);
+            ReportUserError(UiText.Get("筛选已保存，等待同步：") + exception.Message);
             return false;
         }
         finally { lifecycleLock.Release(); }
@@ -594,10 +595,10 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         {
             Session? session = active;
             if (session is null || !IsConnected || session.Stop.IsCancellationRequested)
-                throw new IOException("核心未连接，采集暂不可用");
+                throw new IOException(UiText.Get("核心未连接，采集暂不可用"));
             if (!await SendLockedAsync(session, "setDiagnosticsCapture",
                 new Dictionary<string, object?> { ["enabled"] = enabled }, cancellationToken))
-                throw new InvalidOperationException("采集操作未被接受，请查看实时事件中的说明");
+                throw new InvalidOperationException(UiText.Get("采集操作未被接受，请查看实时事件中的说明"));
         }
         finally { lifecycleLock.Release(); }
     }
@@ -621,11 +622,11 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
     public async Task<RoutePlanningState> ExecuteRoutePlanningAsync(string action, object? arguments = null,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(action)) throw new ArgumentException("缺少路线操作", nameof(action));
+        if (string.IsNullOrWhiteSpace(action)) throw new ArgumentException(UiText.Get("缺少路线操作"), nameof(action));
         await lifecycleLock.WaitAsync(cancellationToken);
         try
         {
-            var session = await EnsureStartedLockedAsync(cancellationToken) ?? throw new IOException("核心尚未连接");
+            var session = await EnsureStartedLockedAsync(cancellationToken) ?? throw new IOException(UiText.Get("核心尚未连接"));
             string id = Guid.NewGuid().ToString("N");
             var command = arguments is null ? new Dictionary<string, object?>() :
                 JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(arguments)) ?? new();
@@ -666,7 +667,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         try
         {
             await CloseLockedAsync();
-            SetConnectionState("stopped", "核心已停止");
+            SetConnectionState("stopped", UiText.Get("核心已停止"));
         }
         finally { lifecycleLock.Release(); }
     }
@@ -683,7 +684,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         catch (Exception exception)
         {
             await CloseLockedAsync();
-            SetFault($"CoreHost 通信失败：{exception.Message}");
+            SetFault(UiText.Format($"CoreHost 通信失败：{exception.Message}"));
         }
         finally { lifecycleLock.Release(); }
     }
@@ -716,12 +717,12 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
             if (!request.TryGetProperty("profileId", out var profile) || profile.ValueKind != JsonValueKind.String ||
                 !request.TryGetProperty("enabled", out var enabled) || enabled.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
                 !request.TryGetProperty("expectedEnabled", out var expected) || expected.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                throw new InvalidOperationException("实时规划设置请求无效");
+                throw new InvalidOperationException(UiText.Get("实时规划设置请求无效"));
             await ConfigureAsync(autoReplanEnabled: enabled.GetBoolean(), expectedAutoReplanEnabled: expected.GetBoolean(),
                 expectedAutoReplanProfile: profile.GetString(), cancellationToken: session.Stop.Token);
         }
         catch (OperationCanceledException) when (session.Stop.IsCancellationRequested) { }
-        catch (Exception exception) { ReportUserError("实时规划设置未生效：" + exception.Message); }
+        catch (Exception exception) { ReportUserError(UiText.Get("实时规划设置未生效：") + exception.Message); }
     }
 
     private async Task ApplyGapFillRequestAsync(Session session, JsonElement request)
@@ -731,11 +732,11 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
             if (!ReferenceEquals(active, session) || session.Stop.IsCancellationRequested) return;
             if (!request.TryGetProperty("enabled", out var enabled) || enabled.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
                 !request.TryGetProperty("expectedEnabled", out var expected) || expected.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                throw new InvalidOperationException("查漏补缺设置请求无效");
+                throw new InvalidOperationException(UiText.Get("查漏补缺设置请求无效"));
             await ConfigureAsync(gapFillModeEnabled: enabled.GetBoolean(), expectedGapFillModeEnabled: expected.GetBoolean(), cancellationToken: session.Stop.Token);
         }
         catch (OperationCanceledException) when (session.Stop.IsCancellationRequested) { }
-        catch (Exception exception) { ReportUserError("查漏补缺设置未生效：" + exception.Message); }
+        catch (Exception exception) { ReportUserError(UiText.Get("查漏补缺设置未生效：") + exception.Message); }
     }
 
     private async Task ReadEventsAsync(Session session)
@@ -746,11 +747,11 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
             {
                 string? line = await session.Reader!.ReadLineAsync(session.Stop.Token).ConfigureAwait(false);
                 if (line is null) break;
-                if (line.Length > 1024 * 1024) throw new IOException("核心消息过长");
+                if (line.Length > 1024 * 1024) throw new IOException(UiText.Get("核心消息过长"));
                 using var document = JsonDocument.Parse(line);
                 JsonElement root = document.RootElement;
                 if (!root.TryGetProperty("version", out var version) || version.GetInt32() != ProtocolVersion)
-                    throw new IOException("核心协议版本不兼容");
+                    throw new IOException(UiText.Get("核心协议版本不兼容"));
                 string type = root.GetProperty("type").GetString() ?? string.Empty;
                 if (!ReferenceEquals(active, session)) return;
                 if (type == "resumeTarget" && session.Resumed)
@@ -781,7 +782,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                     if (session.MarkerPending.TryRemove(id, out var pending))
                     {
                         if (root.GetProperty("accepted").GetBoolean()) pending.TrySetResult(root.GetProperty("data").Clone());
-                        else pending.TrySetException(new InvalidOperationException(root.GetProperty("message").GetString() ?? "点位操作失败"));
+                        else pending.TrySetException(new InvalidOperationException(root.GetProperty("message").GetString() ?? UiText.Get("点位操作失败")));
                     }
                 }
                 else if (type == "markerGapFillRequested")
@@ -817,11 +818,11 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                             routeCompletion.TrySetResult(data);
                         }
                         else routeCompletion.TrySetException(new InvalidOperationException(
-                            root.GetProperty("message").GetString() ?? "路线操作失败"));
+                            root.GetProperty("message").GetString() ?? UiText.Get("路线操作失败")));
                     }
                     if (!accepted)
                     {
-                        string message = root.GetProperty("message").GetString() ?? "核心拒绝了操作";
+                        string message = root.GetProperty("message").GetString() ?? UiText.Get("核心拒绝了操作");
                         OnSessionUi(session, () => ReportUserError(message));
                     }
                     if (session.Pending.TryRemove(id, out var completion)) completion.TrySetResult(accepted);
@@ -852,23 +853,23 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                 }
                 else if (type == "fault")
                 {
-                    string message = root.GetProperty("message").GetString() ?? "核心故障";
+                    string message = root.GetProperty("message").GetString() ?? UiText.Get("核心故障");
                     OnSessionUi(session, () => ApplyFault(message));
                 }
             }
             if (!session.Stop.IsCancellationRequested && !session.Parking)
-                OnSessionUi(session, () => ApplyFault("CoreHost 已断开，请查看日志后手动重启"));
+                OnSessionUi(session, () => ApplyFault(UiText.Get("CoreHost 已断开，请查看日志后手动重启")));
         }
         catch (Exception exception)
         {
             if (!session.Stop.IsCancellationRequested && !session.Parking)
-                OnSessionUi(session, () => ApplyFault($"CoreHost 通信中断：{exception.Message}"));
+                OnSessionUi(session, () => ApplyFault(UiText.Format($"CoreHost 通信中断：{exception.Message}")));
         }
         finally
         {
-            foreach (var pending in session.Pending.Values) pending.TrySetException(new IOException("CoreHost 已断开"));
-            foreach (var pending in session.MarkerPending.Values) pending.TrySetException(new IOException("CoreHost 已断开"));
-            foreach (var pending in session.RoutePending.Values) pending.TrySetException(new IOException("CoreHost 已断开"));
+            foreach (var pending in session.Pending.Values) pending.TrySetException(new IOException(UiText.Get("CoreHost 已断开")));
+            foreach (var pending in session.MarkerPending.Values) pending.TrySetException(new IOException(UiText.Get("CoreHost 已断开")));
+            foreach (var pending in session.RoutePending.Values) pending.TrySetException(new IOException(UiText.Get("CoreHost 已断开")));
             OnSessionUi(session, () => IsConnected = false);
         }
     }
@@ -899,7 +900,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         // message is built; the stream is already closed at this point, so this normally completes at once.
         if (session.StandardErrorTask is { } drain) await Task.WhenAny(drain, Task.Delay(250)).ConfigureAwait(false);
         string reason = session.StandardErrorTail();
-        throw new IOException($"CoreHost 启动后立即退出（退出码 {code}）" + (reason.Length > 0 ? "：" + reason : ""));
+        throw new IOException(UiText.Format($"CoreHost 启动后立即退出（退出码 {code}）") + (reason.Length > 0 ? "：" + reason : ""));
     }
 
     /// <summary>
@@ -990,7 +991,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
     {
         if (resourceSnapshots is not null && value.ResourcesReady && value.ResourceSnapshotId != resourceSnapshots.Current.SnapshotId)
         {
-            SetFault("核心与界面使用的地图资源版本不一致，请重新启动软件。");
+            SetFault(UiText.Get("核心与界面使用的地图资源版本不一致，请重新启动软件。"));
             return;
         }
         Status = value;
@@ -1014,7 +1015,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         catch (Exception error)
         {
             resourceHealthReported = false;
-            ReportUserError("无法确认资源版本启用：" + error.Message);
+            ReportUserError(UiText.Get("无法确认资源版本启用：") + error.Message);
         }
     }
     private void ApplyRoutePlanning(RoutePlanningState value, bool reset = false)

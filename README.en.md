@@ -37,7 +37,13 @@ Still actively updated ✿✿ヽ(°▽°)ノ✿
 ## Download & Install
 
 Go to **[Releases](https://github.com/kahvia-d/IMAO/releases/latest)** and download
-**`IMao-v<version>-windows-x64.zip`**, then unzip it and run **`IMao-Launcher.exe`**.
+**`IMao-v<version>-windows-x64.zip`**, then unzip it and run **`IMao.exe`**. Keep the `App` folder next to it. Older packages open with `IMao-Launcher.exe`. Existing installations can update in the app and keep using their shortcuts.
+
+### Language and guides
+
+IMao follows the Windows display language by default. It uses Simplified Chinese for Chinese display languages and English for all others. To choose a language, open **Settings (设置) → 语言 / Language**, select a language, then quit IMao from the tray and reopen it. Lightweight mode keeps the current session language.
+
+Search for markers by English name, Chinese name or ID. The English interface includes offline machine translations of KuroBBS guides. Use the link above a translation to read the original Chinese. Some translations and names may differ from the game. New or changed guides can appear in Chinese until the next translation update. Text in images stays in the original language. Images load as previews first. Zooming in requests the original. Access to online details and images depends on local connectivity. KuroBBS progress sync still requires a supported mainland China account. The interface language does not change server support.
 
 > In that list, anything starting with `ext-` is the **KuroBBS sync browser extension**, not the
 > program. The program package is `IMao-v…-windows-x64.zip`.
@@ -127,7 +133,7 @@ IMAO itself is permanently free, with no paid edition, membership tier or featur
 
 ### Quick start
 
-1. Unzip the downloaded package and run `IMao-Launcher.exe`.
+1. Unzip the downloaded package and run `IMao.exe`.
 2. Launch Wuthering Waves (any client aspect ratio: 16:9, 16:10 or 21:9), and make sure the
    **coordinate readout in the lower-left corner is clearly visible** — it is one of the tool's
    positioning sources.
@@ -313,7 +319,7 @@ moment it tries to download it errors out. This is a defect in the program, not 
 1. Go to **[Releases](https://github.com/kahvia-d/IMAO/releases/latest)** and download
    **`IMao-v<version>-windows-x64.zip`** by hand.
 2. **Exit IMao completely** (including the tray icon).
-3. Unzip it into a **new folder** and run `IMao-Launcher.exe` from there to make sure it starts.
+3. Unzip it into a **new folder** and run `IMao.exe` from there to make sure it starts.
 4. Once you are happy, replace your old install folder with the new one (or just keep using the new folder).
 
 > **Nothing is lost**: marker completion records, routes, filters and personal settings live under

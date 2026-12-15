@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include "RoutePlanningModel.h"
 #include <map>
 
@@ -10,16 +11,16 @@ inline const HandRouteNode* FindHandNode(const HandRouteEditor& editor,const std
 // Validate the entire forest, including disconnected fragments. Empty order means it
 // has no single navigable chain, rather than silently choosing the first fragment.
 inline std::vector<std::string> HandRouteOrder(const HandRouteEditor& editor) {
-    if(editor.nodes.size()>MaxTargets)throw std::invalid_argument("单条路线最多 500 点");
+    if(editor.nodes.size()>MaxTargets)throw std::invalid_argument(DisplayLanguage::Choose("单条路线最多 500 点", "Up to 500 markers per route"));
     std::unordered_set<std::string> ids,points;
     for(const auto& node:editor.nodes)
         if(node.id.empty()||!ids.insert(node.id).second||!points.insert(Key(node.point)).second)
-            throw std::invalid_argument("编辑点位身份无效或重复");
+            throw std::invalid_argument(DisplayLanguage::Choose("编辑点位身份无效或重复", "Invalid or duplicate marker ID"));
     std::map<std::string,std::string> next,previous;
     for(const auto& edge:editor.edges) {
         if(edge.from==edge.to||!ids.contains(edge.from)||!ids.contains(edge.to)||
             !next.emplace(edge.from,edge.to).second||!previous.emplace(edge.to,edge.from).second)
-            throw std::invalid_argument("路线不能自连接或分叉");
+            throw std::invalid_argument(DisplayLanguage::Choose("路线不能自连接或分叉", "Routes cannot branch or connect to themselves"));
     }
     std::vector<std::string> order;std::size_t chains=0,visited=0;
     for(const auto& [from,to]:next)if(!previous.contains(from)) {
@@ -28,7 +29,7 @@ inline std::vector<std::string> HandRouteOrder(const HandRouteEditor& editor) {
         while(next.contains(id)){++visited;id=next.at(id);chain.push_back(id);}
         if(chains==1)order=std::move(chain);
     }
-    if(visited!=editor.edges.size())throw std::invalid_argument("路线不能形成闭环");
+    if(visited!=editor.edges.size())throw std::invalid_argument(DisplayLanguage::Choose("路线不能形成闭环", "Routes cannot form a loop"));
     return chains==1?order:std::vector<std::string>{};
 }
 inline std::vector<ItemDatas> HandRouteStops(const HandRouteEditor& editor) {

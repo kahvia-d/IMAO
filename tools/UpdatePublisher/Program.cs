@@ -223,7 +223,9 @@ static partial class Publisher
         foreach (var e in zip.Entries)
         {
             SafeFile(Path.GetTempPath(), e.FullName);
-            if (!entries.TryAdd(e.FullName, e) || (e.ExternalAttributes >> 16 & 0xF000) == 0xA000) throw new InvalidDataException("Duplicate ZIP entry or symbolic link.");
+            if (!entries.TryAdd(e.FullName, e) || (e.ExternalAttributes >> 16 & 0xF000) is not (0 or 0x8000) ||
+                (e.ExternalAttributes & (int)(FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                throw new InvalidDataException("Duplicate ZIP entry, link or special file.");
         }
         if (entries.Count != p.Files.Count) throw new InvalidDataException("Unexpected or missing ZIP files.");
         foreach (var f in p.Files)

@@ -1,4 +1,5 @@
-﻿using IMao_WinUI.Contracts.Services;
+﻿using IMao_WinUI.Core.Helpers;
+using IMao_WinUI.Contracts.Services;
 using IMao_WinUI.Helpers;
 using IMao_WinUI.Models;
 using IMao_WinUI.Services;
@@ -24,7 +25,7 @@ namespace IMao_WinUI.Views;
 public sealed partial class FunctionPage : Page
 {
     /// <summary>一条路线的文件名，用来给导出的路线包取一个默认名字。</summary>
-    private const string RouteBundleFilter = "IMao 路线包 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0\0";
+    private static string RouteBundleFilter => UiText.Get("IMao 路线包 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0\0");
     private readonly CoreHostService coreHost;
     private CancellationTokenSource? routePageLifetime;
     private RoutePlanningState renderedRouteState = new();
@@ -115,10 +116,10 @@ public sealed partial class FunctionPage : Page
         AutoRouteMessage.Message = state.Message;
         AutoRouteMessage.IsOpen = !string.IsNullOrWhiteSpace(state.Message);
         AutoRouteListSummary.Text = state.Active is { } activeRoute
-            ? $"正在走的路线：{activeRoute.Name} · {state.NavigationLabel} · " +
-              $"已完成 {activeRoute.Stops.Count(stop => stop.Completed)} / {activeRoute.Stops.Length} · " +
-              $"当前目标 {(state.CurrentTarget?.DisplayName ?? "无")}。"
-            : "当前没有在走的路线。开始指引在游戏内大地图的「路径自动规划」面板里做——这一页负责整理它们。";
+            ? UiText.Format($"正在走的路线：{activeRoute.Name} · {state.NavigationLabel} · ") +
+              UiText.Format($"已完成 {activeRoute.Stops.Count(stop => stop.Completed)} / {activeRoute.Stops.Length} · ") +
+              UiText.Format($"当前目标 {(state.CurrentTarget?.DisplayName ?? UiText.Get("无"))}。")
+            : UiText.Get("当前没有在走的路线。开始指引在游戏内大地图的「路径自动规划」面板里做——这一页负责整理它们。");
 
         RenderCollections(state);
 
@@ -286,8 +287,8 @@ public sealed partial class FunctionPage : Page
         if (index < 0) { ClearRouteDragFeedback(); return; }
         string name = string.IsNullOrWhiteSpace(rows[index].Name) ? rows[index].Id : rows[index].Name;
         int destination = routeInsertionSlot - (routeInsertionSlot > index ? 1 : 0);
-        string hint = routeDragOutside ? $"正在拖动「{name}」 · 松开将取消排序" :
-            $"正在拖动「{name}」 · 放到第 {destination + 1} / {rows.Count} 位 · 松开移动";
+        string hint = routeDragOutside ? UiText.Format($"正在拖动「{name}」 · 松开将取消排序") :
+            UiText.Format($"正在拖动「{name}」 · 放到第 {destination + 1} / {rows.Count} 位 · 松开移动");
         if (RouteDragHintText.Text != hint) RouteDragHintText.Text = hint;
         RouteDragHint.Visibility = Visibility.Visible;
         double hintWidth = Math.Max(0, AutoRouteSavedRoutes.ActualWidth - 16);
@@ -394,7 +395,7 @@ public sealed partial class FunctionPage : Page
                 if (routePageLifetime is not null) { RenderRouteState(renderedRouteState); RestoreRouteDragSelection(drag.Value); }
             }
             if (failure is not null && renderedRouteState.ProfileId == drag.Value.Profile && browseCollection == drag.Value.Collection)
-                Report("路线排序未保存：" + failure, InfoBarSeverity.Error);
+                Report(UiText.Get("路线排序未保存：") + failure, InfoBarSeverity.Error);
         }
     }
     private Dictionary<string,double> CaptureRoutePositions()
@@ -507,18 +508,18 @@ public sealed partial class FunctionPage : Page
             };
             if (collection.Id == browseCollection) chip.Style = (Microsoft.UI.Xaml.Style)Microsoft.UI.Xaml.Application.Current.Resources["IMaoPrimaryButtonStyle"];
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip,
-                $"{collection.Name}，{collection.RouteCount} 条路线{(collection.Current ? "，当前合集" : "")}");
+                UiText.Format($"{collection.Name}，{collection.RouteCount} 条路线{(collection.Current ? UiText.Get("，当前合集") : "")}"));
             chip.Click += CollectionChip_Click;
             chip.IsEnabled = !sortingRoutes;
             RouteCollectionChips.Children.Add(chip);
         }
         var all = new Button
         {
-            Content = $"全部（{state.SavedRoutes.Length}）", Tag = AllCollections, MinHeight = 34,
+            Content = UiText.Format($"全部（{state.SavedRoutes.Length}）"), Tag = AllCollections, MinHeight = 34,
             Padding = new Microsoft.UI.Xaml.Thickness(12, 4, 12, 4), CornerRadius = new Microsoft.UI.Xaml.CornerRadius(8)
         };
         if (browseCollection == AllCollections) all.Style = (Microsoft.UI.Xaml.Style)Microsoft.UI.Xaml.Application.Current.Resources["IMaoPrimaryButtonStyle"];
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(all, "显示全部合集里的路线，不改变当前合集");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(all, UiText.Get("显示全部合集里的路线，不改变当前合集"));
         all.Click += CollectionChip_Click;
         all.IsEnabled = !sortingRoutes;
         RouteCollectionChips.Children.Add(all);
@@ -543,7 +544,7 @@ public sealed partial class FunctionPage : Page
 
     private async void RouteCollectionNew_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
-        var name = await AskNameAsync("新建合集", "合集名字", "", "新建");
+        var name = await AskNameAsync(UiText.Get("新建合集"), UiText.Get("合集名字"), "", UiText.Get("新建"));
         if (name is null) return;
         await RouteCommandAsync("collectionNew", new { name });
         // The core switches into a collection it just created; follow it so the list shows where the
@@ -555,7 +556,7 @@ public sealed partial class FunctionPage : Page
     private async void RouteCollectionRename_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
         if (BrowsedCollection is not { Editable: true } browsed) return;
-        var name = await AskNameAsync($"重命名「{browsed.Name}」", "合集名字", browsed.Name, "重命名");
+        var name = await AskNameAsync(UiText.Format($"重命名「{browsed.Name}」"), UiText.Get("合集名字"), browsed.Name, UiText.Get("重命名"));
         if (name is null || name == browsed.Name) return;
         await RouteCommandAsync("collectionRename", new { collectionId = browsed.Id, name });
     }
@@ -568,12 +569,12 @@ public sealed partial class FunctionPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = $"删除合集「{browsed.Name}」？",
+            Title = UiText.Format($"删除合集「{browsed.Name}」？"),
             Content = browsed.RouteCount == 0
-                ? "这个合集是空的，删除它不会影响任何路线。"
-                : $"这个合集里的 {browsed.RouteCount} 条路线会一起删除，无法撤销。点位的完成记录仍然保留。",
-            PrimaryButtonText = browsed.RouteCount == 0 ? "删除合集" : $"删除合集和 {browsed.RouteCount} 条路线",
-            CloseButtonText = "取消",
+                ? UiText.Get("这个合集是空的，删除它不会影响任何路线。")
+                : UiText.Format($"这个合集里的 {browsed.RouteCount} 条路线会一起删除，无法撤销。点位的完成记录仍然保留。"),
+            PrimaryButtonText = browsed.RouteCount == 0 ? UiText.Get("删除合集") : UiText.Format($"删除合集和 {browsed.RouteCount} 条路线"),
+            CloseButtonText = UiText.Get("取消"),
             DefaultButton = ContentDialogButton.Close
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
@@ -592,7 +593,7 @@ public sealed partial class FunctionPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot, Title = title, Content = box,
-            PrimaryButtonText = accept, CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary
+            PrimaryButtonText = accept, CloseButtonText = UiText.Get("取消"), DefaultButton = ContentDialogButton.Primary
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
         var name = box.Text.Trim();
@@ -636,16 +637,16 @@ public sealed partial class FunctionPage : Page
 
     private void UpdateBatchSummary() =>
         RouteBatchSummary.Text = CheckedRows() is { Count: > 0 } checkedRows
-            ? $"已选 {checkedRows.Count} 条：" + string.Join("、", checkedRows.Take(4).Select(row => row.DisplayLabel)) +
+            ? UiText.Format($"已选 {checkedRows.Count} 条：") + string.Join("、", checkedRows.Take(4).Select(row => row.DisplayLabel)) +
               (checkedRows.Count > 4 ? " …" : "")
-            : "勾选下面的路线，然后导出、移动到别的合集，或者删掉它们。";
+            : UiText.Get("勾选下面的路线，然后导出、移动到别的合集，或者删掉它们。");
 
     private async void RouteBatchExport_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
         var picked = CheckedRows();
-        if (picked.Count == 0) { Report("请先勾选要导出的路线。", InfoBarSeverity.Informational); return; }
+        if (picked.Count == 0) { Report(UiText.Get("请先勾选要导出的路线。"), InfoBarSeverity.Informational); return; }
         var exportable = picked.Where(row => !row.Corrupt).ToArray();
-        if (exportable.Length == 0) { Report("选中的路线都无法读取，无法导出。", InfoBarSeverity.Informational); return; }
+        if (exportable.Length == 0) { Report(UiText.Get("选中的路线都无法读取，无法导出。"), InfoBarSeverity.Informational); return; }
         var path = PickSavePath(SuggestedRouteBundleFileName(exportable));
         if (path is null) return;
         try
@@ -666,24 +667,24 @@ public sealed partial class FunctionPage : Page
         string name = string.IsNullOrWhiteSpace(first.Name) ? first.Id : first.Name;
         var invalid = Path.GetInvalidFileNameChars();
         name = new string(name.Trim().Select(character => invalid.Contains(character) ? '_' : character).ToArray()).TrimEnd(' ', '.');
-        if (name.Length == 0) name = "路线";
+        if (name.Length == 0) name = UiText.Get("路线");
         // Windows device names remain reserved when followed by a file extension.
         string device = name.Split('.')[0].ToUpperInvariant();
         if (device is "CON" or "PRN" or "AUX" or "NUL" ||
             (device.Length == 4 && (device.StartsWith("COM") || device.StartsWith("LPT")) && "123456789¹²³".Contains(device[3])))
             name = "_" + name;
-        return name + (routes.Count > 1 ? $"（{routes.Count}条路线）" : "") + ".json";
+        return name + (routes.Count > 1 ? UiText.Format($"（{routes.Count}条路线）") : "") + ".json";
     }
 
     private async void RouteExportCollection_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
         if (browseCollection == AllCollections)
         {
-            Report("「全部」只是把列表铺开，先点一个合集再导出它。", InfoBarSeverity.Informational);
+            Report(UiText.Get("「全部」只是把列表铺开，先点一个合集再导出它。"), InfoBarSeverity.Informational);
             return;
         }
         if (renderedRouteState.Collections.FirstOrDefault(collection => collection.Id == browseCollection) is not { } collection) return;
-        if (collection.RouteCount == 0) { Report($"合集「{collection.Name}」里还没有路线。", InfoBarSeverity.Informational); return; }
+        if (collection.RouteCount == 0) { Report(UiText.Format($"合集「{collection.Name}」里还没有路线。"), InfoBarSeverity.Informational); return; }
         var path = PickSavePath($"{collection.Name}-{DateTime.Now:yyyyMMdd}.json");
         if (path is null) return;
         try { await RouteCommandAsync("export", new { path, collectionId = collection.Id }); }
@@ -693,17 +694,17 @@ public sealed partial class FunctionPage : Page
     private async void RouteBatchMove_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
         var picked = CheckedRows();
-        if (picked.Count == 0) { Report("请先勾选要移动的路线。", InfoBarSeverity.Informational); return; }
+        if (picked.Count == 0) { Report(UiText.Get("请先勾选要移动的路线。"), InfoBarSeverity.Informational); return; }
         var targets = renderedRouteState.Collections
             .Where(collection => picked.Any(row => row.Collection != collection.Id))
             .ToArray();
-        if (targets.Length == 0) { Report("没有别的合集可以移动过去。", InfoBarSeverity.Informational); return; }
+        if (targets.Length == 0) { Report(UiText.Get("没有别的合集可以移动过去。"), InfoBarSeverity.Informational); return; }
         var list = new ListView { SelectionMode = ListViewSelectionMode.Single, ItemsSource = targets.Select(collection => $"{collection.Name}（{collection.RouteCount}）").ToArray(), SelectedIndex = 0 };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = $"把 {picked.Count} 条路线移动到…",
-            Content = list, PrimaryButtonText = "移动", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary
+            Title = UiText.Format($"把 {picked.Count} 条路线移动到…"),
+            Content = list, PrimaryButtonText = "移动", CloseButtonText = UiText.Get("取消"), DefaultButton = ContentDialogButton.Primary
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary || list.SelectedIndex < 0) return;
         try
@@ -721,13 +722,13 @@ public sealed partial class FunctionPage : Page
     private async void RouteBatchDelete_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
         var picked = CheckedRows();
-        if (picked.Count == 0) { Report("请先勾选要删除的路线。", InfoBarSeverity.Informational); return; }
+        if (picked.Count == 0) { Report(UiText.Get("请先勾选要删除的路线。"), InfoBarSeverity.Informational); return; }
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = $"删除选中的 {picked.Count} 条路线？",
-            Content = "只删除路线文件，点位的完成记录仍然保留。如果其中一条正在导航，导航会退出。",
-            PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
+            Title = UiText.Format($"删除选中的 {picked.Count} 条路线？"),
+            Content = UiText.Get("只删除路线文件，点位的完成记录仍然保留。如果其中一条正在导航，导航会退出。"),
+            PrimaryButtonText = "删除", CloseButtonText = UiText.Get("取消"), DefaultButton = ContentDialogButton.Close
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         // The core removes one route per command and each is independently committed, so a failure
@@ -738,12 +739,12 @@ public sealed partial class FunctionPage : Page
             try { await RouteCommandAsync("delete", new { routeId = row.Id, profileId = renderedRouteState.ProfileId }); done++; }
             catch (Exception exception)
             {
-                Report($"已删除 {done} 条，第 {done + 1} 条失败：{exception.Message}", InfoBarSeverity.Error);
+                Report(UiText.Format($"已删除 {done} 条，第 {done + 1} 条失败：{exception.Message}"), InfoBarSeverity.Error);
                 ExitBatch();
                 return;
             }
         }
-        Report($"已删除 {done} 条路线，点位的完成记录保留。", InfoBarSeverity.Informational);
+        Report(UiText.Format($"已删除 {done} 条路线，点位的完成记录保留。"), InfoBarSeverity.Informational);
         ExitBatch();
     }
 
@@ -760,17 +761,17 @@ public sealed partial class FunctionPage : Page
     /// </summary>
     private async void RouteImport_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
-        var path = PickOpenPath("路线包.json");
+        var path = PickOpenPath(UiText.Get("路线包.json"));
         if (path is null) return;
         try { await RouteCommandAsync("importInspect", new { path }); }
-        catch (Exception exception) { Report("无法读取这个路线包：" + exception.Message, InfoBarSeverity.Error); return; }
+        catch (Exception exception) { Report(UiText.Get("无法读取这个路线包：") + exception.Message, InfoBarSeverity.Error); return; }
         if (renderedRouteState.Transfer is not { } transfer) return;
         var dialog = TransferDialog(transfer);
         if (dialog is null) return;
         var mode = ImportModeFor(transfer, await dialog.ShowAsync());
         if (mode is null) return;
         try { await RouteCommandAsync("importApply", new { path = transfer.Path, mode }); }
-        catch (Exception exception) { Report("导入失败：" + exception.Message, InfoBarSeverity.Error); }
+        catch (Exception exception) { Report(UiText.Get("导入失败：") + exception.Message, InfoBarSeverity.Error); }
     }
 
     /// <summary>
@@ -786,29 +787,29 @@ public sealed partial class FunctionPage : Page
             return new ContentDialog
             {
                 XamlRoot = XamlRoot,
-                Title = $"导入 {transfer.ImportableCount} 条路线？",
-                Content = $"这批路线会加入当前合集「{target?.Name ?? "默认合集"}」{transfer.SkippedLabel}。" +
-                    "如果某条路线的编号或名字已经被占用，导入的那条会换一个，不会顶掉已有的。",
-                PrimaryButtonText = "导入", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary
+                Title = UiText.Format($"导入 {transfer.ImportableCount} 条路线？"),
+                Content = UiText.Format($"这批路线会加入当前合集「{target?.Name ?? UiText.Get("默认合集")}」{transfer.SkippedLabel}。") +
+                    UiText.Get("如果某条路线的编号或名字已经被占用，导入的那条会换一个，不会顶掉已有的。"),
+                PrimaryButtonText = "导入", CloseButtonText = UiText.Get("取消"), DefaultButton = ContentDialogButton.Primary
             };
         }
         if (transfer.Conflict is not { } clash)
             return new ContentDialog
             {
                 XamlRoot = XamlRoot,
-                Title = $"导入合集「{transfer.CollectionName}」？",
-                Content = $"会新建这个合集，把 {transfer.ImportableCount} 条路线放进去，并切换过去{transfer.SkippedLabel}。",
-                PrimaryButtonText = "导入", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary
+                Title = UiText.Format($"导入合集「{transfer.CollectionName}」？"),
+                Content = UiText.Format($"会新建这个合集，把 {transfer.ImportableCount} 条路线放进去，并切换过去{transfer.SkippedLabel}。"),
+                PrimaryButtonText = "导入", CloseButtonText = UiText.Get("取消"), DefaultButton = ContentDialogButton.Primary
             };
         // The same name on both sides is the one case the file cannot answer for the player, so this
         // is the only place three buttons are offered.
         return new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = $"已经有合集「{clash.Name}」了",
-            Content = $"「覆盖」会用导入的 {transfer.ImportableCount} 条路线换掉这个合集里现有的 {clash.RouteCount} 条" +
-                $"（无法撤销）；「新建」会另外建一个不同名的合集，两边都留着。{transfer.SkippedLabel}",
-            PrimaryButtonText = "覆盖", SecondaryButtonText = "新建", CloseButtonText = "取消",
+            Title = UiText.Format($"已经有合集「{clash.Name}」了"),
+            Content = UiText.Format($"「覆盖」会用导入的 {transfer.ImportableCount} 条路线换掉这个合集里现有的 {clash.RouteCount} 条") +
+                UiText.Format($"（无法撤销）；「新建」会另外建一个不同名的合集，两边都留着。{transfer.SkippedLabel}"),
+            PrimaryButtonText = "覆盖", SecondaryButtonText = "新建", CloseButtonText = UiText.Get("取消"),
             DefaultButton = ContentDialogButton.Secondary
         };
     }
@@ -826,11 +827,11 @@ public sealed partial class FunctionPage : Page
 
     private string? PickOpenPath(string suggested) =>
         OpenBundlePath is { } pick ? pick(suggested)
-        : NativeFileDialog.Open(WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow), RouteBundleFilter, "选择 IMao 路线包");
+        : NativeFileDialog.Open(WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow), RouteBundleFilter, UiText.Get("选择 IMao 路线包"));
 
     private string? PickSavePath(string suggested) =>
         SaveBundlePath is { } pick ? pick(suggested)
-        : NativeFileDialog.Save(WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow), RouteBundleFilter, "导出路线包", suggested);
+        : NativeFileDialog.Save(WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow), RouteBundleFilter, UiText.Get("导出路线包"), suggested);
 
     /// <summary>
     /// Where the two file dialogs come from. They are the only thing on this page that cannot be
@@ -874,7 +875,7 @@ public sealed partial class FunctionPage : Page
         {
             if (!ReferenceEquals(routePageLifetime, lifetime)) return;
             AutoRouteMessage.Severity = InfoBarSeverity.Error;
-            AutoRouteMessage.Message = "自动路线操作失败：" + exception.Message;
+            AutoRouteMessage.Message = UiText.Get("自动路线操作失败：") + exception.Message;
             AutoRouteMessage.IsOpen = true;
             throw;
         }
@@ -898,17 +899,17 @@ public sealed partial class FunctionPage : Page
         if (deletingRoute) return;
         if (AutoRouteSavedRoutes.SelectedItem is not SavedAutomaticRoute selected)
         {
-            Report("请先在路线列表中选择要删除的路线。", InfoBarSeverity.Informational);
+            Report(UiText.Get("请先在路线列表中选择要删除的路线。"), InfoBarSeverity.Informational);
             return;
         }
         var profile = renderedRouteState.ProfileId;
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = $"删除“{(string.IsNullOrWhiteSpace(selected.Name) ? selected.Id : selected.Name)}”？",
-            Content = "将删除这条已保存的路线；如果它正在导航，也会退出导航。点位的完成记录仍然保留。",
-            PrimaryButtonText = "删除路线",
-            CloseButtonText = "取消",
+            Title = UiText.Format($"删除“{(string.IsNullOrWhiteSpace(selected.Name) ? selected.Id : selected.Name)}”？"),
+            Content = UiText.Get("将删除这条已保存的路线；如果它正在导航，也会退出导航。点位的完成记录仍然保留。"),
+            PrimaryButtonText = UiText.Get("删除路线"),
+            CloseButtonText = UiText.Get("取消"),
             DefaultButton = ContentDialogButton.Close
         };
         deletingRoute = true;
@@ -922,7 +923,7 @@ public sealed partial class FunctionPage : Page
         }
         catch (Exception exception)
         {
-            Report("无法删除路线：" + exception.Message, InfoBarSeverity.Error);
+            Report(UiText.Get("无法删除路线：") + exception.Message, InfoBarSeverity.Error);
         }
         finally { deletingRoute = false; }
     }

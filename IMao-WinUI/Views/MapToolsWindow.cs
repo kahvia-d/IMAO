@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using CommunityToolkit.WinUI.Controls;
 using IMao_WinUI.Models;
 using IMao_WinUI.Services;
@@ -48,11 +49,11 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
     private readonly TextBlock routesCurrentKinds = new() { FontSize = 14, TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel routesCurrentKindsIcons = new() { Orientation = Orientation.Horizontal, Spacing = 10 };
     private readonly WrapPanel routesHeader = new() { HorizontalSpacing = 8, VerticalSpacing = 8 };
-    private readonly CheckBox routesAutoRotate = new() { Content="自动轮换（完成后导航下一条路线）", Tag="autoRotate" };
+    private readonly CheckBox routesAutoRotate = new() { Content=UiText.Get("自动轮换（完成后导航下一条路线）"), Tag="autoRotate" };
     private readonly WrapPanel routesCollections = new() { HorizontalSpacing = 8, VerticalSpacing = 8 };
     private readonly TextBlock routesEmpty = new() { FontSize = 15, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock routesFilter = new() { FontSize = 14, TextWrapping = TextWrapping.Wrap };
-    private readonly TextBox routesName = new() { PlaceholderText = "手绘路线名称", MaxWidth = 360, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly TextBox routesName = new() { PlaceholderText = UiText.Get("手绘路线名称"), MaxWidth = 360, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly TextBlock routesHand = new() { FontSize = 14, TextWrapping = TextWrapping.Wrap };
     private readonly WrapPanel routesHandButtons = new() { HorizontalSpacing = 8, VerticalSpacing = 8 };
     private readonly List<(Button Row, SavedAutomaticRoute Route)> savedRows = [];
@@ -94,7 +95,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         this.command = command;
         this.formatButtons = formatButtons ?? (text => text);
         routesAutoRotate.Click += async (_,_)=>await command("autoRotate");
-        Title = "地图工具 · IMao";
+        Title = UiText.Get("地图工具 · IMao");
         Handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         chrome = new GamepadWindowChrome(this);
         // This utility is not a taskbar/main-window entry and has no main-window owner.
@@ -108,9 +109,9 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        back = MakeButton("‹", "back", "返回上一级");
+        back = MakeButton("‹", "back", UiText.Get("返回上一级"));
         back.Width = 42;
-        close = MakeButton("×", "close", "收起并返回游戏");
+        close = MakeButton("×", "close", UiText.Get("收起并返回游戏"));
         close.Width = 42;
         Grid.SetColumn(title, 1); Grid.SetColumn(close, 2);
         title.VerticalAlignment = VerticalAlignment.Center;
@@ -121,14 +122,14 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         Grid.SetRow(notice, 2); root.Children.Add(notice);
         notice.Foreground = GamepadWindowChrome.Brush("IMaoMutedBrush", 0xA4B8C8);
         filter = new FilterControl(filters) { CompactMode = true, FormatGamepadButtons = this.formatButtons };
-        gapFillButton = MakeButton("查漏补缺：关", "gapFill");
+        gapFillButton = MakeButton(UiText.Get("查漏补缺：关"), "gapFill");
         gapFillButton.MinHeight = 32; gapFillButton.FontSize = 14; gapFillButton.Padding = new Thickness(10, 4, 10, 4);
         filter.AdditionalFilterButton = gapFillButton;
         filter.InvokeAdditionalFilterButton = async () => { if (CanInteract) await command("gapFill"); };
         route.Children.Add(summary); route.Children.Add(routeStatus); route.Children.Add(routeButtons);
         homeScroll.Content = home; routeScroll.Content = route; routesScroll.Content = routes;
-        var routeCard = MakeButton("路径自动规划", "page:route");
-        var filterCard = MakeButton("点位筛选", "page:filter");
+        var routeCard = MakeButton(UiText.Get("路径自动规划"), "page:route");
+        var filterCard = MakeButton(UiText.Get("点位筛选"), "page:filter");
         foreach (var card in new[] { routeCard, filterCard })
         {
             card.Width = 254; card.Height = 82; card.FontSize = 21;
@@ -163,10 +164,10 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
 
     internal async Task<ContentDialogResult> ShowResetDailyDialogAsync(AutomaticRoute current)
     {
-        var dialog=new ContentDialog { XamlRoot=root.XamlRoot,Title="重置点位完成状态？",
+        var dialog=new ContentDialog { XamlRoot=root.XamlRoot,Title=UiText.Get("重置点位完成状态？"),
             Content=new TextBlock { Text=GameToolPages.ResetDescription(current),
                 FontSize=14,TextWrapping=TextWrapping.Wrap,MaxWidth=440 },
-            PrimaryButtonText="重置",CloseButtonText="取消",DefaultButton=ContentDialogButton.Close };
+            PrimaryButtonText=UiText.Get("重置"),CloseButtonText=UiText.Get("取消"),DefaultButton=ContentDialogButton.Close };
         handFarmDialog=dialog;handFarmChoice=1;
         Grid.SetRowSpan(dialog, 3); root.Children.Add(dialog);
         try{return await dialog.ShowAsync(ContentDialogPlacement.InPlace);}
@@ -176,14 +177,14 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
     internal ContentDialog CreateHandFarmDialog() => new()
     {
         XamlRoot = root.XamlRoot,
-        Title = "为此路线开启刷怪采集模式？",
+        Title = UiText.Get("为此路线开启刷怪采集模式？"),
         Content = new TextBlock
         {
             Text = GameToolPages.FarmDescription,
             FontSize = 14, TextWrapping = TextWrapping.Wrap, MaxWidth = 420
         },
-        PrimaryButtonText = "开启并绘制", SecondaryButtonText = "不开启并绘制",
-        CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary
+        PrimaryButtonText = UiText.Get("开启并绘制"), SecondaryButtonText = UiText.Get("不开启并绘制"),
+        CloseButtonText = UiText.Get("取消"), DefaultButton = ContentDialogButton.Primary
     };
 
     private ContentDialog? handFarmDialog;
@@ -274,7 +275,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         failedReturn = true; busy = false;
         bodyHost.IsEnabled = false; notice.Text = message;
         back.Content = "↩";
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(back, "重试返回游戏");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(back, UiText.Get("重试返回游戏"));
         back.Focus(FocusState.Programmatic);
     }
 
@@ -282,14 +283,14 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
     {
         state = next;
         filter.Attribution = next.GapFillModeEnabled
-            ? "查漏补缺点位取自B站up主：又肝又氪ya，欢迎大家关注催更。" : "";
-        gapFillButton.Content = next.GapFillModeEnabled ? "查漏补缺：开" : "查漏补缺：关";
+            ? UiText.Get("查漏补缺点位取自B站up主：又肝又氪ya，欢迎大家关注催更。") : "";
+        gapFillButton.Content = next.GapFillModeEnabled ? UiText.Get("查漏补缺：开") : UiText.Get("查漏补缺：关");
         gapFillButton.Background = GamepadWindowChrome.Brush(next.GapFillModeEnabled ? "IMaoAccentBrush" : "IMaoSurfaceBrush", next.GapFillModeEnabled ? 0x63D8E8u : 0x19222Eu);
         gapFillButton.Foreground = GamepadWindowChrome.Brush(next.GapFillModeEnabled ? "IMaoCanvasBrush" : "IMaoTextBrush", next.GapFillModeEnabled ? 0x10151Du : 0xE7F0F7u);
         ToolTipService.SetToolTip(gapFillButton, GameToolPages.GapFillDescription);
         filter.AdditionalStatus = !next.GapFillModeEnabled ? "" : !next.GapFillCatalogAvailable
-            ? "查漏补缺名录不可用，已隐藏普通点位；可关闭此模式恢复显示。"
-            : next.GapFillVisibleCount == 0 ? "当前筛选下没有已收录的查漏补缺点位" : "";
+            ? UiText.Get("查漏补缺名录不可用，已隐藏普通点位；可关闭此模式恢复显示。")
+            : next.GapFillVisibleCount == 0 ? UiText.Get("当前筛选下没有已收录的查漏补缺点位") : "";
         if (Page != "route" || CanvasTool != "pan") return;
         (summary.Text, routeStatus.Text) = GameToolPages.Description(next,"pan");
         var entries = GameToolPages.Route(next);
@@ -307,8 +308,8 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
             button.Background = GamepadWindowChrome.Brush(entry.Active ? "IMaoAccentBrush" : "IMaoSurfaceBrush", entry.Active ? 0x63D8E8u : 0x19222Eu);
             button.Foreground = GamepadWindowChrome.Brush(entry.Active ? "IMaoCanvasBrush" : "IMaoTextBrush", entry.Active ? 0x10151Du : 0xE7F0F7u);
         }
-        if (!failedReturn) notice.Text = next.Computing ? "正在计算路线，请稍候…" :
-            !string.IsNullOrWhiteSpace(next.Message) ? next.Message : "左摇杆选择 · A 确认 · B 返回上一级";
+        if (!failedReturn) notice.Text = next.Computing ? UiText.Get("正在计算路线，请稍候…") :
+            !string.IsNullOrWhiteSpace(next.Message) ? next.Message : UiText.Get("左摇杆选择 · A 确认 · B 返回上一级");
         RebuildNavigation();
         notice.Text = formatButtons(notice.Text);
     }
@@ -337,7 +338,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
             // identifiers they hold.
             var kinds = next.SavedRoutes.FirstOrDefault(saved => saved.Id == current.Id)?.Kinds ?? [];
             routesCurrentKinds.Text = current.Stops.Length == 0 ? "" :
-                $"{current.Stops.Length} 个点 · {DescribeKinds(kinds)}";
+                UiText.Format($"{current.Stops.Length} 个点 · {DescribeKinds(kinds)}");
             foreach (var kind in kinds) AddKindBadge(routesCurrentKindsIcons, kind);
         }
         foreach (var button in GameToolPages.RouteHeader(next))
@@ -346,9 +347,9 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         routes.Children.Add(routesCurrent);
         if (routeFilterActive)
         {
-            routesFilter.Text = $"导航中只显示“{(filteredRouteName.Length > 0 ? filteredRouteName : "这条路线")}”用到的 " +
-                $"{filteredKindCount} 种点位；退出导航后会自动恢复到你自己原来的筛选。" +
-                "自由点没有图标，会一直显示成带编号的小圈。";
+            routesFilter.Text = UiText.Format($"导航中只显示“{(filteredRouteName.Length > 0 ? filteredRouteName : UiText.Get("这条路线"))}”用到的 ") +
+                UiText.Format($"{filteredKindCount} 种点位；退出导航后会自动恢复到你自己原来的筛选。") +
+                UiText.Get("自由点没有图标，会一直显示成带编号的小圈。");
             routes.Children.Add(routesFilter);
         }
         if (current is not null)
@@ -359,23 +360,23 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         }
         else routes.Children.Add(routesHeader);
 
-        var separator = new TextBlock { Text = "已保存的路线", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+        var separator = new TextBlock { Text = UiText.Get("已保存的路线"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
         routes.Children.Add(separator);
         if (next.SavedRoutes.Length == 0)
         {
-            routesEmpty.Text = "还没有保存的路线。生成预览后可以「保存这条路线」，或在大地图上手绘一条。";
+            routesEmpty.Text = UiText.Get("还没有保存的路线。生成预览后可以「保存这条路线」，或在大地图上手绘一条。");
             routes.Children.Add(routesEmpty);
         }
         // Which collection the player is in is the thing that decides where the next save lands, so it
         // sits above the list rather than behind a filter button, and the list itself shows that
         // collection: a row from somewhere else would make "保存到当前合集" mean nothing.
-        routes.Children.Add(new TextBlock { Text = "合集", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        routes.Children.Add(new TextBlock { Text = UiText.Get("合集"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         routesCollections.Children.Clear();
         foreach (var collection in next.Collections)
         {
             var chip = MakeButton(collection.Name + (collection.RouteCount > 0 ? $"（{collection.RouteCount}）" : ""),
-                "collection:" + collection.Id, $"{collection.Name}，{collection.RouteCount} 条路线" +
-                (collection.Current ? "，当前合集" : formatButtons("，按 A 进入")));
+                "collection:" + collection.Id, UiText.Format($"{collection.Name}，{collection.RouteCount} 条路线") +
+                (collection.Current ? UiText.Get("，当前合集") : formatButtons(UiText.Get("，按 A 进入"))));
             chip.Background = GamepadWindowChrome.Brush(collection.Current ? "IMaoAccentBrush" : "IMaoSurfaceBrush",
                 collection.Current ? 0x63D8E8u : 0x19222Eu);
             chip.Foreground = GamepadWindowChrome.Brush(collection.Current ? "IMaoCanvasBrush" : "IMaoTextBrush",
@@ -387,11 +388,11 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         routes.Children.Add(routesAutoRotate);
         var mine = next.SavedRoutes.Where(saved => saved.Collection == next.CurrentCollection).ToArray();
         var elsewhere = next.SavedRoutes.Length - mine.Length;
-        separator.Text = $"「{CurrentCollectionName(next)}」里的路线（{mine.Length} 条）" +
-            (elsewhere > 0 ? $" · 其它合集还有 {elsewhere} 条" : "");
+        separator.Text = UiText.Format($"「{CurrentCollectionName(next)}」里的路线（{mine.Length} 条）") +
+            (elsewhere > 0 ? UiText.Format($" · 其它合集还有 {elsewhere} 条") : "");
         if (next.SavedRoutes.Length > 0 && mine.Length == 0)
         {
-            routesEmpty.Text = "这个合集里还没有路线。在别的合集里点一条可以开始指引它，或者把「保存这条路线」用在当前预览上。";
+            routesEmpty.Text = UiText.Get("这个合集里还没有路线。在别的合集里点一条可以开始指引它，或者把「保存这条路线」用在当前预览上。");
             routes.Children.Add(routesEmpty);
         }
         foreach (var saved in mine)
@@ -403,7 +404,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
 
         // Drawing by hand starts here and continues on the big map: click a spot, or press the key,
         // to record a point.
-        routes.Children.Add(new TextBlock { Text = "手绘路线", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        routes.Children.Add(new TextBlock { Text = UiText.Get("手绘路线"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         routesHand.Text = GameToolPages.Drawing(next,HotkeyLabel);
         routesName.IsReadOnly=next.HandEditingRouteId.Length>0;
         if(routesName.IsReadOnly)routesName.Text=next.HandEditingRouteName;
@@ -412,21 +413,21 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         routesHandButtons.Children.Clear();
         if (next.HandDrawnActive)
         {
-            routesHandButtons.Children.Add(MakeButton("撤销最近编辑", "handUndo", null, next.HandCanUndo));
-            routesHandButtons.Children.Add(MakeButton("结束手绘", "handFinish"));
+            routesHandButtons.Children.Add(MakeButton(UiText.Get("撤销最近编辑"), "handUndo", null, next.HandCanUndo));
+            routesHandButtons.Children.Add(MakeButton(UiText.Get("结束手绘"), "handFinish"));
         }
         else if (next.HandDrawnPending)
         {
-            routesHandButtons.Children.Add(MakeButton("继续绘制", "handStart"));
+            routesHandButtons.Children.Add(MakeButton(UiText.Get("继续绘制"), "handStart"));
             // The button says where the drawing will land: "保存到当前合集" is only true if the player
             // can see which collection that is at the moment they press it.
-            routesHandButtons.Children.Add(MakeButton(next.HandEditingRouteId.Length>0?"保存修改":$"保存到「{CurrentCollectionName(next)}」", "handCommit", null, next.HandCanCommit));
-            routesHandButtons.Children.Add(MakeButton(next.HandEditingRouteId.Length>0?"放弃修改":"放弃这次手绘", "handDiscard"));
+            routesHandButtons.Children.Add(MakeButton(next.HandEditingRouteId.Length>0?UiText.Get("保存修改"):UiText.Format($"保存到「{CurrentCollectionName(next)}」"), "handCommit", null, next.HandCanCommit));
+            routesHandButtons.Children.Add(MakeButton(next.HandEditingRouteId.Length>0?UiText.Get("放弃修改"):UiText.Get("放弃这次手绘"), "handDiscard"));
         }
         else
         {
-            routesHandButtons.Children.Add(MakeButton("绘制收集物路线", "handStart:collectible"));
-            routesHandButtons.Children.Add(MakeButton("绘制非收集物路线", "handStart:daily"));
+            routesHandButtons.Children.Add(MakeButton(UiText.Get("绘制收集物路线"), "handStart:collectible"));
+            routesHandButtons.Children.Add(MakeButton(UiText.Get("绘制非收集物路线"), "handStart:daily"));
         }
         routes.Children.Add(routesHandButtons);
         RebuildNavigation();
@@ -437,7 +438,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
 
     /// <summary>The current collection's name, as the buttons that save into it should say it.</summary>
     private static string CurrentCollectionName(RoutePlanningState state) =>
-        state.Collections.FirstOrDefault(collection => collection.Current)?.Name ?? "默认合集";
+        state.Collections.FirstOrDefault(collection => collection.Current)?.Name ?? UiText.Get("默认合集");
 
     /// <summary>The hand-drawn route's name as typed in the list page.</summary>
     public string HandRouteName => routesName.Text ?? "";
@@ -454,7 +455,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         foreach (var kind in saved.Kinds) AddKindBadge(badges, kind);
         if (saved.Kinds.Length == 0)
-            badges.Children.Add(new TextBlock { Text = saved.HandDrawn ? "自由点 · " + (saved.RouteCategory=="collectible"?"收集物":"每日刷新") : "无点位类型", FontSize = 13 });
+            badges.Children.Add(new TextBlock { Text = saved.HandDrawn ? UiText.Get("自由点 · ") + (saved.RouteCategory=="collectible"?UiText.Get("收集物"):UiText.Get("每日刷新")) : UiText.Get("无点位类型"), FontSize = 13 });
         stack.Children.Add(badges);
         var row = new Button
         {
@@ -515,7 +516,7 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
 
     /// <summary>Resolves point-type identifiers to the names and icons the filter uses.</summary>
     private static string DescribeKinds(IReadOnlyList<RouteKindSummary> kinds) =>
-        kinds.Count == 0 ? "没有可筛选的点位类型" : string.Join("、", kinds.Select(kind => kind.Label));
+        kinds.Count == 0 ? UiText.Get("没有可筛选的点位类型") : string.Join("、", kinds.Select(kind => kind.Label));
 
     public bool TryBackWithinControl() => Page == "filter" && filter.HandleGamepad(GamepadAction.Back);
     public async Task HandleGamepadAsync(GamepadAction action)

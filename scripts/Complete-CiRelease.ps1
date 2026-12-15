@@ -38,6 +38,7 @@ $approval=Get-Content (Join-Path $request 'approval-payload.json') -Raw | Conver
 $artifact=Get-CiBuildArtifact $approval.buildRunId $approval.artifactId $ExpectedSourceCommit
 if ($approval.buildRunId -ne $RunId -or $approval.artifactDigest -cne ($artifact.digest -replace '^sha256:','') -or $approval.version -cne $ConfirmVersion) { throw 'Approval does not bind the selected build or version.' }
 if ($rehearsal.artifactId -ne $approval.artifactId -or $rehearsal.artifactDigest -cne $approval.artifactDigest -or $rehearsal.sourceCommit -cne $ExpectedSourceCommit -or $rehearsal.appVersion -cne $ConfirmVersion) { throw 'Rehearsal evidence does not bind the frozen artifact this approval would release.' }
+if ($null -eq $approval.mirror -or $rehearsal.mirrorSize -ne $approval.mirror.size -or $rehearsal.mirrorSha256 -cne $approval.mirror.sha256) { throw 'The proposed MirrorChyan ZIP differs from the verified rehearsal.' }
 $stateFile=Invoke-CiGh @('api',"repos/$repo/contents/updates/release-state.json?ref=main") | ConvertFrom-Json
 $state=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($stateFile.content -replace '\s',''))) | ConvertFrom-Json
 if ($state.active.id -cne $approval.transactionId -or $state.active.requestArtifactId -ne $requests[0].id -or $state.active.requestArtifactDigest -cne ($requests[0].digest -replace '^sha256:','')) { throw 'Request is not the active durable reservation.' }
@@ -46,6 +47,7 @@ Write-Host "Version $ConfirmVersion; source $ExpectedSourceCommit; sequence $($a
 Write-Host "Build artifact $($artifact.id); SHA-256 $($approval.artifactDigest)"
 $inventory=Get-Content (Join-Path $request 'asset-inventory.json') -Raw | ConvertFrom-Json
 $inventory | Where-Object { $_.path -like 'manual/*' } | Format-Table name,size,sha256
+$approval.mirror | Format-Table recipe,size,sha256
 if (-not $Approve -and (Read-Host 'Type the exact version to approve local signing and dispatch publication') -cne $ConfirmVersion) { throw 'Local approval was not given.' }
 if (-not (Test-Path $response)) {
     & $env:IMAO_DOTNET $PublisherDll sign-request --input $request --output $response --private-key $PrivateKey --public-key (Join-Path $repoRoot 'Assets/Updates/trusted-keys.json') --expected-source-commit $ExpectedSourceCommit --confirm-version $ConfirmVersion

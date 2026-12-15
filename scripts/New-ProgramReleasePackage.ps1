@@ -115,7 +115,7 @@ $unwanted = @(Get-ChildItem -LiteralPath $package -Recurse -File | Where-Object 
     $_.FullName -match '(?i)[\\/](SavedPoints|SavedRoutes|Logs|diagnostics|obj|\.git|ResourceUpdates|ProgramUpdates)[\\/]|\.pdb$|\.log$|\.user$|[\\/]Map_features\.yml$|[\\/]imgui\.ini$|[\\/]IMao.*Tests\.exe$|private.*key|signing-key|\.pfx$|\.pem$'
 })
 if ($unwanted.Count) { throw ('Private/development files in program package: ' + ($unwanted.Name -join ', ')) }
-foreach ($relative in @('IMao-WinUI.exe','IMao-WinUI.dll','IMao-WinUI.Core.dll','IMao-CoreHost.exe','IMao-GameServices.exe','IMao-GameServices.dll','IMao-GameServices.deps.json','IMao-GameServices.runtimeconfig.json','KuroSyncBridge.exe','coreclr.dll','hostfxr.dll','hostpolicy.dll','Microsoft.ui.xaml.dll','Microsoft.WindowsAppRuntime.dll','resources.pri','vcomp140.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','Assets/Updates/bundled-snapshot.json','build-info.json')) {
+foreach ($relative in @('IMao-WinUI.exe','IMao-WinUI.dll','IMao-WinUI.Core.dll','IMao-CoreHost.exe','IMao-GameServices.exe','IMao-GameServices.dll','IMao-GameServices.deps.json','IMao-GameServices.runtimeconfig.json','KuroSyncBridge.exe','coreclr.dll','hostfxr.dll','hostpolicy.dll','Microsoft.ui.xaml.dll','Microsoft.WindowsAppRuntime.dll','resources.pri','Languages/en-US/terms.json','Languages/en-US/guides.json','vcomp140.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','Assets/Updates/bundled-snapshot.json','build-info.json')) {
     if (-not (Test-Path -LiteralPath (Join-Path $package $relative) -PathType Leaf)) { throw "Missing runtime file: $relative" }
 }
 # The base map features are retired when they are not in the source tree; the pack simply leaves without them.
@@ -143,19 +143,11 @@ if ($IncludeOcrBackendTestLaunchers) {
     }
 }
 $archive = "$package.zip"
-if (Test-Path -LiteralPath $archive) { throw 'Archive already exists.' }
-$zip=[IO.Compression.ZipArchive]::new([IO.File]::Open($archive,[IO.FileMode]::CreateNew),[IO.Compression.ZipArchiveMode]::Create)
-try {
-    $entries=@(Get-ChildItem -LiteralPath $package -Recurse -File | ForEach-Object { [pscustomobject]@{path=$_.FullName;name=[IO.Path]::GetRelativePath($package,$_.FullName).Replace('\','/')} })
-    $sorted=[Collections.Generic.List[string]]::new(); foreach ($entry in $entries) { $sorted.Add($entry.name) }; $sorted.Sort([StringComparer]::Ordinal)
-    foreach ($relative in $sorted) {
-        $entry=$zip.CreateEntry($relative,[IO.Compression.CompressionLevel]::Optimal)
-        $entry.LastWriteTime=[DateTimeOffset]::new(2020,1,1,0,0,0,[TimeSpan]::Zero)
-        $inputStream=[IO.File]::OpenRead((Join-Path $package $relative)); $outputStream=$entry.Open()
-        try { $inputStream.CopyTo($outputStream) } finally { $inputStream.Dispose(); $outputStream.Dispose() }
-    }
-} finally { $zip.Dispose() }
+. (Join-Path $PSScriptRoot 'ResourceUpdateAssets.ps1')
+New-ManualInstallArchive $package $archive
 $sha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 $report = [ordered]@{passed=$true;version=$version;sourceCommit=$SourceCommit;sourceDirty=($build.sourceDirty -ne $false -or $stagedBuild.sourceDirty -ne $false);sourceTreeSha256=$stagedBuild.sourceTreeSha256;managedSourceTreeSha256=$build.sourceTreeSha256;nativeBuildReceipt=$nativeReceipt;baselineId=$build.baselineId;sha256=$sha;size=(Get-Item -LiteralPath $archive).Length;files=@(Get-ChildItem -LiteralPath $package -Recurse -File).Count}
+$report.files++
+$report.layout = 'IMao.exe+App'
 [IO.File]::WriteAllText([IO.Path]::ChangeExtension($archive,'.report.json'),($report | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
 Write-Host "Verified program archive: $archive (SHA256 $sha)"

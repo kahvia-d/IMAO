@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -29,7 +30,7 @@ public sealed record RoutePlanningState
     public RouteStop? PreviousTarget { get; init; }
     public ulong Revision { get; init; }
     public ulong Generation { get; init; }
-    public string Message { get; init; } = "打开游戏大地图后开始选点：键鼠点底部中央的圆钮，手柄按 LB。";
+    public string Message { get; init; } = UiText.Get("打开游戏大地图后开始选点：键鼠点底部中央的圆钮，手柄按 LB。");
     public int SelectedCount { get; init; }
     public int HiddenCount { get; init; }
     public RouteStart Start { get; init; } = new();
@@ -80,14 +81,14 @@ public sealed record RoutePlanningState
     public SavedAutomaticRoute[] SavedRoutes { get; init; } = [];
 
     public static RoutePlanningState FromJson(JsonElement data) =>
-        data.Deserialize<RoutePlanningState>(JsonOptions) ?? throw new JsonException("自动路线状态为空");
+        data.Deserialize<RoutePlanningState>(JsonOptions) ?? throw new JsonException(UiText.Get("自动路线状态为空"));
 
     public string NavigationLabel => NavigationStatus switch
     {
-        "waitingForLocation" => "等待同场景有效定位",
-        "navigating" => "导航中",
-        "finished" => "路线目标已处理完毕",
-        _ => "已暂停"
+        "waitingForLocation" => UiText.Get("等待同场景有效定位"),
+        "navigating" => UiText.Get("导航中"),
+        "finished" => UiText.Get("路线目标已处理完毕"),
+        _ => UiText.Get("已暂停")
     };
 
     /// <summary>
@@ -101,16 +102,16 @@ public sealed record RoutePlanningState
 
     public bool Guiding => IsGuiding(NavigationStatus);
 
-    public string AutoReplanLabel => !AutoReplanEnabled ? "实时规划已关闭" : AutoReplanComputing ? "正在调整路线" : AutoReplanStatus switch
+    public string AutoReplanLabel => !AutoReplanEnabled ? UiText.Get("实时规划已关闭") : AutoReplanComputing ? UiText.Get("正在调整路线") : AutoReplanStatus switch
     {
-        "waitingForLocation" => "等待可靠定位",
-        "paused" => "实时规划已暂停",
-        "saveFailed" => "保存失败，保留原路线",
-        "nearTarget" => "已接近当前目标",
-        "editing" => "选点期间暂停实时规划",
-        "confirmingTarget" => "正在确认更合适的目标",
-        "cooldown" => "继续前往新目标",
-        _ => "实时规划已开启"
+        "waitingForLocation" => UiText.Get("等待可靠定位"),
+        "paused" => UiText.Get("实时规划已暂停"),
+        "saveFailed" => UiText.Get("保存失败，保留原路线"),
+        "nearTarget" => UiText.Get("已接近当前目标"),
+        "editing" => UiText.Get("选点期间暂停实时规划"),
+        "confirmingTarget" => UiText.Get("正在确认更合适的目标"),
+        "cooldown" => UiText.Get("继续前往新目标"),
+        _ => UiText.Get("实时规划已开启")
     };
 }
 
@@ -146,11 +147,12 @@ public sealed record RouteStop
     public bool Skipped { get; init; }
     public int Order { get; init; }
 
-    public string DisplayName => string.IsNullOrWhiteSpace(Name) ? (string.IsNullOrWhiteSpace(NameId) ? PointId : NameId) : Name;
-    public string FloorLabel => string.IsNullOrWhiteSpace(Level) ? "未知" : Level;
-    public string Description => IsFree ? $"{DisplayName} · {(FreeCategory == "collectible" ? "一次性收集，完成长期保留" : "每日凌晨 04:00 刷新")}" :
-        $"{DisplayName} · 楼层：{FloorLabel} · ID {PointId}";
-    public string StatusLabel => Completed ? "已完成" : Skipped ? "已跳过" : "待访问";
+    public string DisplayName => string.IsNullOrWhiteSpace(Name) ? (string.IsNullOrWhiteSpace(NameId) ? PointId : NameId)
+        : IsFree ? Name : GameText.Display(Name);
+    public string FloorLabel => string.IsNullOrWhiteSpace(Level) ? UiText.Get("未知") : GameText.Display(Level);
+    public string Description => IsFree ? $"{DisplayName} · {(FreeCategory == "collectible" ? UiText.Get("一次性收集，完成长期保留") : UiText.Get("每日凌晨 04:00 刷新"))}" :
+        UiText.Format($"{DisplayName} · 楼层：{FloorLabel} · ID {PointId}");
+    public string StatusLabel => Completed ? UiText.Get("已完成") : Skipped ? UiText.Get("已跳过") : UiText.Get("待访问");
     public string ListLabel => $"{(Order > 0 ? $"{Order}. " : "")}{Description} · {StatusLabel}";
 }
 
@@ -195,7 +197,7 @@ public sealed record RouteKindSummary
     /// </summary>
     [JsonPropertyName("icon")]
     public string? IconPath { get; init; }
-    public string Label => string.IsNullOrWhiteSpace(Name) ? NameId : Name;
+    public string Label => string.IsNullOrWhiteSpace(Name) ? NameId : GameText.Display(Name);
     public string IconUri
     {
         get
@@ -233,7 +235,7 @@ public sealed record SavedAutomaticRoute
     public bool HandDrawn { get; init; }
     /// <summary>The file could not be read; the row stays visible so it can still be deleted.</summary>
     public bool Corrupt { get; init; }
-    public string Label => $"{(string.IsNullOrWhiteSpace(Name) ? Id : Name)} · {SceneName}";
+    public string Label => $"{(string.IsNullOrWhiteSpace(Name) ? Id : Name)} · {GameText.Display(SceneName)}";
     /// <summary>
     /// Row title. <see cref="Current"/> marks the route the list opens on — the one being followed, or the
     /// generated preview — and the dot is the only cue for "this is the one you are on". It is set while
@@ -245,10 +247,10 @@ public sealed record SavedAutomaticRoute
     [JsonIgnore] public bool Selected { get; set; }
     /// <summary>Whether the list is in batch mode, so the row shows a checkbox instead of plain text.</summary>
     [JsonIgnore] public bool Batch { get; set; }
-    public string KindLabel => Kinds.Length == 0 ? (HandDrawn ? "自由点" : "无点位类型")
+    public string KindLabel => Kinds.Length == 0 ? (HandDrawn ? UiText.Get("自由点") : UiText.Get("无点位类型"))
         : string.Join("、", Kinds.Select(kind => kind.Label));
-    public string DetailLabel => $"{StopCount} 个点 · {(string.IsNullOrWhiteSpace(SceneName) ? "未知地图" : SceneName)} · " +
-        (HandDrawn ? "手绘 · " + (LegacyHandDrawn ? "旧版兼容" : RouteCategory=="collectible" ? "收集物" : "非收集物") + (FreePointSummary.Length>0 ? " · " + FreePointSummary : "") : "自动") + (Corrupt ? " · 文件损坏" : "");
+    public string DetailLabel => UiText.Format($"{StopCount} 个点 · {(string.IsNullOrWhiteSpace(SceneName) ? UiText.Get("未知地图") : GameText.Display(SceneName))} · ") +
+        (HandDrawn ? UiText.Get("手绘 · ") + (LegacyHandDrawn ? UiText.Get("旧版兼容") : RouteCategory=="collectible" ? UiText.Get("收集物") : UiText.Get("非收集物")) + (FreePointSummary.Length>0 ? " · " + FreePointSummary : "") : UiText.Get("自动")) + (Corrupt ? UiText.Get(" · 文件损坏") : "");
 }
 
 /// <summary>
@@ -268,7 +270,7 @@ public sealed record RouteCollection
     public bool System { get; init; }
     [JsonIgnore] public bool Selected { get; set; }
     public string DisplayLabel => (Current ? "● " : "") + Name;
-    public string DetailLabel => System ? $"{RouteCount} 条 · 默认" : $"{RouteCount} 条";
+    public string DetailLabel => System ? UiText.Format($"{RouteCount} 条 · 默认") : UiText.Format($"{RouteCount} 条");
     /// <summary>Whether this row can be renamed or deleted at all, which the buttons ask before acting.</summary>
     public bool Editable => !System;
 }
@@ -300,8 +302,8 @@ public sealed record RouteBundleTransfer
     /// <summary>How many routes the import would actually write.</summary>
     public int ImportableCount => Math.Max(0, RouteCount - Skipped);
     /// <summary>The name the package would arrive under, for the sentence the player is shown.</summary>
-    public string PackageLabel => IsCollection && CollectionName.Length > 0 ? $"合集「{CollectionName}」" : "路线包";
-    public string SkippedLabel => Skipped > 0 ? $"（另有 {Skipped} 条读不出来，会跳过）" : "";
+    public string PackageLabel => IsCollection && CollectionName.Length > 0 ? UiText.Format($"合集「{CollectionName}」") : UiText.Get("路线包");
+    public string SkippedLabel => Skipped > 0 ? UiText.Format($"（另有 {Skipped} 条读不出来，会跳过）") : "";
 }
 
 public sealed record HandRouteNodeState

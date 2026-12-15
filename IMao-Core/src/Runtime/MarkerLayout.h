@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -32,7 +33,7 @@ class MarkerLayoutSettings {
 public:
     static int OverlapPercent() { return overlap_.load(std::memory_order_relaxed); }
     static void Apply(int percent) {
-        if (percent < 1 || percent > 100) throw std::invalid_argument("图标合并重叠阈值必须在 1–100 之间");
+        if (percent < 1 || percent > 100) throw std::invalid_argument(DisplayLanguage::Choose("图标合并重叠阈值必须在 1–100 之间", "Icon overlap threshold must be 1–100"));
         overlap_.store(percent, std::memory_order_relaxed);
     }
 private:

@@ -43,7 +43,7 @@ class LocalItemFilter
         string source = File.Exists(path) ? path : legacyPath;
         if (!File.Exists(source)) return new();
         return JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, int>>>(File.ReadAllText(source))
-            ?? throw new JsonException("筛选设置不是有效对象");
+            ?? throw new JsonException(UiText.Get("筛选设置不是有效对象"));
     }
 
     public List<FilterItemDatas> GetFilteredItemsDatas()
@@ -60,7 +60,7 @@ class LocalItemFilter
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
             {
-                LastError = "无法读取筛选设置：" + exception.Message;
+                LastError = UiText.Get("无法读取筛选设置：") + exception.Message;
             }
             return result.Select(item => new FilterItemDatas(item.Key, item.Value)).ToList();
         }
@@ -87,7 +87,7 @@ class LocalItemFilter
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
             {
-                LastError = "无法保存筛选设置：" + exception.Message;
+                LastError = UiText.Get("无法保存筛选设置：") + exception.Message;
                 return false;
             }
         }

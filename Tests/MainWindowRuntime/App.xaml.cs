@@ -20,6 +20,8 @@ public partial class App : Application
     public App() { InitializeComponent(); UnhandledException += (_,e)=> { File.AppendAllText(Path.Combine(AppContext.BaseDirectory,"ui-tests.log"),"UNHANDLED "+e.Exception+"\n"); }; }
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
+        var locale = Environment.GetCommandLineArgs().FirstOrDefault(a => a is "--test-en-US" or "--test-zh-CN")?[7..];
+        if (locale is not null) UiLanguage.Apply(locale);
         using var log = new StreamWriter(Path.Combine(AppContext.BaseDirectory,"ui-tests.log"),false) { AutoFlush=true };
         var window=new Window { Title="IMao · 独立界面验收" };
         TestApp.MainWindow=window;
@@ -55,6 +57,37 @@ public partial class App : Application
         void Check(bool valid,string message) { if(!valid) throw new Exception(message); assertions++; log.WriteLine("PASS "+message); }
         try
         {
+            if (locale is not null)
+            {
+                bool en = locale == "en-US";
+                foreach (var (kind, control, label) in new[]
+                {
+                    (typeof(StartViewModel), "CountryBtn_1", en ? "Huanglong" : "瑝珑"),
+                    (typeof(FunctionViewModel), "RouteCollectionNew", en ? "New" : "新建合集"),
+                    (typeof(FilterViewModel), "FilterTitle", en ? "Filters" : "点位筛选"),
+                    (typeof(SettingsViewModel), "CategoryBtn_Sync", en ? "Profiles & sync" : "记录本与云同步"),
+                    (typeof(UsageGuideViewModel), "DocNav_1", en ? "1. Getting started" : "1. 快速上手"),
+                    (typeof(DiagnosticsViewModel), "PerformanceEntry", en ? "Performance" : "性能分析")
+                })
+                {
+                    navigation.NavigateTo(kind.FullName!);
+                    await Task.Delay(300);
+                    shell.UpdateLayout();
+                    var page = (Page)navigation.Frame!.Content;
+                    var target = page is FilterPage filter ? filter.Filter.FindName(control) : page.FindName(control);
+                    var actual = target is TextBlock text ? text.Text : (target as Button)?.Content?.ToString();
+                    Check(actual == label, $"{locale} {control} expected {label}, got {actual}");
+                    if (page is FunctionPage)
+                        Check(((TextBlock)page.FindName("AutoRouteListSummary")).Text.Contains(en ? "No active route" : "没有在走的路线"), "Dynamic route status");
+                    if (page is DiagnosticsPage)
+                        Check(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName((UIElement)page.FindName("Diagnostics_CaptureProgress")) ==
+                            (en ? "Recording progress" : "采集进度"), "Localized accessibility labels");
+                    await Capture(shell, $"{locale}-{page.GetType().Name}.png");
+                }
+                log.WriteLine($"ALL {assertions} LOCALIZATION ASSERTIONS PASSED");
+                Environment.ExitCode = 0;
+                return;
+            }
             if (Environment.GetCommandLineArgs().Contains("--test-performance"))
             {
                 await using var monitor = new PerformanceMonitor(Path.Combine(updateRoot, "Performance"), "fixture",

@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using System.Text.Json;
 using IMao_WinUI.Core.KuroSync;
 using IMao_WinUI.Helpers;
@@ -92,22 +93,22 @@ public sealed class KuroProgressSyncService
         string account = LedgerAccount(profileId);
         if (account.Length == 0)
             return new KuroCredentialStatus(account, false, false,
-                $"记录本 {profileId} 还没有绑定库街区账号；绑定之后才能同步。");
+                UiText.Format($"记录本 {profileId} 还没有绑定库街区账号；绑定之后才能同步。"));
         bool stored = TryReadCredential(profileId, out var credential);
         if (!stored)
         {
             var known = vault.StoredAccounts();
             string hint = known.Count == 0
-                ? "本机还没有任何库街区凭据。"
-                : $"本机已有凭据的账号：{string.Join("、", known)}。";
+                ? UiText.Get("本机还没有任何库街区凭据。")
+                : UiText.Format($"本机已有凭据的账号：{string.Join("、", known)}。");
             return new KuroCredentialStatus(account, false, false,
-                $"{hint}没有账号 {account} 的凭据；请打开已登录的库街区大地图，点扩展图标 →「连接桌面端」。");
+                UiText.Format($"{hint}没有账号 {account} 的凭据；请打开已登录的库街区大地图，点扩展图标 →「连接桌面端」。"));
         }
         if (BindingMismatch(account, credential.AccountId))
             return new KuroCredentialStatus(account, true, false,
-                $"本机账号 {account} 的凭据属于账号 {credential.AccountId}；请重新连接一次库街区。");
+                UiText.Format($"本机账号 {account} 的凭据属于账号 {credential.AccountId}；请重新连接一次库街区。"));
         return new KuroCredentialStatus(account, true, true,
-            "本机已有这个账号的凭据，可以「预览同步」了。");
+            UiText.Get("本机已有这个账号的凭据，可以「预览同步」了。"));
     }
 
     private void EnsureCredentialMatchesBinding(KuroCredential credential, string profileId)
@@ -115,8 +116,8 @@ public sealed class KuroProgressSyncService
         string bound = LedgerAccount(profileId);
         if (!BindingMismatch(bound, credential.AccountId)) return;
         throw new InvalidOperationException(
-            $"记录本 {profileId} 绑定的是库街区账号 {bound}，但本机凭据属于账号 {credential.AccountId}。" +
-            "请在设置页把绑定改成这个账号，或重新连接一次库街区。");
+            UiText.Format($"记录本 {profileId} 绑定的是库街区账号 {bound}，但本机凭据属于账号 {credential.AccountId}。") +
+            UiText.Get("请在设置页把绑定改成这个账号，或重新连接一次库街区。"));
     }
 
     public async Task<IReadOnlyList<KuroMapState>> GetStatesAsync(CancellationToken cancellationToken = default)
@@ -206,12 +207,12 @@ public sealed class KuroProgressSyncService
         CancellationToken cancellationToken)
     {
         var credential = await ResolveCredentialWithWebDavAsync(profileId, cancellationToken);
-        progress?.Report(new("正在准备…", 0, 0));
+        progress?.Report(new(UiText.Get("正在准备…"), 0, 0));
         await EnsureActiveProfileAsync(profileId, cancellationToken);
         using var client = new KuroMapProgressClient();
-        progress?.Report(new("正在读取库街区的区域列表…", 0, 0));
+        progress?.Report(new(UiText.Get("正在读取库街区的区域列表…"), 0, 0));
         var published = await client.GetStatesAsync(cancellationToken);
-        progress?.Report(new("正在读取库街区已完成的点位…", 0, 0));
+        progress?.Report(new(UiText.Get("正在读取库街区已完成的点位…"), 0, 0));
         var (completed, _) = await RunWithCredentialRefreshAsync(
             profileId, credential,
             token => client.GetCompletedIdsAsync(token, deviceId, cancellationToken),
@@ -222,7 +223,7 @@ public sealed class KuroProgressSyncService
         // field entirely — and the comparison below is exactly what a first synchronization needs: nothing
         // to pull, and every local completion to push. Refusing it here used to greet every new player with
         // a red error that looked like IMAO had failed to read their data.
-        progress?.Report(new($"正在比对两边的点位（库街区 {cloudIds.Length} 个）…", 0, 0));
+        progress?.Report(new(UiText.Format($"正在比对两边的点位（库街区 {cloudIds.Length} 个）…"), 0, 0));
         var data = await core.ExecuteMarkerAsync("markerPreviewSync", new
         {
             profileId,
@@ -237,7 +238,7 @@ public sealed class KuroProgressSyncService
             int id = row.GetProperty("stateId").GetInt32();
             rows.Add(new KuroSyncRegionComparison(
                 id,
-                names.TryGetValue(id, out var name) ? name : $"区域 {id}",
+                names.TryGetValue(id, out var name) ? name : UiText.Format($"区域 {id}"),
                 ReadIds(row, "remoteIds"),
                 row.TryGetProperty("initialized", out var initialized) && initialized.GetBoolean(),
                 Read(row, "localCompleted"), Read(row, "remoteCompleted"), Read(row, "bothCompleted"), Read(row, "pendingLocal"),
@@ -260,7 +261,7 @@ public sealed class KuroProgressSyncService
             ? value.GetString() ?? "" : "";
         if (active != profileId)
             throw new InvalidOperationException(
-                $"当前地图显示的点位档案是 {active}，不是要同步的 {profileId}。请先在设置页把 {profileId} 切换为当前档案，同步不会替你切换。");
+                UiText.Format($"当前地图显示的点位档案是 {active}，不是要同步的 {profileId}。请先在设置页把 {profileId} 切换为当前档案，同步不会替你切换。"));
     }
 
     /// <summary>
@@ -288,20 +289,20 @@ public sealed class KuroProgressSyncService
         IProgress<KuroSyncProgress>? progress, CancellationToken cancellationToken)
     {
         var credential = await ResolveCredentialWithWebDavAsync(profileId, cancellationToken);
-        progress?.Report(new("正在准备…", 0, 0));
+        progress?.Report(new(UiText.Get("正在准备…"), 0, 0));
         await EnsureActiveProfileAsync(profileId, cancellationToken);
         using var client = new KuroMapProgressClient();
-        progress?.Report(new("正在核对库街区进度是否变化…", 0, 0));
+        progress?.Report(new(UiText.Get("正在核对库街区进度是否变化…"), 0, 0));
         var (current, activeCredential) = await RunWithCredentialRefreshAsync(
             profileId, credential,
             token => client.GetCompletedIdsAsync(token, deviceId, cancellationToken),
             cancellationToken);
         credential = activeCredential;
-        if (!current.SetEquals(comparison.CloudIds)) throw new InvalidOperationException("库街区进度在预览之后已变化，请重新预览再应用。");
+        if (!current.SetEquals(comparison.CloudIds)) throw new InvalidOperationException(UiText.Get("库街区进度在预览之后已变化，请重新预览再应用。"));
         // Upload first, so the cloud read below already contains the pushed points
         // and the local baseline ends up consistent with both sides.
         var pushedByState = await PushPendingAsync(profileId, credential.Token, comparison.Regions,
-            "正在把本地点位上传到库街区", progress, cancellationToken);
+            UiText.Get("正在把本地点位上传到库街区"), progress, cancellationToken);
         int pushed = pushedByState.Sum(pair => pair.Value.Count);
         int regions = 0;
         // Regions with nothing on either side have nothing to merge; the others
@@ -316,7 +317,7 @@ public sealed class KuroProgressSyncService
             // Pushed identities are part of the cloud baseline now; the store
             // already acknowledged them, so only the rest has to be applied.
             var regionCloud = region.CloudIds.Concat(pushedByState.GetValueOrDefault(region.StateId, [])).Distinct().ToList();
-            progress?.Report(new($"正在把库街区的点位写进本地（区域 {region.StateId}）…", regions, targets.Count));
+            progress?.Report(new(UiText.Format($"正在把库街区的点位写进本地（区域 {region.StateId}）…"), regions, targets.Count));
             await core.ExecuteMarkerAsync(region.Initialized ? "markerApplyRemote" : "markerInitializeSync", new
             {
                 profileId,
@@ -325,17 +326,17 @@ public sealed class KuroProgressSyncService
                 remoteIds = regionCloud
             }, cancellationToken);
             ++regions;
-            progress?.Report(new("正在把库街区的点位写进本地…", regions, targets.Count));
+            progress?.Report(new(UiText.Get("正在把库街区的点位写进本地…"), regions, targets.Count));
         }
         // Applying the union can queue completions the cloud has never seen (an old
         // local mark, or one imported from the pre-rewrite record). Push those in the
         // same pass so the player does not have to synchronize twice to see them land.
         var queued = await PushPendingAsync(profileId, credential.Token, comparison.Regions,
-            "正在上传刚排队的点位", progress, cancellationToken);
+            UiText.Get("正在上传刚排队的点位"), progress, cancellationToken);
         pushed += queued.Sum(pair => pair.Value.Count);
         // Report the queue as it stands now instead of doing arithmetic on the preview,
         // because this pass may have added to it.
-        progress?.Report(new("正在整理同步结果…", 0, 0));
+        progress?.Report(new(UiText.Get("正在整理同步结果…"), 0, 0));
         var outbox = await core.ExecuteMarkerAsync("markerGetOutbox", new { profileId, limit = 1 }, cancellationToken);
         int pending = outbox.TryGetProperty("total", out var pendingTotal) && pendingTotal.TryGetInt32(out int remaining)
             ? remaining : Math.Max(0, comparison.PendingLocal - pushed);

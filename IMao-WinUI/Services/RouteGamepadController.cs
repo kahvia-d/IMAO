@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Models;
 using IMao_WinUI.Views;
 using Microsoft.UI.Dispatching;
@@ -67,16 +68,16 @@ internal sealed class RouteGamepadController(CoreHostService core) : IDisposable
             core.ReportGamepadDiagnostic("toolbar-activation", activation.ToString());
             if (operation != generation) return;
             if (!activation.Success || host is not { IsForeground: true })
-                throw new InvalidOperationException("路线工具栏未取得手柄焦点，请切回游戏大地图后重试。");
+                throw new InvalidOperationException(UiText.Get("路线工具栏未取得手柄焦点，请切回游戏大地图后重试。"));
             opening = false;
-            StatusChanged?.Invoke("路线工具栏 · 左摇杆选择 / A 确认 / B 返回游戏");
+            StatusChanged?.Invoke(UiText.Get("路线工具栏 · 左摇杆选择 / A 确认 / B 返回游戏"));
         }
         catch (Exception e)
         {
             if (operation == generation)
             {
-                Stop("路线工具栏未打开：" + e.Message, restoreGame: true);
-                if (e is not OperationCanceledException) core.ReportUserError("路线工具栏未打开：" + e.Message);
+                Stop(UiText.Get("路线工具栏未打开：") + e.Message, restoreGame: true);
+                if (e is not OperationCanceledException) core.ReportUserError(UiText.Get("路线工具栏未打开：") + e.Message);
             }
             else if (prepared != 0) _ = EndNativeAsync(prepared);
         }
@@ -101,12 +102,12 @@ internal sealed class RouteGamepadController(CoreHostService core) : IDisposable
         }
         if (!sample.Connected || sample.DeviceId != device || host is not { IsForeground: true } ||
             lastTickAt != 0 && (now < lastTickAt || now - lastTickAt > 200))
-        { Stop("路线手柄操作已暂停", restoreGame: true); return; }
+        { Stop(UiText.Get("路线手柄操作已暂停"), restoreGame: true); return; }
         lastTickAt = now;
         bool edge = sample.Buttons != previous.Buttons || Other(sample) != Other(previous);
         if (!edge && now - lastQueuedAt < 32) return;
         if (pending.Count >= 24 || pending.First is { } first && now - first.Value.At >= 180)
-        { Stop("路线输入延迟过高，已取消本次操作", restoreGame: true); return; }
+        { Stop(UiText.Get("路线输入延迟过高，已取消本次操作"), restoreGame: true); return; }
         // Preserve every button/trigger edge. Only adjacent analog samples can coalesce.
         if (!edge && pending.Last is { } last && last.Value.Sample.Buttons == sample.Buttons &&
             Other(last.Value.Sample) == Other(sample)) last.Value = (sample, now);
@@ -124,7 +125,7 @@ internal sealed class RouteGamepadController(CoreHostService core) : IDisposable
             {
                 var (sample, at) = first.Value; pending.RemoveFirst();
                 if (Environment.TickCount64 - at >= 180 || host is not { IsForeground: true })
-                { Stop("输入已过期，已取消本次操作", restoreGame: true); return; }
+                { Stop(UiText.Get("输入已过期，已取消本次操作"), restoreGame: true); return; }
                 var result = await core.ExecuteMarkerAsync("markerRouteGamepadInput", new
                 {
                     sessionId, sequence = ++sequence, connected = sample.Connected,
@@ -146,12 +147,12 @@ internal sealed class RouteGamepadController(CoreHostService core) : IDisposable
                 string phase = result.TryGetProperty("phase", out var p) ? p.GetString() ?? "ended" : "ended";
                 if (phase == "handoff") { PrepareHandoff(); return; }
                 if (phase == "ended")
-                { Stop(result.TryGetProperty("message", out var m) ? m.GetString() ?? "已返回游戏" : "已返回游戏", restoreGame: true); return; }
+                { Stop(result.TryGetProperty("message", out var m) ? m.GetString() ?? UiText.Get("已返回游戏") : UiText.Get("已返回游戏"), restoreGame: true); return; }
             }
         }
         catch (Exception e)
         {
-            if (operation == generation) Stop("路线手柄操作已停止：" + e.Message, restoreGame: true);
+            if (operation == generation) Stop(UiText.Get("路线手柄操作已停止：") + e.Message, restoreGame: true);
         }
         finally { if (operation == generation) sending = false; }
     }
@@ -199,7 +200,7 @@ internal sealed class RouteGamepadController(CoreHostService core) : IDisposable
     {
         if (!HasHost) return;
         handoff = true; handoffAt = Environment.TickCount64;
-        StopInput("正在打开攻略");
+        StopInput(UiText.Get("正在打开攻略"));
     }
 
     internal GamepadHandoffLease? AcquireHandoff(nint source)
@@ -226,7 +227,7 @@ internal sealed class RouteGamepadController(CoreHostService core) : IDisposable
         long attempt = ++returnAttempt;
         var cancellation = new CancellationTokenSource(); returnRequest = cancellation;
         var sourceIdentity = GamepadWindowIdentity.Capture(source.Handle);
-        StatusChanged?.Invoke("正在返回游戏…");
+        StatusChanged?.Invoke(UiText.Get("正在返回游戏…"));
         _ = ReportNativeReturnStatusAsync(retiringSessionId, attempt, "returning");
         try
         {
@@ -237,7 +238,7 @@ internal sealed class RouteGamepadController(CoreHostService core) : IDisposable
             else
             {
                 returnFailed = true;
-                StatusChanged?.Invoke("未能返回游戏。请松开全部按键后按 B 重试，或点击游戏窗口。");
+                StatusChanged?.Invoke(UiText.Get("未能返回游戏。请松开全部按键后按 B 重试，或点击游戏窗口。"));
                 _ = ReportNativeReturnStatusAsync(retiringSessionId, attempt, "failed");
             }
         }
@@ -307,7 +308,7 @@ internal sealed class RouteGamepadController(CoreHostService core) : IDisposable
     public void Dispose()
     {
         if (disposed) return;
-        StopInput("手柄输入已停止"); disposed = true;
+        StopInput(UiText.Get("手柄输入已停止")); disposed = true;
         returnRequest?.Cancel(); retirementTimer?.Stop(); RetireHost();
     }
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();

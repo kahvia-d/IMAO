@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <Folder Include="Models\" />
+    <EmbeddedResource Include="..\Assets\Updates\trusted-keys.json" LogicalName="trusted-keys.json" />
   </ItemGroup>
 
   <ItemGroup>

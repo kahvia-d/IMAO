@@ -1,4 +1,5 @@
 using System.Text.Json;
+using IMao_WinUI.Core.Helpers;
 
 namespace IMao_WinUI.Services;
 
@@ -16,7 +17,7 @@ internal static class LayerFloorNames
 
     /// "雾隐阁·下层" for "-2/58", or an empty string when no pack names that floor.
     public static string NameFor(string? level)
-        => level is not null && Table.Value.TryGetValue(level, out var found) ? found.Floor : "";
+        => level is not null && Table.Value.TryGetValue(level, out var found) ? GameText.Display(found.Floor) : "";
 
     /// The part of the name that identifies the floor inside its own layered map: "3楼" for
     /// "贵金属与艺术品藏区3楼", "上层" for "雾隐阁·上层", "三层" for "幽锁层·三层". A guide list only
@@ -26,7 +27,7 @@ internal static class LayerFloorNames
     public static string ShortFor(string? level)
     {
         if (level is null || !Table.Value.TryGetValue(level, out var found)) return "";
-        return Trim(found.Floor, found.Layer);
+        return GameText.Display(Trim(found.Floor, found.Layer));
     }
 
     private static string Trim(string floorName, string layerName)
@@ -59,7 +60,8 @@ internal static class LayerFloorNames
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        { GameText.Diagnostic("floor-labels-unavailable " + ex.GetType().Name); }
         return result;
     }
 }

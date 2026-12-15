@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using Microsoft.Win32.SafeHandles;
 using System.Diagnostics;
@@ -18,20 +19,20 @@ internal static class PerformanceRecorder
     internal static async Task RunAsync(string[] args, string root, string version)
     {
         if (args.Length != 3 || !int.TryParse(args[1], out int pid) || pid <= 0 ||
-            !Guid.TryParseExact(args[2], "B", out var id)) throw new IOException("无效的采集请求");
+            !Guid.TryParseExact(args[2], "B", out var id)) throw new IOException(UiText.Get("无效的采集请求"));
         using var core = Process.GetProcessById(pid);
         _ = core.Handle;
         if (!string.Equals(core.MainModule?.FileName, Path.Combine(AppContext.BaseDirectory, "IMao-CoreHost.exe"),
-            StringComparison.OrdinalIgnoreCase)) throw new IOException("采集目标来源不匹配");
+            StringComparison.OrdinalIgnoreCase)) throw new IOException(UiText.Get("采集目标来源不匹配"));
         using var pipe = new NamedPipeClientStream(".", $"IMao.Recorder.{pid}.{id:B}", PipeDirection.InOut,
             PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Identification);
         await pipe.ConnectAsync(5000);
         if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var server) || server != pid || core.HasExited)
-            throw new IOException("采集目标验证失败");
+            throw new IOException(UiText.Get("采集目标验证失败"));
         using var reader = new StreamReader(pipe, Encoding.UTF8, false, 65536, true);
         using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 65536, true) { AutoFlush = true };
         using var initial = JsonDocument.Parse(await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(6))
-            ?? throw new IOException("缺少采集目标"));
+            ?? throw new IOException(UiText.Get("缺少采集目标")));
         var start = initial.RootElement;
         int seconds = start.GetProperty("seconds").GetInt32();
         bool cloud = start.GetProperty("cloud").GetBoolean();

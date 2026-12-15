@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Models;
 using IMao_WinUI.Services;
 using Microsoft.UI.Windowing;
@@ -39,7 +40,7 @@ public sealed class GuideImageWindow : Window
 
     public GuideImageWindow()
     {
-        Title = "攻略图片 · IMao";
+        Title = UiText.Get("攻略图片 · IMao");
         var root = new Grid { Padding = new Thickness(16), RowSpacing = 10 };
         GamepadWindowChrome.ApplyTheme(root);
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -48,7 +49,7 @@ public sealed class GuideImageWindow : Window
 
         title = new TextBlock { FontSize = 17, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = GamepadWindowChrome.Brush("IMaoTextBrush", 0xE7F0F7), VerticalAlignment = VerticalAlignment.Center };
-        root.Children.Add(GamepadWindowChrome.Header(this, title, CloseFromChromeAsync, "关闭大图"));
+        root.Children.Add(GamepadWindowChrome.Header(this, title, CloseFromChromeAsync, UiText.Get("关闭大图")));
 
         picture = new Image { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
         scroll = new ScrollViewer
@@ -98,14 +99,14 @@ public sealed class GuideImageWindow : Window
     /// Shows one picture. <paramref name="gameBounds"/> is the game's client rectangle when
     /// the core knows it, so the picture lands on the monitor the player is looking at.
     /// </summary>
-    internal void ShowImage(string path, string header, string statusText, RectInt32? gameBounds, bool gamepad)
+    internal void ShowImage(BitmapImage preview, string header, string statusText, RectInt32? gameBounds, bool gamepad)
     {
         if (closed) return;
         title.Text = header;
         status.Text = statusText;
         hint.Text = gamepad
-            ? "LT 缩小 · RT 放大 · 右摇杆/方向键平移 · B 返回攻略"
-            : "滚轮或按钮缩放 · 滚动条平移 · Enter / Esc 关闭大图";
+            ? UiText.Get("LT 缩小 · RT 放大 · 右摇杆/方向键平移 · B 返回攻略")
+            : UiText.Get("滚轮或按钮缩放 · 滚动条平移 · Enter / Esc 关闭大图");
         anchor = gameBounds;
         workArea = gameBounds is { } game
             ? DisplayArea.GetFromRect(game, DisplayAreaFallback.Nearest).WorkArea
@@ -115,9 +116,8 @@ public sealed class GuideImageWindow : Window
         picture.Width = double.NaN;
         picture.Height = double.NaN;
         AppWindow.MoveAndResize(GuidePlacement.CenteredHalf(anchor, workArea));
-        FitToPicture();
         scroll.ChangeView(0, 0, 1f, true);
-        Show(path);
+        SetSource(preview);
         Activate();
     }
 
@@ -126,13 +126,10 @@ public sealed class GuideImageWindow : Window
 
     internal void SetSource(ImageSource? source)
     {
-        if (source is BitmapImage bitmap)
-        {
-            bitmap.ImageOpened += (_, _) => FitToPicture();
-            currentBitmap = bitmap;
-        }
+        currentBitmap = source as BitmapImage;
         picture.Source = source;
-        FitToPicture();
+        if (source is not null) FitToPicture();
+        else scroll.ChangeView(0, 0, 1f, true);
     }
 
     /// <summary>
@@ -170,18 +167,7 @@ public sealed class GuideImageWindow : Window
     {
         if (closed) return;
         AppWindow.Hide();
-    }
-
-    private void Show(string path)
-    {
-        var bitmap = new BitmapImage();
-        // The decoder reports the pixel size asynchronously, which is the moment the window can
-        // take the picture's aspect. Until then it keeps the half-screen frame it opened with.
-        bitmap.ImageOpened += (_, _) => FitToPicture();
-        bitmap.ImageFailed += (_, _) => status.Text = "图片无法显示，可在库街区查看";
-        bitmap.UriSource = new Uri(path);
-        currentBitmap = bitmap;
-        picture.Source = bitmap;
+        SetSource(null);
     }
 
     private Task CloseFromChromeAsync()

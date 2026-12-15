@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include "RoutePlanningModel.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -39,22 +40,22 @@ public:
     static Result Import(const nlohmann::json& document, const std::string& name, const std::string& profileId,
         const SceneLookup& sceneLookup, const PointLookup& pointLookup, double endpointTolerance = 1e-6) {
         Result result;
-        if (!document.is_object()) { result.rejected = "路线文件必须是场景对象"; return result; }
+        if (!document.is_object()) { result.rejected = DisplayLanguage::Choose("路线文件必须是场景对象", "Expected a scene object in the route file"); return result; }
         for (const auto& [sceneName, segments] : document.items()) {
             const int sceneId = sceneLookup(sceneName);
-            if (sceneId <= 0) { result.rejected = "路线场景无法识别：" + sceneName; return result; }
-            if (!segments.is_array()) { result.rejected = "路线线段必须是数组"; return result; }
+            if (sceneId <= 0) { result.rejected = DisplayLanguage::Choose("路线场景无法识别：", "Unknown scene · ") + sceneName; return result; }
+            if (!segments.is_array()) { result.rejected = DisplayLanguage::Choose("路线线段必须是数组", "Expected a segment array"); return result; }
             std::vector<Coordinate> points;
             for (const auto& segment : segments) {
-                if (!segment.is_array() || segment.size() != 2) { result.rejected = "路线线段必须包含两个端点"; return result; }
+                if (!segment.is_array() || segment.size() != 2) { result.rejected = DisplayLanguage::Choose("路线线段必须包含两个端点", "Each segment needs two endpoints"); return result; }
                 for (std::size_t endpoint = 0; endpoint < 2; ++endpoint) {
                     const auto& value = segment[endpoint];
                     if (!value.is_array() || value.size() != 2 || !value[0].is_number() || !value[1].is_number()) {
-                        result.rejected = "路线端点必须包含两个数值坐标";
+                        result.rejected = DisplayLanguage::Choose("路线端点必须包含两个数值坐标", "Each endpoint needs two coordinates");
                         return result;
                     }
                     const Coordinate point{value[0].get<double>(), value[1].get<double>()};
-                    if (!std::isfinite(point.x) || !std::isfinite(point.y)) { result.rejected = "路线坐标必须为有限数值"; return result; }
+                    if (!std::isfinite(point.x) || !std::isfinite(point.y)) { result.rejected = DisplayLanguage::Choose("路线坐标必须为有限数值", "Coordinates must be finite"); return result; }
                     points.push_back(point);
                 }
             }

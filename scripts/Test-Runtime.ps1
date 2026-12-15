@@ -61,6 +61,8 @@ if (-not $SkipBuild -or (Test-Path -LiteralPath (Join-Path $taskRepo 'x64\Releas
 }
 $taskHostArgument = if ($SkipHost) { '' } else { ' "' + (Join-Path $taskRepo 'x64\Release') + '"' }
 Invoke-TestCommand ('"' + $env:IMAO_DOTNET + '" "' + (Join-Path $taskManagedOutput 'ManagedRuntime.dll') + '"' + $taskHostArgument) 'managed-tests.log'
+Invoke-TestCommand ('"' + $env:IMAO_DOTNET + '" run --project Tests\UiLocalization -c Release -p:NuGetAudit=false') 'ui-localization-tests.log'
+Invoke-TestCommand ('"' + $env:IMAO_DOTNET + '" run --project Tests\LanguageRuntime -c Release -p:NuGetAudit=false -- "' + $taskRepo + '"') 'language-runtime-tests.log'
 & (Join-Path $PSScriptRoot 'Test-ResourceUpdates.ps1') -OutputDirectory (Join-Path $taskOutput 'resource-updates')
 Invoke-TestCommand ('"' + $env:IMAO_DOTNET + '" run --project Tests\PerformanceMonitoring -c Release -p:NuGetAudit=false -- "' + (Join-Path $taskOutput 'performance-monitor') + '"' + $taskHostArgument) 'performance-monitor-tests.log'
 & (Join-Path $PSScriptRoot 'Test-ProgramUpdates.ps1') -OutputDirectory (Join-Path $taskOutput 'program-updates')

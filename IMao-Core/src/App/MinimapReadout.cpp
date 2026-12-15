@@ -1,3 +1,4 @@
+#include "../Runtime/UiLanguage.h"
 #include "MinimapPass.h"
 #include "../Runtime/RuntimeStatus.h"
 #include "../Runtime/OverlayPacing.h"
@@ -385,7 +386,7 @@ void App::MinimapPass::SubmitReadout(bool stalledTracker) {
                 std::chrono::duration_cast<std::chrono::milliseconds>(submitNow.time_since_epoch()).count()) +
             " trigger=" + std::string(stalledTracker ? "tracker-stalled" : "recovery"));
     if (app.coordinateRecovery.State() == CoordinateLockState::Recovering)
-        RuntimeStatus::SetLocalization("recovering", {}, "正在参考坐标文字缩小图像搜索范围");
+        RuntimeStatus::SetLocalization("recovering", {}, DisplayLanguage::Choose("正在参考坐标文字缩小图像搜索范围", "Using coordinates to narrow the search"));
 }
 
 int App::MinimapPass::DiagnoseScene(const Coordinate& identifyCoordinate) const {

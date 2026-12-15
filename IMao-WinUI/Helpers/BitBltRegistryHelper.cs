@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using Microsoft.Win32;
 
 namespace IMao_WinUI.Helpers;
@@ -30,11 +31,11 @@ public static class BitBltRegistryHelper
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences")
-                ?? throw new IOException("无法打开 Windows 图形设置");
+                ?? throw new IOException(UiText.Get("无法打开 Windows 图形设置"));
             const string name = "DirectXUserGlobalSettings";
             var original = key.GetValue(name);
             if (original is not null && original is not string)
-                throw new IOException("Windows 图形设置类型异常，已保留原值");
+                throw new IOException(UiText.Get("Windows 图形设置类型异常，已保留原值"));
             var updated = DisableSwapEffectUpgrade(original as string);
             if (!string.Equals(original as string, updated, StringComparison.Ordinal))
                 key.SetValue(name, updated, RegistryValueKind.String);
@@ -58,7 +59,7 @@ public static class BitBltRegistryHelper
             const string name = "DirectXUserGlobalSettings";
             var original = key.GetValue(name);
             if (original is not null && original is not string)
-                throw new IOException("Windows 图形设置类型异常，已保留原值");
+                throw new IOException(UiText.Get("Windows 图形设置类型异常，已保留原值"));
             var updated = RestoreSwapEffectUpgrade(original as string);
             if (string.IsNullOrEmpty(updated)) key.DeleteValue(name, throwOnMissingValue: false);
             else if (!string.Equals(original as string, updated, StringComparison.Ordinal)) key.SetValue(name, updated, RegistryValueKind.String);

@@ -8,6 +8,7 @@
     <NativeFileDialogSource Condition="'$(NativeFileDialogSource)' == ''">../../IMao-WinUI/Helpers/NativeFileDialog.cs</NativeFileDialogSource>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../IMao-WinUI.Core/Helpers/UiText.cs" Link="Production/UiText.cs" />
     <Compile Include="$(ResourcePackagePickerSource)" Link="ResourcePackagePicker.cs" />
     <Compile Include="$(NativeFileDialogSource)" Link="NativeFileDialog.cs" />
   </ItemGroup>

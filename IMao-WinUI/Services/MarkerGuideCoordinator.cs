@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Models;
 using IMao_WinUI.Views;
 using Microsoft.UI.Xaml;
@@ -15,6 +16,8 @@ public sealed class MarkerGuideCoordinator : IDisposable
     private readonly MarkerDetailService details;
     private MarkerGuideWindow? guide;
     private Window? chooser;
+    private long chooserRevision;
+    private string chooserProfile = "";
     /// <summary>The point the core's guide-window registration currently describes.</summary>
     private MarkerSelection? registeredSelection;
     private long registeredGeneration;
@@ -22,6 +25,8 @@ public sealed class MarkerGuideCoordinator : IDisposable
     private readonly SemaphoreSlim registrationLock = new(1, 1);
     private CancellationTokenSource connectionRequests = new();
     private CancellationTokenSource? openingRequest;
+    private CancellationTokenSource? routePrefetch;
+    private MarkerSelection? prefetchedTarget;
     private Window? registeredWindow;
     private object registration = new { hwnd = 0L };
     private long registrationRevision;
@@ -117,6 +122,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         core.PropertyChanged += OnCorePropertyChanged;
         guideLayoutTimer.Tick += RefreshGuideLayout;
         guideLayoutTimer.Start();
+        UpdateRoutePrefetch();
     }
 
     public bool IsGamepadSessionOpen => !disposed && gamepadSessionOpen && !gamepadOpening;
@@ -217,7 +223,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
                 GetForegroundWindow() != gameWindow || !capturedGame.IsCurrent) return;
             if (Unsigned(targets, "contextGeneration") != contextGeneration || Text(targets, "profileId") != profile ||
                 Text(targets, "sceneName") != scene)
-                throw new InvalidOperationException("地图或进度档案已变化，请重新打开手柄助手。");
+                throw new InvalidOperationException(UiText.Get("地图或进度档案已变化，请重新打开手柄助手。"));
             CloseGuide();
             chooser?.Close(); chooser = null;
             gamepadProfile = profile; gamepadScene = scene; gamepadGameWindow = gameWindow;
@@ -253,21 +259,21 @@ public sealed class MarkerGuideCoordinator : IDisposable
             gamepadPageGeneration++;
             var assistant = new GamepadAssistantWindow(HandleGamepadAsync, ExitGamepadToGameAsync) { FormatGamepadButtons = FormatGamepadButtons };
             gamepadAssistant = assistant;
-            assistant.Closed += (_, _) => { if (ReferenceEquals(gamepadAssistant, assistant)) SuspendGamepad("手柄助手已关闭"); };
+            assistant.Closed += (_, _) => { if (ReferenceEquals(gamepadAssistant, assistant)) SuspendGamepad(UiText.Get("手柄助手已关闭")); };
             assistant.PlaceNearGame(gameWindow);
             RenderGamepadList();
             // Creating/showing a WinUI window does not establish foreground ownership.
             // Do not expose an input session until the cross-process handoff succeeds.
             gamepadOpening = true;
             await RegisterWindowAsync(assistant);
-            if (!GamepadCurrent(operation) || GetForegroundWindow() != gameWindow) { SuspendGamepad("焦点已变化"); return; }
+            if (!GamepadCurrent(operation) || GetForegroundWindow() != gameWindow) { SuspendGamepad(UiText.Get("焦点已变化")); return; }
             var activation = await GamepadWindowActivation.TryActivateAsync(assistant, gameWindow, requests.Token);
             core.ReportGamepadDiagnostic("entry-activation", activation.ToString());
             if (!GamepadCurrent(operation)) return;
             if (!activation.Success || !IsForeground(assistant))
             {
-                SuspendGamepad("助手未取得前台焦点");
-                core.ReportUserError("手柄助手未能取得前台焦点，请切回游戏大地图后重试。");
+                SuspendGamepad(UiText.Get("助手未取得前台焦点"));
+                core.ReportUserError(UiText.Get("手柄助手未能取得前台焦点，请切回游戏大地图后重试。"));
                 return;
             }
             gamepadOpening = false;
@@ -276,7 +282,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         catch (OperationCanceledException) when (requests.IsCancellationRequested) { }
         catch (Exception e)
         {
-            if (operation == gamepadGeneration) { SuspendGamepad("打开失败"); core.ReportUserError("手柄助手未打开：" + e.Message); }
+            if (operation == gamepadGeneration) { SuspendGamepad(UiText.Get("打开失败")); core.ReportUserError(UiText.Get("手柄助手未打开：") + e.Message); }
         }
         finally
         {
@@ -382,7 +388,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
             }
         }
         catch (OperationCanceledException) { }
-        catch (Exception e) { if (IsGamepadSessionOpen) gamepadAssistant?.SetMessage("操作未完成：" + e.Message); }
+        catch (Exception e) { if (IsGamepadSessionOpen) gamepadAssistant?.SetMessage(UiText.Get("操作未完成：") + e.Message); }
     }
 
     /// <summary>
@@ -449,7 +455,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         core.ReportGamepadDiagnostic("guide-focus", activation.ToString());
         if (!session.IsCurrent(standaloneGamepadGeneration)) return;
         if (!activation.Success || !IsForeground(window))
-            core.ReportUserError("未能把聚焦切到攻略窗口：松开按键后按 LS 重试，或直接点击攻略窗口。");
+            core.ReportUserError(UiText.Get("未能把聚焦切到攻略窗口：松开按键后按 LS 重试，或直接点击攻略窗口。"));
     }
 
     /// <summary>
@@ -466,7 +472,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         // （此刻前台就是它）当场失效；而且它收起时前台已经是游戏，不会再把前台抢回攻略窗口。
         if (guide is { IsGamepadImageOpen: true } open && new IntPtr(WindowHandle(open)) == source) open.CloseGamepadImage();
         if (!result.Success && GetForegroundWindow() == source)
-            core.ReportUserError("未能返回游戏：松开按键后按 LS 重试，或直接点击游戏窗口。");
+            core.ReportUserError(UiText.Get("未能返回游戏：松开按键后按 LS 重试，或直接点击游戏窗口。"));
     }
 
     /// <summary>手柄长按进度：action 说明这是完成（A）的长按还是跳过（Y）的长按。</summary>
@@ -553,7 +559,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         returnSourceIdentity = GamepadWindowIdentity.Capture(new IntPtr(WindowHandle(source)));
         returnCleanup = cleanup;
         if (source is GamepadAssistantWindow assistant) assistant.SetBusy(true);
-        if (source is MarkerGuideWindow detail) detail.SetReturnState("正在返回游戏…");
+        if (source is MarkerGuideWindow detail) detail.SetReturnState(UiText.Get("正在返回游戏…"));
         if (ReferenceEquals(source, chooser)) foreach (var item in chooserActions) item.Button.IsEnabled = false;
         return RetryWindowReturnAsync();
     }
@@ -571,7 +577,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
             if (result.Success || !IsForeground(source)) FinishWindowReturn();
             else
             {
-                const string notice = "未能返回游戏。松开全部按键后按 B 重试，或点击游戏窗口。";
+                string notice = UiText.Get("未能返回游戏。松开全部按键后按 B 重试，或点击游戏窗口。");
                 if (source is GamepadAssistantWindow assistant) assistant.SetMessage(notice);
                 if (source is MarkerGuideWindow detail) detail.SetReturnState(notice);
                 core.ReportUserError(notice);
@@ -615,7 +621,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         var route = core.RoutePlanning.CurrentTarget;
         string name = route is not null && route.PointId == selection.PointId && route.StateId == selection.StateId
             ? route.DisplayName : selection.NameId;
-        return $"{prefix}{name}\n{LayerLabel(selection.Level)}点位 {selection.PointId[^Math.Min(6, selection.PointId.Length)..]}";
+        return UiText.Format($"{prefix}{name}\n{LayerLabel(selection.Level)}点位 {selection.PointId[^Math.Min(6, selection.PointId.Length)..]}");
     }
 
     // "雾隐阁·下层 (-2/58)" when the region pack names the floor, else the raw level. Shared by
@@ -624,7 +630,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
     {
         if (string.IsNullOrWhiteSpace(level)) return "";
         string name = LayerFloorNames.NameFor(level);
-        return name.Length > 0 ? $"图层 {name} ({level}) · " : $"图层 {level} · ";
+        return name.Length > 0 ? UiText.Format($"图层 {name} ({level}) · ") : UiText.Format($"图层 {level} · ");
     }
 
     // The chooser row's floor: "3楼" rather than "-3/15". Every candidate in this list is on the
@@ -641,24 +647,24 @@ public sealed class MarkerGuideCoordinator : IDisposable
         if (!IsGamepadSessionOpen || gamepadMenuRoute is not null || gamepadAssistant is not { } assistant) return;
         var entries = new List<GamepadAssistantEntry>();
         string Label(MarkerSelection point, string prefix) => names is not null && names.TryGetValue(point.PointId, out var name)
-            ? $"{prefix}{name}\n{LayerLabel(point.Level)}点位 {point.PointId[^Math.Min(6, point.PointId.Length)..]}"
+            ? UiText.Format($"{prefix}{name}\n{LayerLabel(point.Level)}点位 {point.PointId[^Math.Min(6, point.PointId.Length)..]}")
             : GamepadPointLabel(point, prefix);
         foreach (var point in gamepadCursor)
-            entries.Add(new(Label(point,point.Completed?"光标圈内 · 已完成 · ":"光标圈内 · "), point));
+            entries.Add(new(Label(point,point.Completed?UiText.Get("光标圈内 · 已完成 · "):UiText.Get("光标圈内 · ")), point));
         if (gamepadRouteTarget is { Completed: false } target && !gamepadCursor.Any(p => SamePoint(p, target)))
-            entries.Add(new(Label(target, "路线当前目标 · "), target));
+            entries.Add(new(Label(target, UiText.Get("路线当前目标 · ")), target));
         if (gamepadNearbyAvailable)
             foreach (var point in gamepadNearby)
                 if (!point.Completed && !gamepadCursor.Any(p => SamePoint(p, point)) && (gamepadRouteTarget is null || !SamePoint(point, gamepadRouteTarget)))
-                    entries.Add(new(Label(point, "附近 · "), point));
-        if (entries.Count == 0) entries.Add(new("当前没有可查看的点位", Enabled: false));
+                    entries.Add(new(Label(point, UiText.Get("附近 · ")), point));
+        if (entries.Count == 0) entries.Add(new(UiText.Get("当前没有可查看的点位"), Enabled: false));
         string notice = gamepadCursorAvailable
-            ? gamepadCursor.Count > 0 ? $"光标圈内 {gamepadCursor.Count} 个点位。选择后按 A 查看攻略，详情页按住 A 0.6 秒标记完成或取消完成。"
-                : "光标圈内没有当前筛选下的标记。返回地图对准标记后，再按 RB。"
-            : !string.IsNullOrWhiteSpace(gamepadCursorMessage) ? gamepadCursorMessage : "未识别到可用的游戏手柄光标，请返回大地图对准标记后再按 RB。";
-        if (gamepadNearbyAvailable && gamepadNearby.Count > 0) notice += "\n附近列表依据开图前的玩家位置，独立于光标圈选。";
+            ? gamepadCursor.Count > 0 ? UiText.Format($"光标圈内 {gamepadCursor.Count} 个点位。选择后按 A 查看攻略，详情页按住 A 0.6 秒标记完成或取消完成。")
+                : UiText.Get("光标圈内没有当前筛选下的标记。返回地图对准标记后，再按 RB。")
+            : !string.IsNullOrWhiteSpace(gamepadCursorMessage) ? gamepadCursorMessage : UiText.Get("未识别到可用的游戏手柄光标，请返回大地图对准标记后再按 RB。");
+        if (gamepadNearbyAvailable && gamepadNearby.Count > 0) notice += UiText.Get("\n附近列表依据开图前的玩家位置，独立于光标圈选。");
         if (!gamepadCursorAvailable && !string.IsNullOrWhiteSpace(gamepadMessage)) notice += "\n" + gamepadMessage;
-        assistant.ShowEntries("手柄助手", notice, entries, menu: false);
+        assistant.ShowEntries(UiText.Get("手柄助手"), notice, entries, menu: false);
     }
 
     private async Task RefreshGamepadListAsync(bool refreshRoute)
@@ -674,7 +680,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
                 var result = await core.ExecuteMarkerAsync("markerGetRouteGuide", new { profileId = gamepadProfile, screenX = 0, screenY = 0 }, requests.Token);
                 if (!GamepadCurrent(operation) || refreshGeneration != gamepadRefreshGeneration) return;
                 if (completionVersion != completionGeneration) { _ = RefreshGamepadListAsync(refreshRoute: true); return; }
-                if (Text(result, "profileId") != gamepadProfile) { SuspendGamepad("进度档案已变化"); return; }
+                if (Text(result, "profileId") != gamepadProfile) { SuspendGamepad(UiText.Get("进度档案已变化")); return; }
                 var target = result.TryGetProperty("selection", out var item) && item.ValueKind == JsonValueKind.Object ? ReadSelection(item) : null;
                 gamepadRouteTarget = target is not null && ValidGamepadSelection(target) && !target.Completed ? target : null;
                 gamepadRouteId = Text(result, "routeId");
@@ -687,12 +693,12 @@ public sealed class MarkerGuideCoordinator : IDisposable
             {
                 var detail = await details.GetLocalAsync(point, requests.Token);
                 if (!GamepadCurrent(operation) || refreshGeneration != gamepadRefreshGeneration) return;
-                names[point.PointId] = detail.Name;
+                names[point.PointId] = point.IsFree ? detail.Name : GameText.Display(detail.Name);
             }
             RenderGamepadList(names);
         }
         catch (OperationCanceledException) { }
-        catch (Exception e) { if (GamepadCurrent(operation)) gamepadAssistant?.SetMessage("列表暂时无法刷新：" + e.Message); }
+        catch (Exception e) { if (GamepadCurrent(operation)) gamepadAssistant?.SetMessage(UiText.Get("列表暂时无法刷新：") + e.Message); }
     }
 
     private async Task OpenGamepadSelectionAsync(MarkerSelection selection)
@@ -713,7 +719,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         {
             if (fromCursor)
             {
-                assistant.SetMessage("正在确认光标点位…");
+                assistant.SetMessage(UiText.Get("正在确认光标点位…"));
                 var resolved = await core.ExecuteMarkerAsync("markerResolveGamepadCursorCandidate", new
                 {
                     profileId = gamepadProfile, contextGeneration = gamepadContextGeneration,
@@ -724,11 +730,11 @@ public sealed class MarkerGuideCoordinator : IDisposable
                 if (Unsigned(resolved, "cursorRevision") != cursorRevision ||
                     Long(resolved, "assistantHwnd") != WindowHandle(assistant) || Long(resolved, "assistantGeneration") != operation ||
                     !resolved.TryGetProperty("selection", out var payload) || payload.ValueKind != JsonValueKind.Object)
-                    throw new InvalidOperationException("光标点位确认已失效，请返回地图后重新选择。");
+                    throw new InvalidOperationException(UiText.Get("光标点位确认已失效，请返回地图后重新选择。"));
                 var confirmed = ReadSelection(payload);
                 if (!ValidGamepadSelection(confirmed) || confirmed.Scene != gamepadScene ||
                     !SamePoint(selection, confirmed))
-                    throw new InvalidOperationException("光标点位已变化，未打开其他点，请返回地图后重新选择。");
+                    throw new InvalidOperationException(UiText.Get("光标点位已变化，未打开其他点，请返回地图后重新选择。"));
                 selection = confirmed;
                 core.ReportGamepadDiagnostic("map-cursor-resolved", $"revision={cursorRevision} scene={selection.Scene} state={selection.StateId} point={selection.PointId}");
             }
@@ -747,7 +753,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         catch (OperationCanceledException) when (requests.IsCancellationRequested) { }
         catch (Exception e)
         {
-            if (StillCurrent()) assistant.SetMessage("点位未打开：" + e.Message);
+            if (StillCurrent()) assistant.SetMessage(UiText.Get("点位未打开：") + e.Message);
             core.ReportGamepadDiagnostic(fromCursor ? "map-cursor-resolve-rejected" : "map-point-open-failed", e.Message);
         }
         finally
@@ -768,7 +774,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
             var route = await core.ExecuteRoutePlanningAsync("state", new { profileId = gamepadProfile }, requests.Token);
             if (!GamepadCurrent(operation) || GetGamepadInputContext().Mode == GamepadInputMode.Disabled) return;
             if (route.ProfileId != gamepadProfile || route.Active is null)
-            { assistant.SetMessage("当前没有活动路线。"); if (fromGuide) guide?.SetGamepadStatus("当前没有活动路线。"); return; }
+            { assistant.SetMessage(UiText.Get("当前没有活动路线。")); if (fromGuide) guide?.SetGamepadStatus(UiText.Get("当前没有活动路线。")); return; }
             gamepadMenuRoute = route; gamepadSkipConfirmation = false;
             gamepadMenuReturnsToGuide = fromGuide;
             gamepadPageGeneration++;
@@ -785,15 +791,15 @@ public sealed class MarkerGuideCoordinator : IDisposable
     {
         if (gamepadMenuRoute is not { Active: { } active } route) return;
         var entries = gamepadSkipConfirmation
-            ? new List<GamepadAssistantEntry> { new("返回，不跳过", Action: "cancelSkip"),
-                new($"确认跳过 · {route.CurrentTarget?.DisplayName}", Action: "confirmSkip", Enabled: route.CurrentTarget is not null) }
+            ? new List<GamepadAssistantEntry> { new(UiText.Get("返回，不跳过"), Action: "cancelSkip"),
+                new(UiText.Format($"确认跳过 · {route.CurrentTarget?.DisplayName}"), Action: "confirmSkip", Enabled: route.CurrentTarget is not null) }
             : new List<GamepadAssistantEntry> {
-                new(route.NavigationStatus is "navigating" or "waitingForLocation" ? "暂停导航" : "继续导航",
+                new(route.NavigationStatus is "navigating" or "waitingForLocation" ? UiText.Get("暂停导航") : UiText.Get("继续导航"),
                     Action: route.NavigationStatus is "navigating" or "waitingForLocation" ? "pause" : "resume"),
-                new("跳过当前目标…", Action: "skip", Enabled: route.CurrentTarget is not null),
-                new("撤销上一次跳过", Action: "undoSkip") };
-        gamepadAssistant?.ShowEntries(gamepadSkipConfirmation ? "确认跳过" : "路线操作",
-            $"{active.Name}\n{(gamepadSkipConfirmation ? "仅跳过本路线的这个目标，不修改点位完成记录。" : route.NavigationLabel)}", entries, menu: true);
+                new(UiText.Get("跳过当前目标…"), Action: "skip", Enabled: route.CurrentTarget is not null),
+                new(UiText.Get("撤销上一次跳过"), Action: "undoSkip") };
+        gamepadAssistant?.ShowEntries(gamepadSkipConfirmation ? UiText.Get("确认跳过") : UiText.Get("路线操作"),
+            $"{active.Name}\n{(gamepadSkipConfirmation ? UiText.Get("仅跳过本路线的这个目标，不修改点位完成记录。") : route.NavigationLabel)}", entries, menu: true);
     }
 
     private async Task AcceptGamepadMenuAsync(string action)
@@ -806,7 +812,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         var latest = core.RoutePlanning;
         if (latest.Revision > route.Revision || latest.Revision == route.Revision &&
             (latest.ProfileId != route.ProfileId || latest.Active?.Id != active.Id))
-        { gamepadAssistant?.SetMessage("路线状态已变化，请返回后重新打开路线菜单。"); return; }
+        { gamepadAssistant?.SetMessage(UiText.Get("路线状态已变化，请返回后重新打开路线菜单。")); return; }
         long operation = gamepadGeneration;
         gamepadBusy = true; gamepadAssistant?.SetBusy(true);
         try
@@ -868,12 +874,12 @@ public sealed class MarkerGuideCoordinator : IDisposable
             var bounds = await core.ExecuteConnectedMarkerAsync("markerGetGameWindowBounds", new { }, connectionRequests.Token);
             if (disposed || !ReferenceEquals(guide, current) || !session.IsCurrent(version) || !current.IsGuideVisible) return;
             if (!bounds.TryGetProperty("available", out var available) || available.ValueKind != JsonValueKind.True)
-                throw new InvalidOperationException("游戏窗口边界暂不可用");
+                throw new InvalidOperationException(UiText.Get("游戏窗口边界暂不可用"));
             var area = bounds.TryGetProperty("gameViewport", out var viewport) ? viewport : bounds;
             int left = Integer(area, "left"), top = Integer(area, "top");
             long width = (long)Integer(area, "right") - left, height = (long)Integer(area, "bottom") - top;
             if (width is <= 0 or > 100000 || height is <= 0 or > 100000)
-                throw new InvalidOperationException("游戏窗口边界无效");
+                throw new InvalidOperationException(UiText.Get("游戏窗口边界无效"));
             current.UpdateLayout(new RectInt32(left, top, (int)width, (int)height), core.Configuration.GuideScalePercent);
             guideLayoutFailed = false;
         }
@@ -885,9 +891,47 @@ public sealed class MarkerGuideCoordinator : IDisposable
         }
         finally { refreshingGuideLayout = false; }
     }
+    private void CancelRoutePrefetch()
+    {
+        routePrefetch?.Cancel();
+        routePrefetch?.Dispose();
+        routePrefetch = null;
+        prefetchedTarget = null;
+    }
+
+    // This snapshot is a cache hint only. Opening, skipping and completing still
+    // resolve the live target independently with the core.
+    private void UpdateRoutePrefetch()
+    {
+        var route = core.RoutePlanning;
+        if (!core.IsConnected || !route.Guiding || route.CurrentTarget is not
+            { IsFree: false, Completed: false, Skipped: false, StateId: > 0, PointId.Length: > 0 } target)
+        { CancelRoutePrefetch(); return; }
+        var point = new MarkerSelection { ProfileId = route.ProfileId, StateId = target.StateId,
+            PointId = target.PointId, NameId = target.NameId, CountryId = target.CountryId };
+        if (point == prefetchedTarget) return;
+        CancelRoutePrefetch();
+        prefetchedTarget = point;
+        routePrefetch = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        _ = WarmTargetAsync(point, routePrefetch.Token);
+    }
+
+    private async Task WarmTargetAsync(MarkerSelection point, CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(350, token);
+            await details.PrefetchGuideAsync(point, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { core.ReportGamepadDiagnostic("guide-prefetch-failed", ex.GetType().Name); }
+    }
+
     private void OnCorePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (disposed) return;
+        if (e.PropertyName is nameof(CoreHostService.RoutePlanning) or nameof(CoreHostService.IsConnected))
+            UpdateRoutePrefetch();
         if (e.PropertyName == nameof(CoreHostService.Configuration))
         {
             var configuration = core.Configuration;
@@ -907,9 +951,9 @@ public sealed class MarkerGuideCoordinator : IDisposable
         }
         if (e.PropertyName == nameof(CoreHostService.RoutePlanning) && IsGamepadSessionOpen &&
             gamepadGuideRouteId is not null && core.RoutePlanning.Active?.Id != gamepadGuideRouteId)
-        { guide?.SetGamepadHoldProgress(0); guide?.SetGamepadStatus("活动路线已变化，请返回列表重新选择目标。"); }
+        { guide?.SetGamepadHoldProgress(0); guide?.SetGamepadStatus(UiText.Get("活动路线已变化，请返回列表重新选择目标。")); }
         if (e.PropertyName != nameof(CoreHostService.IsConnected) || core.IsConnected) return;
-        SuspendGamepad("核心已断开");
+        SuspendGamepad(UiText.Get("核心已断开"));
         // A successor CoreHost has no registered HWND. Close locally without starting it just to unregister.
         registeredWindow = null;
         registration = new { hwnd = 0L };
@@ -938,7 +982,8 @@ public sealed class MarkerGuideCoordinator : IDisposable
                     break;
                 case "markerGuideShortcut": await ToggleGuideAsync(value); break;
                 case "markerGuideCompleteRequested":
-                    if (IsCurrentGuideEvent(value)) await guide!.CompleteCurrentAsync();
+                    if (IsCurrentGuideEvent(value) && Long(value, "hwnd") == WindowHandle(guide!))
+                        await guide!.CompleteCurrentAsync();
                     break;
                 case "markerGuideSkip": ApplyGuideSkipKey(value); break;
                 case "markerGuidePictureKey": ApplyGuidePictureKey(value); break;
@@ -963,27 +1008,32 @@ public sealed class MarkerGuideCoordinator : IDisposable
                     }
                     break;
                 case "markerProfileChanged":
-                    SuspendGamepad("点位上下文已变化");
+                    CancelRoutePrefetch();
+                    SuspendGamepad(UiText.Get("点位上下文已变化"));
                     CloseGuide();
                     selectionGeneration++;
                     chooser?.Close(); chooser = null;
                     break;
                 case "markerSelectionCleared":
-                    // This also describes mouse-overlay selection cleanup after occlusion.
-                    // The frozen controller list is revoked by its own focus/profile/scene checks.
                     if (IsGamepadSessionOpen || IsStandaloneGamepadGuideOpen) break;
-                    CloseGuide();
-                    selectionGeneration++;
-                    chooser?.Close(); chooser = null;
+                    if (Text(value, "reason") == "candidates-invalidated")
+                    {
+                        if (chooser is not null && chooserRevision == Long(value, "selectionRevision") &&
+                            chooserProfile == Text(value, "profileId"))
+                        { selectionGeneration++; chooser.Close(); chooser = null; }
+                        break;
+                    }
+                    if (IsCurrentDismissal(value)) CloseGuide();
                     break;
             }
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or JsonException or ArgumentException or OperationCanceledException)
-        { core.ReportUserError("无法显示点位攻略：" + e.Message); }
+        { core.ReportUserError(UiText.Get("无法显示点位攻略：") + e.Message); }
     }
 
     internal static MarkerSelection ReadSelection(JsonElement value) => new()
     {
+        MapSelectionId = Unsigned(value, "mapSelectionId"),
         ProfileId = value.TryGetProperty("profileId", out var profile) ? profile.GetString() ?? "local" : "local",
         Scene = Text(value, "sceneName"), NameId = Text(value, "nameId"), PointId = Text(value, "pointId"),
         StopKind=Text(value,"stopKind"), RouteId=Text(value,"routeId"), LocalName=Text(value,"localName"),
@@ -998,11 +1048,30 @@ public sealed class MarkerGuideCoordinator : IDisposable
     private static long Long(JsonElement value, string key) => value.TryGetProperty(key, out var p) && p.TryGetInt64(out var n) ? n : 0;
     private static double Number(JsonElement value, string key) => value.TryGetProperty(key, out var p) && p.TryGetDouble(out var n) ? n : 0;
 
+    private bool IsCurrentDismissal(JsonElement value)
+    {
+        if (session.Selection is not { } selection ||
+            Text(value, "reason") is not ("map-blank" or "map-wheel" or "map-exit" or "escape")) return false;
+        // The map ID is assigned before the asynchronous window registration.
+        // A late dismissal of A must also miss a new opening of the same point.
+        ulong id = Unsigned(value, "mapSelectionId");
+        return id != 0 ? id == selection.MapSelectionId :
+            Text(value, "reason") != "map-exit" && IsCurrentGuideEvent(value);
+    }
+
     private bool IsCurrentGuideEvent(JsonElement value) =>
         guide is { IsGuideVisible: true } && session.Selection is { } current &&
-        session.IsCurrent(Long(value, "selectionGeneration")) && Long(value, "hwnd") == WindowHandle(guide) &&
+        session.IsCurrent(Long(value, "selectionGeneration")) &&
+        (Long(value, "hwnd") == WindowHandle(guide) ||
+         guide.ImageWindow is { IsPictureVisible: true } image && Long(value, "hwnd") == WindowHandle(image)) &&
         current.ProfileId == Text(value, "profileId") && current.StateId == Integer(value, "stateId") &&
         current.PointId == Text(value, "pointId");
+
+    // Older cores forward only the profile. A key with a registration identity
+    // must still belong to this exact opening, even when the HWND was reused.
+    private bool IsCurrentGuideKey(JsonElement value) =>
+        Text(value, "profileId") == session.ProfileId &&
+        (!value.TryGetProperty("selectionGeneration", out _) || IsCurrentGuideEvent(value));
 
     /// <summary>
     /// 原生钩子转交的跳过键。玩家在游戏里按住 G 时攻略窗口不是前台窗口，收不到键盘事件，
@@ -1011,7 +1080,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
     /// </summary>
     private void ApplyGuideSkipKey(JsonElement value)
     {
-        if (guide is not { IsGuideVisible: true } window || Text(value, "profileId") != session.ProfileId) return;
+        if (guide is not { IsGuideVisible: true } window || !IsCurrentGuideKey(value)) return;
         bool down = Flag(value, "down");
         core.ReportGamepadDiagnostic("guide-skip-key", $"down={down} profile={Text(value, "profileId")}");
         if (down) window.PressSkipHotkey(); else window.ReleaseSkipHotkey();
@@ -1025,7 +1094,8 @@ public sealed class MarkerGuideCoordinator : IDisposable
     /// </summary>
     private void ApplyGuidePictureKey(JsonElement value)
     {
-        if (guide is not { IsGuideVisible: true } window || Text(value, "profileId") != session.ProfileId) return;
+        if (guide is not { IsGuideVisible: true } window || !IsCurrentGuideKey(value)) return;
+        if (value.TryGetProperty("picture", out _) && Flag(value, "picture") != window.IsGamepadImageOpen) return;
         int key = Integer(value, "key");
         core.ReportGamepadDiagnostic("guide-picture-key",
             $"key={key} imageOpen={window.IsGamepadImageOpen} pictureAvailable={window.IsPictureAvailable} fg={GetForegroundWindow()}");
@@ -1047,7 +1117,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         if (controller && !closing && (!IsWindow(game) || GetForegroundWindow() != game && GetForegroundWindow() != source)) return;
         using var handoffLease = controller && !closing && source != game ? AcquireGamepadHandoff?.Invoke(source) : null;
         if (controller && !closing && source != game && handoffLease is null) return;
-        if (IsGamepadSessionOpen) { SuspendGamepad("已关闭手柄助手"); return; }
+        if (IsGamepadSessionOpen) { SuspendGamepad(UiText.Get("已关闭手柄助手")); return; }
         string profileId = Text(value, "profileId");
         if (session.IsOpen && session.ProfileId != profileId) return;
         if (session.IsOpen)
@@ -1092,7 +1162,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
                     CloseGuide(generation);
                     var resolved = ReadSelection(single);
                     if (resolved.StateId <= 0 || resolved.PointId.Length == 0)
-                        core.ReportUserError("附近点位身份无效，请靠近标记后重试。");
+                        core.ReportUserError(UiText.Get("附近点位身份无效，请靠近标记后重试。"));
                     else await ShowAsync(resolved);
                     return;
                 }
@@ -1107,7 +1177,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
                 if (Text(nearby, "outcome") != "guide-empty")
                 {
                     CloseGuide(generation);
-                    core.ReportUserError("当前位置暂不可用，请等小地图定位恢复后重试。");
+                    core.ReportUserError(UiText.Get("当前位置暂不可用，请等小地图定位恢复后重试。"));
                     return;
                 }
                 // 附近范围内确实没有未完成点位：键盘入口在这里自己回退到当前导航目标，接着走下面
@@ -1134,7 +1204,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
                 if (!RouteIsGuiding(result))
                 {
                     CloseGuide(generation);
-                    core.ReportUserError("附近没有未完成点位，也没有正在导航的路线目标。");
+                    core.ReportUserError(UiText.Get("附近没有未完成点位，也没有正在导航的路线目标。"));
                     return;
                 }
                 if (Text(result, "profileId") != profileId || !result.TryGetProperty("selection", out var target) ||
@@ -1143,7 +1213,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
                     // 用户确认过的合并提示：一句话同时说明"附近没有点位"和"没有可回退的导航目标"，
                     // 不让原生与托管各报一次。空范围以外的失败原因有自己的提示，不走这里。
                     CloseGuide(generation);
-                    core.ReportUserError("附近没有未完成点位，也没有正在导航的路线目标。");
+                    core.ReportUserError(UiText.Get("附近没有未完成点位，也没有正在导航的路线目标。"));
                     return;
                 }
                 var selection = ReadSelection(target);
@@ -1169,7 +1239,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
     public async Task ShowAsync(MarkerSelection selection, bool resolveSkip = true)
     {
         if (disposed) return;
-        if (IsGamepadSessionOpen) SuspendGamepad("改用普通点位攻略");
+        if (IsGamepadSessionOpen) SuspendGamepad(UiText.Get("改用普通点位攻略"));
         CancelOpeningRequest();
         selectionGeneration++;
         chooser?.Close(); chooser = null;
@@ -1327,7 +1397,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
             core.ReportGamepadDiagnostic("guide-skip", $"submitted=1 accepted=0 error={e.Message}");
             if (session.IsCurrent(generation))
             {
-                core.ReportUserError("路线目标未跳过：" + e.Message);
+                core.ReportUserError(UiText.Get("路线目标未跳过：") + e.Message);
                 _ = RefreshSkipTargetAsync(selection, generation);
             }
             return false;
@@ -1402,7 +1472,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
                 (version != completionGeneration || session.Selection?.Completed != false)) return false;
             if (backgroundDetailsLoad && (!IsGamepadSessionOpen || gamepadGuideGeneration != generation ||
                 gamepadAssistant is not { } assistant || !IsForeground(assistant)))
-            { SuspendGamepad("焦点已变化"); return false; }
+            { SuspendGamepad(UiText.Get("焦点已变化")); return false; }
             bool directController = controllerSource != IntPtr.Zero && standaloneGamepadGeneration == generation;
             if (directController && GetForegroundWindow() != controllerSource && GetForegroundWindow() != standaloneGameWindow)
             { CloseGuide(generation); return false; }
@@ -1445,7 +1515,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         catch (Exception e)
         {
             if (session.IsCurrent(generation))
-            { CloseGuide(generation); if (IsGamepadSessionOpen) gamepadAssistant?.SetMessage("攻略暂时无法显示：" + e.Message); }
+            { CloseGuide(generation); if (IsGamepadSessionOpen) gamepadAssistant?.SetMessage(UiText.Get("攻略暂时无法显示：") + e.Message); }
         }
     }
 
@@ -1468,7 +1538,8 @@ public sealed class MarkerGuideCoordinator : IDisposable
             : (object)new { hwnd = WindowHandle(window), picture } : (object)new
         {
             hwnd = WindowHandle(window), profileId = selection.ProfileId, stateId = selection.StateId,
-            pointId = selection.PointId, selectionGeneration = generation, picture
+            pointId = selection.PointId, selectionGeneration = generation, picture,
+            guideHwnd = picture && guide is not null ? WindowHandle(guide) : 0L
         };
         registrationRevision++;
         return PublishRegistrationAsync();
@@ -1513,7 +1584,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
             if (stage == GuideImageStage.ReturnToGuide) back.Activate();
         }
         catch (OperationCanceledException) { }
-        catch (Exception e) { if (!disposed) core.ReportUserError("攻略大图窗口状态未更新：" + e.Message); }
+        catch (Exception e) { if (!disposed) core.ReportUserError(UiText.Get("攻略大图窗口状态未更新：") + e.Message); }
     }
 
     /// <summary>True while the guide, or the enlarged picture it opened, owns the foreground.</summary>
@@ -1531,7 +1602,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         registration = new { hwnd = 0L };
         registrationRevision++;
         try { await PublishRegistrationAsync(); }
-        catch (Exception e) { if (!disposed) core.ReportUserError("攻略窗口快捷键状态未更新：" + e.Message); }
+        catch (Exception e) { if (!disposed) core.ReportUserError(UiText.Get("攻略窗口快捷键状态未更新：") + e.Message); }
     }
 
     private void CloseGuide(long? generation = null)
@@ -1562,7 +1633,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
                 _ = RegisterGamepadListAsync(assistant);
                 _ = RefreshGamepadListAsync(refreshRoute: true);
             }
-            else SuspendGamepad("焦点已变化");
+            else SuspendGamepad(UiText.Get("焦点已变化"));
         }
         window.HideGuide();
         _ = UnregisterWindowAsync(window);
@@ -1574,7 +1645,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         catch (Exception e)
         {
             if (IsGamepadSessionOpen && ReferenceEquals(gamepadAssistant, assistant))
-            { SuspendGamepad("窗口登记失败"); core.ReportUserError("手柄助手已关闭：" + e.Message); }
+            { SuspendGamepad(UiText.Get("窗口登记失败")); core.ReportUserError(UiText.Get("手柄助手已关闭：") + e.Message); }
         }
     }
 
@@ -1730,7 +1801,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
             return true;
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or OperationCanceledException)
-        { if (session.IsCurrent(generation)) core.ReportUserError("点位进度未保存：" + e.Message); return false; }
+        { if (session.IsCurrent(generation)) core.ReportUserError(UiText.Get("点位进度未保存：") + e.Message); return false; }
     }
 
     private async Task ShowCandidatesAsync(JsonElement page)
@@ -1743,7 +1814,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         string intent = complete ? "complete" : "guide";
         var game = controller || nearby ? new IntPtr(Long(page, "gameHwnd")) : IntPtr.Zero;
         if ((controller || nearby) && (!IsWindow(game) || GetForegroundWindow() != game)) return;
-        if (IsGamepadSessionOpen) SuspendGamepad("改用普通候选选择");
+        if (IsGamepadSessionOpen) SuspendGamepad(UiText.Get("改用普通候选选择"));
         CloseGuide();
         // 只有一个候选的"附近攻略"直接打开，**不创建选择窗口**。
         // 以前是先把选择窗口建出来并激活、再因为只有一个候选自动把它选掉，实机表现为
@@ -1756,10 +1827,12 @@ public sealed class MarkerGuideCoordinator : IDisposable
         long generation = ++selectionGeneration;
         string profileId = Text(page, "profileId");
         long revision = page.GetProperty("selectionRevision").GetInt64();
+        chooserRevision = revision;
+        chooserProfile = profileId;
         int loaded = 0;
         guide?.HideGuide();
         chooser?.Close();
-        var window = new Window { Title = complete ? "选择要完成的点位" : "选择要查看攻略的点位" };
+        var window = new Window { Title = complete ? UiText.Get("选择要完成的点位") : UiText.Get("选择要查看攻略的点位") };
         chooser = window;
         chooserGamepad = controller; chooserGamepadOpening = controller;
         chooserBusy = false; chooserActionGeneration++;
@@ -1774,22 +1847,22 @@ public sealed class MarkerGuideCoordinator : IDisposable
         {
             _ = new GamepadWindowChrome(window);
             list.Children.Add(GamepadWindowChrome.Header(window,
-                new TextBlock { Text = "选择点位", FontSize = 25, Foreground = GamepadWindowChrome.Brush("IMaoTextBrush", 0xE7F0F7) },
+                new TextBlock { Text = UiText.Get("选择点位"), FontSize = 25, Foreground = GamepadWindowChrome.Brush("IMaoTextBrush", 0xE7F0F7) },
                 () => controller ? HandleGamepadAsync(GamepadAction.Back) :
-                    ReturnBeforeCloseAsync(window, chooserGameIdentity, CloseChoices), "关闭点位选择"));
+                    ReturnBeforeCloseAsync(window, chooserGameIdentity, CloseChoices), UiText.Get("关闭点位选择")));
         }
-        list.Children.Add(new TextBlock { Text = complete ? "选择一个点位并确认完成，每次只保存所选的一个点。" :
-            "选择附近点位查看攻略。", TextWrapping = TextWrapping.Wrap });
+        list.Children.Add(new TextBlock { Text = complete ? UiText.Get("选择一个点位并确认完成，每次只保存所选的一个点。") :
+            UiText.Get("选择附近点位查看攻略。"), TextWrapping = TextWrapping.Wrap });
         var rows = new StackPanel { Spacing = 8 };
-        var more = new Button { Content = "加载更多点位", Visibility = Visibility.Collapsed };
+        var more = new Button { Content = UiText.Get("加载更多点位"), Visibility = Visibility.Collapsed };
         // The list deliberately stays open after a click so a player can complete one
         // nearby point after another, which means every row remembers its own state.
         var rowSelections = new Dictionary<Button, MarkerSelection>();
         var completedKeys = new HashSet<string>(StringComparer.Ordinal);
         static string Key(MarkerSelection value) => value.IsFree ? $"{value.StateId}:free-route:{value.RouteId}:{value.PointId}" : $"{value.StateId}:{value.PointId}";
-        var collect = new Button { Content = "一键收集本组全部点位", HorizontalAlignment = HorizontalAlignment.Stretch,
+        var collect = new Button { Content = UiText.Get("一键收集本组全部点位"), HorizontalAlignment = HorizontalAlignment.Stretch,
             Visibility = Visibility.Collapsed };
-        var collectHint = new TextBlock { Text = FormatGamepadButtons("手柄：长按 X 一键收集 · A 完成高亮的点 · B 返回"), FontSize = 12, Opacity = 0.75,
+        var collectHint = new TextBlock { Text = FormatGamepadButtons(UiText.Get("手柄：长按 X 一键收集 · A 完成高亮的点 · B 返回")), FontSize = 12, Opacity = 0.75,
             TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         var hold = new ProgressBar { Minimum = 0, Maximum = 1, Height = 5, Visibility = Visibility.Collapsed };
         chooserHold = hold;
@@ -1801,7 +1874,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
         {
             int remaining = rowSelections.Count(entry => !completedKeys.Contains(Key(entry.Value)));
             collect.IsEnabled = remaining > 0 && !chooserBusy;
-            collect.Content = remaining > 0 ? $"一键收集本组全部点位（还有 {remaining} 个）" : "本组点位已全部完成";
+            collect.Content = remaining > 0 ? UiText.Format($"一键收集本组全部点位（还有 {remaining} 个）") : UiText.Get("本组点位已全部完成");
         }
         void SetChoicesEnabled(bool enabled)
         {
@@ -1814,8 +1887,8 @@ public sealed class MarkerGuideCoordinator : IDisposable
         {
             completedKeys.Add(Key(value));
             button.IsEnabled = false;
-            if (button.Content is TextBlock text) text.Text = "✓ 已完成 · " + text.Text;
-            else button.Content = "✓ 已完成 · " + button.Content;
+            if (button.Content is TextBlock text) text.Text = UiText.Get("✓ 已完成 · ") + text.Text;
+            else button.Content = UiText.Get("✓ 已完成 · ") + button.Content;
             RefreshCollectState();
         }
         void CloseChoices()
@@ -1855,17 +1928,17 @@ public sealed class MarkerGuideCoordinator : IDisposable
                             {
                                 var point = result.GetProperty("point");
                                 if (Text(point, "pointId") != selection.PointId || Integer(point, "stateId") != selection.StateId || !Flag(point, "completed"))
-                                    throw new InvalidOperationException("保存结果的点位身份不一致，请刷新进度后确认。");
+                                    throw new InvalidOperationException(UiText.Get("保存结果的点位身份不一致，请刷新进度后确认。"));
                                 core.ReportGamepadDiagnostic("nearby-completed", $"revision={revision} point={selection.StateId}:{selection.PointId}");
                                 // Stay open: the player usually has several nearby points to mark.
                                 MarkRowDone(button, selection);
-                                notice.Text = $"已保存：{selection.NameId}。可以继续点击其它点位，或点「一键收集」。";
+                                notice.Text = UiText.Format($"已保存：{selection.NameId}。可以继续点击其它点位，或点「一键收集」。");
                                 return;
                             }
                             chosen = ReadSelection(result.GetProperty("selection"));
                             if (chosen.ProfileId != selection.ProfileId || chosen.Scene != selection.Scene ||
                                 chosen.StateId != selection.StateId || chosen.PointId != selection.PointId)
-                                throw new InvalidOperationException("附近点位身份已变化，请重新选择。");
+                                throw new InvalidOperationException(UiText.Get("附近点位身份已变化，请重新选择。"));
                             if (!IsForeground(window)) return;
                         }
                         if (controller)
@@ -1888,7 +1961,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
                     {
                         core.ReportGamepadDiagnostic("nearby-choose-failed", $"intent={intent} revision={revision} point={selection.PointId} {e.Message}");
                         if (IsCurrent()) notice.Text = NearbyFailureMessage(e.Message);
-                        core.ReportUserError(complete ? "尚未确认所选点位的保存结果：" + NearbyFailureMessage(e.Message) : "无法打开所选攻略：" + NearbyFailureMessage(e.Message));
+                        core.ReportUserError(complete ? UiText.Get("尚未确认所选点位的保存结果：") + NearbyFailureMessage(e.Message) : UiText.Get("无法打开所选攻略：") + NearbyFailureMessage(e.Message));
                     }
                     finally
                     {
@@ -1911,12 +1984,12 @@ public sealed class MarkerGuideCoordinator : IDisposable
                 loaded++;
                 var detail = await details.GetLocalAsync(selection);
                 if (!IsCurrent()) return;
-                button.Content = new TextBlock { Text = $"{detail.Name}  {FloorLabel(detail.Level)}  · {selection.PointId[^Math.Min(6, selection.PointId.Length)..]}", TextWrapping = TextWrapping.Wrap };
+                button.Content = new TextBlock { Text = $"{(selection.IsFree ? detail.Name : GameText.Display(detail.Name))}  {FloorLabel(detail.Level)}  · {selection.PointId[^Math.Min(6, selection.PointId.Length)..]}", TextWrapping = TextWrapping.Wrap };
             }
             if (!IsCurrent()) return;
             more.Visibility = result.TryGetProperty("hasMore", out var hasMore) && hasMore.GetBoolean() ? Visibility.Visible : Visibility.Collapsed;
-            notice.Text = $"已显示 {loaded} / {Integer(result, "total")} 个点位";
-            if (controller) { notice.Text += complete ? " · 左摇杆选择 / A 完成此点 / 长按 X 一键收集 / B 返回" : " · 左摇杆选择 / A 查看 / B 返回"; MoveGamepadChoice(0); }
+            notice.Text = UiText.Format($"已显示 {loaded} / {Integer(result, "total")} 个点位");
+            if (controller) { notice.Text += complete ? UiText.Get(" · 左摇杆选择 / A 完成此点 / 长按 X 一键收集 / B 返回") : UiText.Get(" · 左摇杆选择 / A 查看 / B 返回"); MoveGamepadChoice(0); }
             RefreshCollectState();
         }
         async Task LoadMoreAsync()
@@ -1928,7 +2001,7 @@ public sealed class MarkerGuideCoordinator : IDisposable
                 var next = await core.ExecuteMarkerAsync("markerGetCandidates", new { profileId, selectionRevision = revision, offset = loaded, limit = 100 }, connectionRequests.Token);
                 if (IsCurrent()) await AddPageAsync(next);
             }
-            catch (Exception) { if (IsCurrent()) notice.Text = "候选列表已变化或读取失败，请重新选择附近点位。"; }
+            catch (Exception) { if (IsCurrent()) notice.Text = UiText.Get("候选列表已变化或读取失败，请重新选择附近点位。"); }
             finally { if (IsCurrent()) more.IsEnabled = true; }
         }
         more.Click += async (_, _) => await LoadMoreAsync();
@@ -1953,14 +2026,14 @@ public sealed class MarkerGuideCoordinator : IDisposable
                 foreach (var (button, value) in rowSelections)
                     if (done.Contains(Key(value))) MarkRowDone(button, value);
                 core.ReportGamepadDiagnostic("nearby-collect-all", $"revision={revision} completed={done.Count} skipped={skipped}");
-                notice.Text = done.Count == 0 ? "没有可收集的点位：本组点位可能已经完成或已离开范围。"
-                    : $"已收集 {done.Count} 个点位" + (skipped > 0 ? $"，{skipped} 个已离开范围未处理" : "") + "。";
+                notice.Text = done.Count == 0 ? UiText.Get("没有可收集的点位：本组点位可能已经完成或已离开范围。")
+                    : UiText.Format($"已收集 {done.Count} 个点位") + (skipped > 0 ? UiText.Format($"，{skipped} 个已离开范围未处理") : "") + "。";
             }
             catch (Exception e)
             {
                 core.ReportGamepadDiagnostic("nearby-collect-failed", $"revision={revision} {e.Message}");
                 if (IsCurrent()) notice.Text = NearbyFailureMessage(e.Message);
-                core.ReportUserError("一键收集未完成：" + NearbyFailureMessage(e.Message));
+                core.ReportUserError(UiText.Get("一键收集未完成：") + NearbyFailureMessage(e.Message));
             }
             finally
             {
@@ -2070,12 +2143,12 @@ public sealed class MarkerGuideCoordinator : IDisposable
 
     private static string NearbyFailureMessage(string reason) => reason switch
     {
-        var message when message.Contains("nearby-position-unavailable", StringComparison.Ordinal) => "小地图定位暂不可用，等定位恢复后可重试当前选择。",
-        var message when message.Contains("nearby-point-no-longer-eligible", StringComparison.Ordinal) => "所选点位已离开当前范围或不再符合筛选，请返回重新选择。",
-        var message when message.Contains("nearby-filter-changed", StringComparison.Ordinal) => "点位筛选已变化，请返回重新选择附近点位。",
-        var message when message.Contains("selection-expired", StringComparison.Ordinal) || message.Contains("nearby-context-changed", StringComparison.Ordinal) => "候选上下文已变化，请返回重新选择附近点位。",
-        var message when message.Contains("nearby-window-changed", StringComparison.Ordinal) => "窗口焦点或会话已变化，请返回游戏重试。",
-        var message when message.Contains("nearby-point-already-completed", StringComparison.Ordinal) => "所选点位已经完成。",
+        var message when message.Contains("nearby-position-unavailable", StringComparison.Ordinal) => UiText.Get("小地图定位暂不可用，等定位恢复后可重试当前选择。"),
+        var message when message.Contains("nearby-point-no-longer-eligible", StringComparison.Ordinal) => UiText.Get("所选点位已离开当前范围或不再符合筛选，请返回重新选择。"),
+        var message when message.Contains("nearby-filter-changed", StringComparison.Ordinal) => UiText.Get("点位筛选已变化，请返回重新选择附近点位。"),
+        var message when message.Contains("selection-expired", StringComparison.Ordinal) || message.Contains("nearby-context-changed", StringComparison.Ordinal) => UiText.Get("候选上下文已变化，请返回重新选择附近点位。"),
+        var message when message.Contains("nearby-window-changed", StringComparison.Ordinal) => UiText.Get("窗口焦点或会话已变化，请返回游戏重试。"),
+        var message when message.Contains("nearby-point-already-completed", StringComparison.Ordinal) => UiText.Get("所选点位已经完成。"),
         _ => reason
     };
 
@@ -2136,8 +2209,9 @@ public sealed class MarkerGuideCoordinator : IDisposable
 
     public void Dispose()
     {
-        SuspendGamepad("应用已关闭");
+        SuspendGamepad(UiText.Get("应用已关闭"));
         disposed = true;
+        CancelRoutePrefetch();
         guideLayoutTimer.Stop();
         guideLayoutTimer.Tick -= RefreshGuideLayout;
         CancelOpeningRequest();

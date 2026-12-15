@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using System.ComponentModel;
 using IMao_WinUI.Contracts.Services;
 using IMao_WinUI.Helpers;
@@ -206,7 +207,7 @@ public sealed partial class ShellPage : Page
                 }
 
                 // 「预览同步」产出的对比摘要保持在点位同步卡片内部展示，不转为顶部悬浮提示
-                if (isKuroSync && current.Message.StartsWith("预览完成：", StringComparison.Ordinal))
+                if (isKuroSync && current.Message.StartsWith(UiText.Get("预览完成："), StringComparison.Ordinal))
                 {
                     current.Visibility = Visibility.Visible;
                     return;

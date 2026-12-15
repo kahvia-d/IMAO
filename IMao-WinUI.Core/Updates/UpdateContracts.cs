@@ -199,7 +199,7 @@ public enum UpdateDownloadSource
 public static class UpdateDownloadSourceText
 {
     public static string Name(UpdateDownloadSource source) =>
-        source == UpdateDownloadSource.MirrorChyan ? "Mirror酱" : "GitHub";
+        source == UpdateDownloadSource.MirrorChyan ? (UiLanguage.English ? "MirrorChyan" : "Mirror酱") : "GitHub";
 
     /// <summary>
     /// How the choice is written down. A word rather than an enum number, so update-state.json can be read by

@@ -1010,7 +1010,8 @@ int ImGuiOverWindows::start()
             // Hand-drawing is one press one point, so it is polled here rather than from a thread
             // of its own: there is no two-endpoint state to keep between presses any more.
             app.PollHandDrawnRoute();
-            if (!drewMap && !drewMinimap) DrawItemBase::ClearMarkerCandidates();
+            // A missing overlay frame cannot revoke the reader's candidate list.
+            // Scene/profile changes and explicit invalidations clear it at source.
             if (!minimapEligible) minimapMotion.Reset();
             presented.mapVisible = drewMap;
             presented.minimapVisible = drewMinimap;

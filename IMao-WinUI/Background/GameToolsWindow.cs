@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using IMao_WinUI.Models;
 namespace IMao_WinUI.Services;
@@ -16,7 +17,7 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
     }
     private readonly Func<FilterSelectionService> loadFilters;
     private FilterSelectionService? loaded;
-    private FilterSelectionService filters => loaded ?? throw new InvalidOperationException("筛选目录尚未初始化");
+    private FilterSelectionService filters => loaded ?? throw new InvalidOperationException(UiText.Get("筛选目录尚未初始化"));
     private readonly CoreHostService core;
     private readonly Func<string, Task> command;
     private Dictionary<string, FilterSelectionRow> byId = [];
@@ -82,7 +83,7 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
     public void RenderRoutes(RoutePlanningState next, bool active, string routeName, int count)
     {
         state = next;
-        loan = active ? $"导航中只显示「{routeName}」用到的 {count} 种点位，退出导航后会恢复原来的筛选。自由点一直显示为编号小圈。" : "";
+        loan = active ? UiText.Format($"导航中只显示「{routeName}」用到的 {count} 种点位，退出导航后会恢复原来的筛选。自由点一直显示为编号小圈。") : "";
         if (Page == "routes") Render();
     }
     private Task<bool?> Ask(bool farm, string label, string description)
@@ -94,9 +95,9 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
         Render(true);
         return pending.Task;
     }
-    public Task<bool?> ChooseFarmAsync() => Ask(true, "为此路线开启刷怪采集模式？", GameToolPages.FarmDescription);
+    public Task<bool?> ChooseFarmAsync() => Ask(true, UiText.Get("为此路线开启刷怪采集模式？"), GameToolPages.FarmDescription);
     public async Task<bool> ConfirmDailyAsync(AutomaticRoute route) =>
-        await Ask(false,"重置点位完成状态？",GameToolPages.ResetDescription(route)) == true;
+        await Ask(false,UiText.Get("重置点位完成状态？"),GameToolPages.ResetDescription(route)) == true;
     private void Answer(bool? value)
     {
         var pending = prompt;
@@ -114,20 +115,20 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
         entries = [];
         if (prompt != null)
         {
-            entries.Add(new("yes", farmQuestion ? "开启并绘制" : "重置"));
-            if (farmQuestion) entries.Add(new("no", "不开启并绘制"));
-            entries.Add(new("cancel", "取消"));
+            entries.Add(new("yes", farmQuestion ? UiText.Get("开启并绘制") : UiText.Get("重置")));
+            if (farmQuestion) entries.Add(new("no", UiText.Get("不开启并绘制")));
+            entries.Add(new("cancel", UiText.Get("取消")));
         }
         else if (returnFailed)
         {
-            title = "返回游戏";
+            title = UiText.Get("返回游戏");
             subtitle = notice;
-            entries.Add(new("back","重试"));
+            entries.Add(new("back",UiText.Get("重试")));
         }
         else
         {
             title = GameToolPages.Title(Page);
-            if (CanvasTool!="pan") entries.Add(new("back","取消绘制"));
+            if (CanvasTool!="pan") entries.Add(new("back",UiText.Get("取消绘制")));
             else if (Page=="route") entries=GameToolPages.Route(state);
             else if (Page=="routes") entries=GameToolPages.Routes(state);
             else if (Page=="filter") RenderFilter();
@@ -175,17 +176,18 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
         var items = category?.Items ?? (isPreset ? [] : filters.Catalog.Items);
         bool preset = isPreset && category != null && text.Length > 0 &&
             (category.Name.Contains(text,StringComparison.OrdinalIgnoreCase) ||
+             GameText.InEnglish(category.Name).Contains(text,StringComparison.OrdinalIgnoreCase) ||
              category.Acronym.Contains(text,StringComparison.OrdinalIgnoreCase));
         visibleIds = items.Where(i => (preset || i.Matches(text)) && (!selectedOnly || byId[i.Id].IsEnabled)).Select(i => i.Id).ToList();
         subtitle = filters.Summary(visibleIds.Count);
         string label = mode switch { "characters" => filters.Characters, "weapons" => filters.Weapons, _ => category==null ? filters.AllCategories : filters.CategoryLabel(category.Name) };
         entries.Add(new("categories",label));
-        if (isPreset) entries.Add(new("preset",category?.Name ?? filters.L("无匹配预设","No matches"),"",groups.Length > 0,false,category?.IconPath));
+        if (isPreset) entries.Add(new("preset",category?.DisplayName ?? UiText.Get("无匹配预设"),"",groups.Length > 0,false,category?.IconPath));
         entries.Add(new("selected",filters.SelectedOnly,"",true,selectedOnly));
-        entries.Add(new("gapFill",state.GapFillModeEnabled ? filters.L("查漏补缺：开","Gap fill on") : filters.L("查漏补缺：关","Gap fill off"),"",true,state.GapFillModeEnabled));
+        entries.Add(new("gapFill",state.GapFillModeEnabled ? UiText.Get("查漏补缺：开") : UiText.Get("查漏补缺：关"),"",true,state.GapFillModeEnabled));
         entries.Add(new("enable",filters.EnableResults,"",visibleIds.Any(id=>!byId[id].IsEnabled)));
         entries.Add(new("disable",filters.DisableResults,"",visibleIds.Any(id=>byId[id].IsEnabled)));
-        if (filters.CatalogWarning.Length > 0) entries.Add(new("warning",filters.L("目录提示","Catalog")));
+        if (filters.CatalogWarning.Length > 0) entries.Add(new("warning",UiText.Get("目录提示")));
         if (filters.IsSyncPending && !filters.IsSynchronizing) entries.Add(new("retry",filters.L("重试同步","Retry sync")));
         entries.Add(new("search",SearchHint));
         if (query.Length > 0) entries.Add(new("clear-search","×"));
@@ -201,7 +203,7 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
         else if (groupPage=="preset")
         {
             foreach (var group in groups)
-                entries.Add(new("group:"+group.Key,group.Name,"",true,category==group,group.IconPath));
+                entries.Add(new("group:"+group.Key,group.DisplayName,"",true,category==group,group.IconPath));
         }
         else foreach (var id in visibleIds)
         {
@@ -322,6 +324,6 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
             if (Filtering && picker.Length>0 && groupPage.Length==0 && (key=="back" || key.StartsWith("group:") || key is "characters" or "weapons" or "all"))
                 Select(entries.FindIndex(e=>e.Key==picker));
         }
-        catch (Exception error) { SetNotice("操作未完成，" + error.Message); core.ReportGamepadDiagnostic("game-tools-ui",error.GetType().Name); }
+        catch (Exception error) { SetNotice(UiText.Get("操作未完成，") + error.Message); core.ReportGamepadDiagnostic("game-tools-ui",error.GetType().Name); }
     }
 }

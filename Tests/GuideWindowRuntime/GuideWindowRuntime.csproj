@@ -26,6 +26,9 @@
     <GamepadSourceRoot Condition="'$(GamepadUseBaseline)' == 'true'">../../out/gamepad-cross-process-baseline</GamepadSourceRoot>
   </PropertyGroup>
   <ItemGroup>
+    <None Update="Languages/en-US/*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="../../IMao-WinUI.Core/Helpers/GameText.cs" Link="Production/GameText.cs" />
+    <Compile Include="../../IMao-WinUI.Core/Helpers/UiText.cs" Link="Production/UiText.cs" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.7.250606001" />
     <Compile Include="../../IMao-WinUI/Views/Controls/OverlayScaleHost.cs" Link="Production/OverlayScaleHost.cs" />
     <Compile Include="../../IMao-WinUI/Models/OverlayUiScale.cs" Link="Production/OverlayUiScale.cs" />

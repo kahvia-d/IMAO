@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -23,7 +24,7 @@ internal sealed class PerformanceThreads
     {
         var rows = new List<ThreadCounter>();
         int failed = 0;
-        if (pid is null) return Update(null, Stopwatch.GetTimestamp(), rows, 0, "识别核心未连接");
+        if (pid is null) return Update(null, Stopwatch.GetTimestamp(), rows, 0, UiText.Get("识别核心未连接"));
         try
         {
             using var process = Process.GetProcessById(pid.Value);
@@ -45,11 +46,11 @@ internal sealed class PerformanceThreads
         }
         catch (Exception e)
         {
-            return Update(pid, Stopwatch.GetTimestamp(), [], failed, $"识别核心线程采样失败（{e.GetType().Name}）");
+            return Update(pid, Stopwatch.GetTimestamp(), [], failed, UiText.Format($"识别核心线程采样失败（{e.GetType().Name}）"));
         }
-        var warning = rows.Count == 0 ? "未取得识别核心线程样本" :
-            failed > 0 ? "部分线程已退出或无法读取" :
-            rows.Any(x => x.Role == "unavailable" || !x.Cycles.HasValue) ? "部分线程名称或周期计数不可用" : "";
+        var warning = rows.Count == 0 ? UiText.Get("未取得识别核心线程样本") :
+            failed > 0 ? UiText.Get("部分线程已退出或无法读取") :
+            rows.Any(x => x.Role == "unavailable" || !x.Cycles.HasValue) ? UiText.Get("部分线程名称或周期计数不可用") : "";
         return Update(pid, Stopwatch.GetTimestamp(), rows, failed, warning);
     }
 

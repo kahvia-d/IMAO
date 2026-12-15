@@ -13,7 +13,9 @@ static partial class Publisher
     sealed record Approval(string Purpose, string TransactionId, string SourceCommit, string Version, string Tag,
         long Sequence, string BaselineId, long BuildRunId, long ArtifactId, string ArtifactDigest,
         string CatalogSha256, string InventorySha256, string ReportSha256, string PreviousStableSha256,
-        bool OfflineNeeded, string OfflineRecipe);
+        bool OfflineNeeded, string OfflineRecipe, MirrorArchive? Mirror);
+    sealed record MirrorArchive(string Recipe, long Size, string Sha256);
+    const string MirrorRecipe = "imao-flat-zip-v1-dotnet8.0.30";
     sealed record RequestIndex(int FormatVersion, string RequestId, string CatalogSha256, string ApprovalSha256);
     sealed record SigningResponse(int FormatVersion, string RequestId, string KeyId, string CatalogSha256,
         string ApprovalSha256, string CatalogSignature, string ApprovalSignature);
@@ -69,11 +71,13 @@ static partial class Publisher
         WriteNew(Path.Combine(output, "asset-inventory.json"), inventory);
         File.Copy(reportFile, Path.Combine(output, "preparation-report.json"));
         File.Copy(previous, Path.Combine(output, "previous-stable.json"));
+        var manual = inventory.Single(x => x.Path == $"manual/IMao-v{catalog.App.Version}-windows-x64.zip");
+        var mirror = BuildMirror(SafeFile(input, manual.Path!), manual, catalog.App.Package!.Files);
         var approval = new Approval("imao-release-approval-v1", Id(Required(o, "transaction-id")),
             report["sourceCommit"]!.GetValue<string>(), report["appVersion"]!.GetValue<string>(), report["tag"]!.GetValue<string>(),
             sequence, report["baselineId"]!.GetValue<string>(), long.Parse(Required(o, "build-run-id")), long.Parse(Required(o, "artifact-id")),
             Required(o, "artifact-digest").Replace("sha256:", "", StringComparison.Ordinal), Hash(Path.Combine(output, "catalog-payload.json")),
-            Hash(Path.Combine(output, "asset-inventory.json")), Hash(reportFile), Hash(previous), report["offlineNeeded"]!.GetValue<bool>(), report["offlineRecipe"]!.GetValue<string>());
+            Hash(Path.Combine(output, "asset-inventory.json")), Hash(reportFile), Hash(previous), report["offlineNeeded"]!.GetValue<bool>(), report["offlineRecipe"]!.GetValue<string>(), mirror);
         WriteNew(Path.Combine(output, "approval-payload.json"), approval);
         var approvalHash = Hash(Path.Combine(output, "approval-payload.json"));
         WriteNew(Path.Combine(output, "request.json"), new RequestIndex(1, RequestId(approval.CatalogSha256, approvalHash), approval.CatalogSha256, approvalHash));
@@ -98,6 +102,8 @@ static partial class Publisher
         if (size > RequestLimit) throw new InvalidDataException("Signing request exceeds 16 MiB.");
         var index = Read<RequestIndex>(Path.Combine(root, "request.json"));
         var a = Read<Approval>(Path.Combine(root, "approval-payload.json"));
+        if (a.Mirror is not { Recipe: MirrorRecipe, Size: > 0 and < 2147483648L }) throw new InvalidDataException("Missing or invalid MirrorChyan archive approval.");
+        RequireHash(a.Mirror.Sha256);
         foreach (var hash in new[] { a.CatalogSha256, a.InventorySha256, a.ReportSha256, a.PreviousStableSha256, a.ArtifactDigest, index.ApprovalSha256 }) RequireHash(hash);
         if (index.FormatVersion != 1 || index.RequestId != RequestId(a.CatalogSha256, index.ApprovalSha256) || index.CatalogSha256 != a.CatalogSha256 ||
             Hash(Path.Combine(root, "approval-payload.json")) != index.ApprovalSha256 || Hash(Path.Combine(root, "catalog-payload.json")) != a.CatalogSha256 ||
@@ -162,7 +168,55 @@ static partial class Publisher
         if (!actual.SetEquals(r.Assets.Where(a => a.Path != null).Select(a => a.Path!))) throw new InvalidDataException("Frozen build contains unexpected or missing assets.");
         var manual = r.Assets.Single(a => a.Path?.StartsWith("manual/", StringComparison.Ordinal) == true && a.Name == $"IMao-v{r.Approval.Version}-windows-x64.zip");
         // Checking ZIP entries against the signed shard inventory binds installation and updater to one tree.
-        VerifyPackage(SafeFile(root, manual.Path!), new ResourcePackage { Id = "manual", Size = manual.Size, Sha256 = manual.Sha256, Files = r.Catalog.App.Package!.Files });
+        VerifyManual(SafeFile(root, manual.Path!), manual, r.Catalog.App.Package!.Files);
+    }
+    // The public root entry is byte-identical to the signed manager. There are no unverified
+    // wrapper files. The canonical relative paths remain flat in the catalog and on both transports.
+    static void VerifyManual(string file, ReleaseAsset manual, List<ResourceFile> files)
+    {
+        var expected = files.Select(f => f with { Path = "App/" + f.Path }).ToList();
+        expected.Add(files.Single(f => f.Path == "IMao-Launcher.exe") with { Path = "IMao.exe" });
+        VerifyPackage(file, new ResourcePackage { Id = "manual", Size = manual.Size, Sha256 = manual.Sha256, Files = expected });
+        using var zip = ZipFile.OpenRead(file);
+        // Require the precise casing too. Mirror reconstruction uses the exact signed paths.
+        if (!zip.Entries.Select(e => e.FullName).ToHashSet(StringComparer.Ordinal).SetEquals(expected.Select(f => f.Path)))
+            throw new InvalidDataException("Installation ZIP entry names differ from the approved layout.");
+    }
+
+    // Bind the deterministic flat archive in the signed approval without publishing a second
+    // gigabyte-sized attachment. The mirror runner only needs the one public download.
+    static MirrorArchive BuildMirror(string file, ReleaseAsset manual, List<ResourceFile> files,
+        MirrorArchive? authorized = null, string? destination = null)
+    {
+        VerifyManual(file, manual, files);
+        if (destination != null && authorized != null && File.Exists(destination))
+        {
+            UpdateStorage.RejectLink(destination);
+            VerifyPackage(destination, new ResourcePackage { Id = "mirror", Size = authorized.Size, Sha256 = authorized.Sha256, Files = files });
+            return authorized;
+        }
+        var temp = (destination ?? file) + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var source = ZipFile.OpenRead(file))
+            using (var zip = ZipFile.Open(temp, ZipArchiveMode.Create))
+            {
+                foreach (var f in files.OrderBy(f => f.Path, StringComparer.Ordinal))
+                {
+                    var entry = zip.CreateEntry(f.Path, CompressionLevel.Optimal);
+                    entry.LastWriteTime = ZipEpoch;
+                    using var input = source.GetEntry("App/" + f.Path)!.Open();
+                    using var output = entry.Open();
+                    input.CopyTo(output);
+                }
+            }
+            var result = new MirrorArchive(MirrorRecipe, new FileInfo(temp).Length, Hash(temp));
+            if (authorized != null && result != authorized) throw new CryptographicException("Flat mirror ZIP differs from signed approval.");
+            VerifyPackage(temp, new ResourcePackage { Id = "mirror", Size = result.Size, Sha256 = result.Sha256, Files = files });
+            if (destination != null) File.Move(temp, destination);
+            return result;
+        }
+        finally { File.Delete(temp); }
     }
     static async Task FinalizeRelease(Dictionary<string, string> o)
     {
@@ -235,7 +289,16 @@ static partial class Publisher
         var archive = Required(o, "program-zip");
         var authorized = assets.Single(x => x.Name == Path.GetFileName(archive) && x.Path == "manual/" + Path.GetFileName(archive));
         if (authorized.Name != $"IMao-v{a.Version}-windows-x64.zip" || Hash(archive) != authorized.Sha256 || new FileInfo(archive).Length != authorized.Size) throw new CryptographicException("Installation archive differs from signed approval.");
-        VerifyPackage(archive, new ResourcePackage { Id = "manual", Size = authorized.Size, Sha256 = authorized.Sha256, Files = c.App.Package!.Files });
+        if (a.Mirror == null && Version.Parse(a.Version) < new Version(2026, 12, 15, 1))
+        {
+            // Historical approvals covered a flat installation ZIP, already suitable for the mirror.
+            VerifyPackage(archive, new ResourcePackage { Id = "manual", Size = authorized.Size, Sha256 = authorized.Sha256, Files = c.App.Package!.Files });
+            if (o.TryGetValue("mirror-output", out var legacy)) File.Copy(archive, legacy);
+        }
+        else if (a.Mirror is not { Recipe: MirrorRecipe, Size: > 0 and < 2147483648L }) throw new CryptographicException("Missing signed mirror approval.");
+        else if (o.TryGetValue("mirror-output", out var destination))
+            BuildMirror(archive, authorized, c.App.Package!.Files, a.Mirror, destination);
+        else VerifyManual(archive, authorized, c.App.Package!.Files);
         Console.WriteLine("Installation ZIP matches production approval and the client's signed program tree.");
     }
 }

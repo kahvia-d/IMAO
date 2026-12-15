@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using IMao_WinUI.Helpers;
 using IMao_WinUI.Models;
@@ -21,7 +22,7 @@ internal sealed class BackgroundServices
     internal static void Run(string[] args)
     {
         if (args.Length != 3 || !int.TryParse(args[1], out int pid) || pid <= 0 ||
-            !Guid.TryParseExact(args[2], "B", out var ticket)) throw new IOException("无效的后台服务请求");
+            !Guid.TryParseExact(args[2], "B", out var ticket)) throw new IOException(UiText.Get("无效的后台服务请求"));
         new BackgroundServices().Serve(pid, ticket);
     }
 
@@ -55,7 +56,7 @@ internal sealed class BackgroundServices
             ResourceSessionPaths.UseServiceRoots(options.GetProperty("mapDataRoot").GetString()!,
                 options.GetProperty("mapIconRoot").GetString()!, options.GetProperty("strict").GetBoolean());
             if ((core.ActiveLocalAccount?.Id ?? "local") != options.GetProperty("profileId").GetString())
-                throw new IOException("后台记录本已变化");
+                throw new IOException(UiText.Get("后台记录本已变化"));
             using var pump = new GameServicePump(core);
             core.ServiceDispatch = pump.Enqueue;
             core.EnsureGameTools = pump.EnsureTools;
@@ -63,7 +64,7 @@ internal sealed class BackgroundServices
             if (continuation != null)
             {
                 if (core.ActiveLocalAccount?.Id != continuation.Profile)
-                    throw new IOException("记录本不匹配");
+                    throw new IOException(UiText.Get("记录本不匹配"));
                 var progress = new KuroProgressSyncService(core, new KuroWebDavCredentialSyncService());
                 sync = new KuroAutoSyncService(progress, null, core);
             }

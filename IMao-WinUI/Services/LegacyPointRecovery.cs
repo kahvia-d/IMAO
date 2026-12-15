@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -154,12 +155,12 @@ public sealed class LegacyPointRecovery
             if (!source.Recoverable) { skipped.Add(source); continue; }
             if (!catalog.TryAdopt(source.LedgerId, source.LedgerName, source.LedgerBinding, out _, out string error))
             {
-                notes.Add($"记录本 {source.LedgerId} 无法登记：{error}");
+                notes.Add(UiText.Format($"记录本 {source.LedgerId} 无法登记：{error}"));
                 skipped.Add(source);
                 continue;
             }
             Journal(journal, source, source.LedgerId, "adopted");
-            recovered.Add(new LegacyRecoveryOutcome(source.LedgerId, source.LedgerName, source.Points, "已登记这本记录本，进度文件仍在原处"));
+            recovered.Add(new LegacyRecoveryOutcome(source.LedgerId, source.LedgerName, source.Points, UiText.Get("已登记这本记录本，进度文件仍在原处")));
         }
 
         // 2. Documents 删除 moved aside: put the bytes back where the program reads them.
@@ -175,19 +176,19 @@ public sealed class LegacyPointRecovery
             }
             catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
             {
-                notes.Add($"无法把 {Path.GetFileName(source.Path)} 复制回 {destination}：{failure.Message}");
+                notes.Add(UiText.Format($"无法把 {Path.GetFileName(source.Path)} 复制回 {destination}：{failure.Message}"));
                 skipped.Add(source);
                 continue;
             }
             string name = id == source.LedgerId ? source.LedgerName : $"{CombinedLedgerName}（{source.LedgerId}）";
             if (!catalog.TryAdopt(id, name, source.LedgerBinding, out _, out string error))
             {
-                notes.Add($"已复制 {Path.GetFileName(source.Path)}，但记录本 {id} 无法登记：{error}");
+                notes.Add(UiText.Format($"已复制 {Path.GetFileName(source.Path)}，但记录本 {id} 无法登记：{error}"));
                 skipped.Add(source);
                 continue;
             }
             Journal(journal, source, id, "restored");
-            recovered.Add(new LegacyRecoveryOutcome(id, name, source.Points, "已从 deleted 目录复制回来并登记，原副本未删"));
+            recovered.Add(new LegacyRecoveryOutcome(id, name, source.Points, UiText.Get("已从 deleted 目录复制回来并登记，原副本未删")));
         }
 
         // 3. Pre-rewrite records: everything a single file holds becomes one new record book.
@@ -204,12 +205,12 @@ public sealed class LegacyPointRecovery
                 .ToList();
             if (points.Count == 0)
             {
-                notes.Add("旧版单文件里没有可用的点位（缺少 id 或区域无法识别），没有新建记录本。");
+                notes.Add(UiText.Get("旧版单文件里没有可用的点位（缺少 id 或区域无法识别），没有新建记录本。"));
                 skipped.AddRange(legacy);
             }
             else if (!catalog.TryCreate(CombinedLedgerName, "", out var created, out string error) || created is null)
             {
-                notes.Add($"无法新建记录本：{error}");
+                notes.Add(UiText.Format($"无法新建记录本：{error}"));
                 skipped.AddRange(legacy);
             }
             else
@@ -225,14 +226,14 @@ public sealed class LegacyPointRecovery
                     foreach (string path in legacy.Select(source => source.Path))
                         Journal(journal, sources.First(source => source.Path == path), created.Id, "created");
                     recovered.Add(new LegacyRecoveryOutcome(created.Id, created.Name, points.Count,
-                        $"已新建记录本并写入 {points.Count} 个点，来源文件未改动"));
+                        UiText.Format($"已新建记录本并写入 {points.Count} 个点，来源文件未改动")));
                 }
                 catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
                 {
                     // A record book with no document behind it is worse than no recovery at all, so
                     // the one just created is taken back out: this either completed or it did nothing.
                     catalog.TryDelete(created.Id, out _, out _);
-                    notes.Add($"写入记录本 {created.Id} 失败：{failure.Message}");
+                    notes.Add(UiText.Format($"写入记录本 {created.Id} 失败：{failure.Message}"));
                     skipped.AddRange(legacy);
                 }
             }
@@ -298,7 +299,7 @@ public sealed class LegacyPointRecovery
             return;
         }
         if (points.Count == 0 && problem.Length == 0)
-            problem = "这个文件里没有能识别的点位：区域名不在已知列表里，或者每条记录都缺少 id。";
+            problem = UiText.Get("这个文件里没有能识别的点位：区域名不在已知列表里，或者每条记录都缺少 id。");
         found.Add(new LegacyPointSource(LegacyKind.SingleFile, path, "", CombinedLedgerName, "", CombinedLedgerName,
             points.Count, 0, Summarize(points), points.Count > 0, problem));
     }
@@ -414,7 +415,7 @@ public sealed class LegacyPointRecovery
     {
         if (!id.StartsWith("kuro_", StringComparison.Ordinal) || !id[5..].All(char.IsAsciiDigit)) return ledgerName;
         return legacyNames.TryGetValue(id[5..], out string? old) && old.Length > 0 && old != ledgerName
-            ? $"{ledgerName}（旧版叫 {old}）" : ledgerName;
+            ? UiText.Format($"{ledgerName}（旧版叫 {old}）") : ledgerName;
     }
 
     // ---- reading ---------------------------------------------------------------------------
@@ -429,7 +430,7 @@ public sealed class LegacyPointRecovery
         if (!TryLoad(path, out var document, out problem)) return false;
         if (document.RootElement.ValueKind != JsonValueKind.Object)
         {
-            problem = "旧版单文件的顶层不是对象，无法识别。";
+            problem = UiText.Get("旧版单文件的顶层不是对象，无法识别。");
             return false;
         }
         foreach (var scene in document.RootElement.EnumerateObject())
@@ -473,7 +474,7 @@ public sealed class LegacyPointRecovery
             !root.TryGetProperty("points", out var entries) || entries.ValueKind != JsonValueKind.Object ||
             !root.TryGetProperty("syncStates", out var syncStates) || syncStates.ValueKind != JsonValueKind.Array)
         {
-            problem = "不是本程序能读取的进度文档（schemaVersion 2 + profileId + points + syncStates 必须齐全），已跳过。";
+            problem = UiText.Get("不是本程序能读取的进度文档（schemaVersion 2 + profileId + points + syncStates 必须齐全），已跳过。");
             return false;
         }
         foreach (var entry in entries.EnumerateObject())
@@ -502,22 +503,22 @@ public sealed class LegacyPointRecovery
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists) { problem = "文件不存在。"; return false; }
-            if (info.Length == 0) { problem = "文件是空的。"; return false; }
-            if (info.Length > MaximumSourceBytes) { problem = "文件过大，出于安全考虑不读取。"; return false; }
+            if (!info.Exists) { problem = UiText.Get("文件不存在。"); return false; }
+            if (info.Length == 0) { problem = UiText.Get("文件是空的。"); return false; }
+            if (info.Length > MaximumSourceBytes) { problem = UiText.Get("文件过大，出于安全考虑不读取。"); return false; }
             document = JsonDocument.Parse(File.ReadAllBytes(path));
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
-            problem = "文件无法读取或不是合法 JSON：" + error.Message;
+            problem = UiText.Get("文件无法读取或不是合法 JSON：") + error.Message;
             return false;
         }
     }
 
     private static IReadOnlyList<LegacyRegion> Summarize(IReadOnlyList<LegacyPoint> points) =>
         points.GroupBy(point => (point.StateId, point.SceneName))
-            .Select(group => new LegacyRegion(group.Key.SceneName.Length > 0 ? group.Key.SceneName : $"状态 {group.Key.StateId}",
+            .Select(group => new LegacyRegion(group.Key.SceneName.Length > 0 ? group.Key.SceneName : UiText.Format($"状态 {group.Key.StateId}"),
                 group.Key.StateId, group.Count()))
             .OrderByDescending(region => region.Count)
             .ToList();

@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Models;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Data;
@@ -44,7 +45,7 @@ public sealed class RouteKindIconConverter : IValueConverter
         {
             "icon" => value is string path && path.Length > 0 ? (object?)Load(path) ?? path : "",
             "text" => value is RouteKindSummary kind ? kind.Label : "",
-            "empty" => Whole(value) is { Count: 0 } ? "自由点（本地标记）" : "",
+            "empty" => Whole(value) is { Count: 0 } ? UiText.Get("自由点（本地标记）") : "",
             // The placeholder and the badges are alternatives, never both: an empty TextBlock still
             // occupies a whole line, which is what put a blank row inside every route that has kinds.
             "none" => Whole(value) is { Count: 0 } ? Visibility.Visible : Visibility.Collapsed,

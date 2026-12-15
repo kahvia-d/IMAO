@@ -3,6 +3,7 @@ namespace IMao_WinUI.Models;
 // Point IDs are opaque strings: the official 19-digit IDs exceed JavaScript's safe integer range.
 public sealed record MarkerSelection
 {
+    public ulong MapSelectionId { get; init; }
     public string StopKind { get; init; } = "catalog";
     public string RouteId { get; init; } = "";
     public string FreeCategory { get; init; } = "daily";

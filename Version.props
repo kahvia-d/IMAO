@@ -11,7 +11,8 @@
          上一版共享（2026-10-10 实测：两个产物每版各变几百字节，全部是版本戳）。
          改启动器协议（ProgramPackageValidation.LauncherProtocol）时必须同时改 IMaoLauncherVersion，
          New-ProgramReleasePackage.ps1 会核对它与启动器 PE 里的 FileVersion 一致。 -->
-    <IMaoLauncherVersion>1.0.0</IMaoLauncherVersion>
+    <!-- 1.1 adds the lease and versioned manager handoff without changing the signed protocol. -->
+    <IMaoLauncherVersion>1.1.0.0</IMaoLauncherVersion>
     <IMaoCoreVersion>1.0.0</IMaoCoreVersion>
   </PropertyGroup>
 </Project>

@@ -14,6 +14,26 @@ if (Test-Path -LiteralPath $OutputRoot) { throw 'Use a fresh shard asset regress
 $repo = 'kahvia-d/IMAO'
 $tag = 'v2026.9.20.1'
 $passed = [Collections.Generic.List[string]]::new()
+$flat = Join-Path $OutputRoot 'flat'
+[IO.Directory]::CreateDirectory((Join-Path $flat 'Assets/Updates')) | Out-Null
+foreach ($relative in 'IMao-Launcher.exe','IMao-WinUI.exe','resources.pri','Assets/Updates/bundled-snapshot.json') {
+    [IO.File]::WriteAllText((Join-Path $flat $relative), $relative)
+}
+$wrapped = Join-Path $OutputRoot 'wrapped.zip'
+New-ManualInstallArchive $flat $wrapped
+$zip = [IO.Compression.ZipFile]::OpenRead($wrapped)
+try {
+    if (($zip.Entries.FullName -join '|') -cne 'IMao.exe|App/Assets/Updates/bundled-snapshot.json|App/IMao-Launcher.exe|App/IMao-WinUI.exe|App/resources.pri') {
+        throw 'The public ZIP must contain only IMao.exe and the exact App/ tree.'
+    }
+    foreach ($entry in $zip.Entries) {
+        $source = if ($entry.FullName -ceq 'IMao.exe') { 'IMao-Launcher.exe' } else { $entry.FullName.Substring(4) }
+        $reader = [IO.StreamReader]::new($entry.Open())
+        try { if ($reader.ReadToEnd() -cne $source) { throw 'Wrapped file differs from its flat source.' } }
+        finally { $reader.Dispose() }
+    }
+} finally { $zip.Dispose() }
+$passed.Add('manual entry matches signed launcher and all app paths are under App/')
 function Expect-Rejection([string]$Name, [scriptblock]$Action) {
     try { & $Action } catch { $passed.Add($Name); return }
     throw "Expected rejection: $Name"

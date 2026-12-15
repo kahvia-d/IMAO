@@ -133,6 +133,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="StringItems\StringItems.json" />
+    <Content Include="Languages\en-US\*.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

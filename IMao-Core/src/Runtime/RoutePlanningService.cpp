@@ -1,3 +1,4 @@
+#include "UiLanguage.h"
 #include "RoutePlanningService.h"
 #include "RoutePlanStore.h"
 #include "../Diagnostics/ThreadRole.h"
@@ -123,7 +124,7 @@ bool Finite(const Coordinate& p){return std::isfinite(p.x)&&std::isfinite(p.y);}
 std::string NewId(){
     std::array<unsigned char,16> bytes{};
     if(BCryptGenRandom(nullptr,bytes.data(),static_cast<ULONG>(bytes.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)!=0)
-        throw std::runtime_error("无法创建自动路线标识");
+        throw std::runtime_error(DisplayLanguage::Choose("无法创建自动路线标识", "Cannot create route ID"));
     bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;
     constexpr char hex[]="0123456789abcdef";std::string id;
     for(std::size_t i=0;i<bytes.size();++i){if(i==4||i==6||i==8||i==10)id+='-';id+=hex[bytes[i]>>4];id+=hex[bytes[i]&15];}
@@ -144,7 +145,7 @@ void StopNavigationLocked(){
     r.enabled=false;r.pendingNew=false;r.tool="pan";
     for(auto& [scene,draft]:r.drafts)draft.preview.reset();
 }
-Draft& DraftLocked(){auto& r=R();if(!Scene::IsKnown(r.scene))throw std::runtime_error("请先打开大地图并完成识别");return r.drafts[r.scene];}
+Draft& DraftLocked(){auto& r=R();if(!Scene::IsKnown(r.scene))throw std::runtime_error(DisplayLanguage::Choose("请先打开大地图并完成识别", "Open the map and wait for recognition"));return r.drafts[r.scene];}
 std::optional<ItemDatas> ResolveLocked(int scene,const std::string& key){
     const auto sceneIt=R().catalog.find(scene);if(sceneIt==R().catalog.end())return {};
     const auto& points=sceneIt->second->byKey;
@@ -294,7 +295,7 @@ void ValidateTypedRoute(const AutoRoute::Plan& plan) {
     for(const auto& item:plan.stops)if(!AutoRoute::IsFreeStop(item)) {
         const bool allowed=plan.routeCategory==FreePointCategory::Collectible ?
             DrawItemBase::IsCollectiblePoint(item.nameId) : DrawItemBase::IsRefreshablePoint(item.nameId);
-        if(!allowed)throw std::invalid_argument("官方点位分类与手绘路线类型不匹配");
+        if(!allowed)throw std::invalid_argument(DisplayLanguage::Choose("官方点位分类与手绘路线类型不匹配", "Marker category does not match this route"));
     }
 }
 std::vector<AutoRoute::Plan> ParseBundledRoutesLocked(const AutoRoute::RouteBundle::Contents& bundle,std::size_t& skipped){
@@ -329,7 +330,7 @@ std::string UniqueRouteNameLocked(const std::string& wanted,const std::set<std::
         const auto candidate=stem+suffix;
         if(!taken.contains(LowerKey(candidate)))return candidate;
     }
-    throw std::runtime_error("无法为导入的路线取一个可用的名字");
+    throw std::runtime_error(DisplayLanguage::Choose("无法为导入的路线取一个可用的名字", "No available name for the imported route"));
 }
 // The list the player sees grouped by collection, so a row and its collection come from one place.
 Json SavedRoutesJsonLocked(){
@@ -350,32 +351,32 @@ void RefreshCompletedLocked();
 void HandleHandDrawnLocked(const std::string& action,const Json& command){
     auto& r=R();
     const bool needsCanvas=action=="handStart"||action=="handEdit"||action=="handPoint"||action=="handConnect"||action=="handRemove"||action=="handChoose"||action=="handIcon";
-    if(needsCanvas&&(!Scene::IsKnown(r.scene)||!r.observedScene))throw std::runtime_error("请先在游戏大地图上打开要绘制的区域");
+    if(needsCanvas&&(!Scene::IsKnown(r.scene)||!r.observedScene))throw std::runtime_error(DisplayLanguage::Choose("请先在游戏大地图上打开要绘制的区域", "Open the region you want to draw in"));
     const auto* scene=Scene::Find(r.scene);
-    if(needsCanvas&&(!scene||scene->kuroStateId<=0))throw std::runtime_error("当前地图没有点位数据，无法手绘");
+    if(needsCanvas&&(!scene||scene->kuroStateId<=0))throw std::runtime_error(DisplayLanguage::Choose("当前地图没有点位数据，无法手绘", "No marker data for this map"));
     if(needsCanvas&&r.handDraft.Active()&&r.handDraft.SceneId()!=r.scene)
-        throw std::invalid_argument("请返回正在手绘的地图，或先完成、放弃当前路线");
+        throw std::invalid_argument(DisplayLanguage::Choose("请返回正在手绘的地图，或先完成、放弃当前路线", "Return to the drawing map or finish or discard this route"));
     if(action=="handEdit"){
-        if(r.handDraft.Active()||r.handDraft.Pending())throw std::invalid_argument("请先保存或放弃当前手绘草稿");
+        if(r.handDraft.Active()||r.handDraft.Pending())throw std::invalid_argument(DisplayLanguage::Choose("请先保存或放弃当前手绘草稿", "Save or discard your current sketch first"));
         const auto plan=r.store->Load(r.profile,command.at("routeId").get<std::string>(),ResolveLocked);
-        if(plan.sceneId!=r.scene)throw std::invalid_argument("请先在大地图打开路线所属区域："+Scene::SceneIdToName(plan.sceneId));
+        if(plan.sceneId!=r.scene)throw std::invalid_argument(DisplayLanguage::Choose("请先在大地图打开路线所属区域：", "Open this route's region on the map first · ")+Scene::SceneIdToName(plan.sceneId));
         ValidateTypedRoute(plan);r.handDraft.Edit(plan);r.handEditWasRunning=false;
         if(r.active&&r.active->id==plan.id){r.handEditWasRunning=r.runRequested;r.runRequested=false;}
-        InvalidateLocked();r.enabled=false;r.tool="pan";r.handTypeChoosing=false;r.message="正在修改路线：点击加点，按住点位拖拽连线，Esc 结束编辑";return;
+        InvalidateLocked();r.enabled=false;r.tool="pan";r.handTypeChoosing=false;r.message=DisplayLanguage::Choose("正在修改路线：点击加点，按住点位拖拽连线，Esc 结束编辑", "Editing · Click to add · Drag to connect · Esc Finish");return;
     }
     if(action=="handConnect"){
         if(command.contains("toNodeId"))r.handDraft.Connect(command.at("fromNodeId").get<std::string>(),command.at("toNodeId").get<std::string>());
         else {
             const auto key=command.at("targetKey").get<std::string>();
-            if(!r.visibleKeys.contains(key))throw std::invalid_argument("该点位不在当前可见筛选中");
+            if(!r.visibleKeys.contains(key))throw std::invalid_argument(DisplayLanguage::Choose("该点位不在当前可见筛选中", "Marker hidden by filters"));
             const auto point=ResolveLocked(r.scene,key);
-            if(!point||!RoutePlanningService::HandPointAllowed(*point,r.handDraft.Category()))throw std::invalid_argument("目标点位与路线类型不匹配");
+            if(!point||!RoutePlanningService::HandPointAllowed(*point,r.handDraft.Category()))throw std::invalid_argument(DisplayLanguage::Choose("目标点位与路线类型不匹配", "Target type does not match the route"));
             r.handDraft.ConnectPoint(command.at("fromNodeId").get<std::string>(),*point);
         }
-        r.message="已更新路线连接与方向";return;
+        r.message=DisplayLanguage::Choose("已更新路线连接与方向", "Connections and direction updated");return;
     }
-    if(action=="handRemove"){r.handDraft.Remove(command.at("nodeId").get<std::string>());r.message="已移除点位并连接前后点";return;}
-    if(action=="handChoose"){InvalidateLocked();r.enabled=false;r.tool="pan";r.handTypeChoosing=true;r.message="请选择手绘路线类型";return;}
+    if(action=="handRemove"){r.handDraft.Remove(command.at("nodeId").get<std::string>());r.message=DisplayLanguage::Choose("已移除点位并连接前后点", "Marker removed and neighbors connected");return;}
+    if(action=="handChoose"){InvalidateLocked();r.enabled=false;r.tool="pan";r.handTypeChoosing=true;r.message=DisplayLanguage::Choose("请选择手绘路线类型", "Choose a route type");return;}
     if(action=="handIcon"){r.handDraft.SelectIcon(AutoRoute::ParseIcon(command.at("icon").get<std::string>()));return;}
     if(action=="handStart"){
         // Resuming is deliberate: with a finished drawing still unsaved, starting again continues it
@@ -383,63 +384,63 @@ void HandleHandDrawnLocked(const std::string& action,const Json& command){
         const bool resuming=r.handDraft.Pending();
         if(r.handDraft.Active() && r.handDraft.CategoryLocked()) {
             if(command.contains("category")&&AutoRoute::ParseCategory(command.at("category").get<std::string>())!=r.handDraft.Category())
-                throw std::invalid_argument("已经开始加点，路线类型不能更改");
+                throw std::invalid_argument(DisplayLanguage::Choose("已经开始加点，路线类型不能更改", "Cannot change type after adding points"));
             return;
         }
-        if(!resuming&&!command.contains("category")){InvalidateLocked();r.enabled=false;r.tool="pan";r.handTypeChoosing=true;r.message="请选择收集物或非收集物路线";return;}
+        if(!resuming&&!command.contains("category")){InvalidateLocked();r.enabled=false;r.tool="pan";r.handTypeChoosing=true;r.message=DisplayLanguage::Choose("请选择收集物或非收集物路线", "Choose a collectible or daily route");return;}
         const auto category=resuming?r.handDraft.Category():AutoRoute::ParseCategory(command.at("category").get<std::string>());
         InvalidateLocked();r.enabled=false;r.tool="pan";
         r.handDraft.Start(r.scene,scene->kuroStateId,category,resuming?r.handDraft.RouteId():NewId(),command.value("farmMode",false));
         r.handTypeChoosing=false;
-        r.message=resuming ? "已继续手绘：接着画下去，画完按 Esc 结束"
-                           : "手绘已开始：点击创建点位，按住点位拖拽连线，Esc 结束编辑";
+        r.message=resuming ? DisplayLanguage::Choose("已继续手绘：接着画下去，画完按 Esc 结束", "Drawing resumed · Esc Finish")
+                           : DisplayLanguage::Choose("手绘已开始：点击创建点位，按住点位拖拽连线，Esc 结束编辑", "Drawing · Click to add · Drag to connect · Esc Finish");
         StructuredLogger::Record("info","routes","hand-drawn-start",
             "scene="+std::to_string(r.scene)+" resuming="+std::to_string(resuming?1:0)+
             " points="+std::to_string(r.handDraft.Size()));
         return;
     }
     if(action=="handFinish"){
-        if(r.handTypeChoosing){r.handTypeChoosing=false;r.message="已取消类型选择";return;}
+        if(r.handTypeChoosing){r.handTypeChoosing=false;r.message=DisplayLanguage::Choose("已取消类型选择", "Type selection canceled");return;}
         // Leaving the drawing keeps it. The player cannot reach the toolbar while the drawing still
         // owns the map, so throwing the points away here would destroy work they never got to save.
-        if(!r.handDraft.Active())throw std::runtime_error("当前没有正在绘制的手绘路线");
+        if(!r.handDraft.Active())throw std::runtime_error(DisplayLanguage::Choose("当前没有正在绘制的手绘路线", "No drawing in progress"));
         const auto kept=r.handDraft.Finish();
-        r.message=kept ? "已结束手绘，画好的 "+std::to_string(r.handDraft.Size())+" 个点已保留，可在路线列表里保存或放弃"
-                       : "已结束手绘（还没有记下任何点）";
+        r.message=kept ? DisplayLanguage::Choose("已结束手绘，画好的 ", "Drawing ended. ")+std::to_string(r.handDraft.Size())+DisplayLanguage::Choose(" 个点已保留，可在路线列表里保存或放弃", " markers kept. Save or discard them in Routes.")
+                       : DisplayLanguage::Choose("已结束手绘（还没有记下任何点）", "Drawing ended without markers");
         StructuredLogger::Record("info","routes","hand-drawn-finished",
             "kept="+std::to_string(kept?1:0)+" points="+std::to_string(r.handDraft.Size()));
         return;
     }
     if(action=="handDiscard"){
-        if(!r.handDraft.Pending()&&!r.handDraft.Active())throw std::runtime_error("当前没有待保存的手绘路线");
+        if(!r.handDraft.Pending()&&!r.handDraft.Active())throw std::runtime_error(DisplayLanguage::Choose("当前没有待保存的手绘路线", "No drawing to save"));
         const bool restore=r.handEditWasRunning&&r.handDraft.EditingSaved()&&r.active&&r.active->id==r.handDraft.RouteId();
         InvalidateLocked();r.handDraft.Cancel();r.handTypeChoosing=false;r.handEditWasRunning=false;if(restore)r.runRequested=true;
-        r.message="已放弃本次手绘修改";return;
+        r.message=DisplayLanguage::Choose("已放弃本次手绘修改", "Changes discarded");return;
     }
     if(action=="handCancel"){
         const bool restore=r.handEditWasRunning&&r.handDraft.EditingSaved()&&r.active&&r.active->id==r.handDraft.RouteId();
         InvalidateLocked();r.handDraft.Cancel();r.handTypeChoosing=false;r.handEditWasRunning=false;if(restore)r.runRequested=true;
-        r.message="已放弃本次手绘修改";return;
+        r.message=DisplayLanguage::Choose("已放弃本次手绘修改", "Changes discarded");return;
     }
     if(action=="handUndo"){
-        if(!r.handDraft.Active()&&!r.handDraft.Pending())throw std::runtime_error("当前没有正在绘制的手绘路线");
-        if(!r.handDraft.Undo())throw std::runtime_error("已经没有可以撤销的编辑操作");
-        r.message="已撤销最近一次编辑，还有 "+std::to_string(r.handDraft.Size())+" 个点";
+        if(!r.handDraft.Active()&&!r.handDraft.Pending())throw std::runtime_error(DisplayLanguage::Choose("当前没有正在绘制的手绘路线", "No drawing in progress"));
+        if(!r.handDraft.Undo())throw std::runtime_error(DisplayLanguage::Choose("已经没有可以撤销的编辑操作", "Nothing left to undo"));
+        r.message=DisplayLanguage::Choose("已撤销最近一次编辑，还有 ", "Edit undone. ")+std::to_string(r.handDraft.Size())+DisplayLanguage::Choose(" 个点", " markers");
         return;
     }
     if(action=="handPoint"){
-        if(!r.handDraft.Active())throw std::runtime_error("请先开始手绘路线");
+        if(!r.handDraft.Active())throw std::runtime_error(DisplayLanguage::Choose("请先开始手绘路线", "Start drawing a route first"));
         const auto x=command.value("x",std::numeric_limits<double>::quiet_NaN());
         const auto y=command.value("y",std::numeric_limits<double>::quiet_NaN());
-        if(!std::isfinite(x)||!std::isfinite(y))throw std::invalid_argument("手绘点位坐标无效");
+        if(!std::isfinite(x)||!std::isfinite(y))throw std::invalid_argument(DisplayLanguage::Choose("手绘点位坐标无效", "Invalid marker coordinates"));
         ItemDatas point;
         const auto key=command.value("key",std::string{});
         if(!key.empty()){
             // The click landed on a point the map already knows, so the route connects to that
             // point instead of dropping a mark beside it.
-            if(!r.visibleKeys.contains(key))throw std::invalid_argument("该点位不在当前可见筛选中");
+            if(!r.visibleKeys.contains(key))throw std::invalid_argument(DisplayLanguage::Choose("该点位不在当前可见筛选中", "Marker hidden by filters"));
             const auto item=ResolveLocked(r.scene,key);
-            if(!item)throw std::invalid_argument("该点位不属于当前地图："+key);
+            if(!item)throw std::invalid_argument(DisplayLanguage::Choose("该点位不属于当前地图：", "Marker belongs to a different map · ")+key);
             point=*item;
         }else{
             point.itemMapROC=Coordinate(x,y);
@@ -448,12 +449,12 @@ void HandleHandDrawnLocked(const std::string& action,const Json& command){
         }
         if(!AutoRoute::IsFreeStop(point)) {
             const bool allowed=RoutePlanningService::HandPointAllowed(point,r.handDraft.Category());
-            if(!allowed)throw std::invalid_argument("该官方点位与手绘路线类型不匹配，请选择同类型点位");
+            if(!allowed)throw std::invalid_argument(DisplayLanguage::Choose("该官方点位与手绘路线类型不匹配，请选择同类型点位", "Choose an official marker matching the route type"));
         }
         const auto stored=r.handDraft.Add(point);
         r.message=AutoRoute::IsFreeStop(stored)
-            ? "已记下第 "+std::to_string(r.handDraft.Size())+" 个点（空地标记）"
-            : "已加入点位，拖拽后才会连接："+stored.itemId;
+            ? DisplayLanguage::Choose("已记下第 ", "Placed marker ")+std::to_string(r.handDraft.Size())+DisplayLanguage::Choose(" 个点（空地标记）", " (custom)")
+            : DisplayLanguage::Choose("已加入点位，拖拽后才会连接：", "Added marker. Drag to connect · ")+stored.itemId;
         // The one line that answers "why did my click become a mark instead of connecting to that
         // icon?" — it carries the decision, not just the position.
         StructuredLogger::Record("info","routes","hand-drawn-point",
@@ -463,9 +464,9 @@ void HandleHandDrawnLocked(const std::string& action,const Json& command){
         return;
     }
     if(action=="handCommit"){
-        if(!r.handDraft.Size())throw std::runtime_error("当前没有正在绘制的手绘路线");
-        const auto name=command.value("name",std::string{"我的路线"});
-        auto plan=r.handDraft.Commit(r.handDraft.RouteId(),name.empty()?std::string{"我的路线"}:name,r.profile);
+        if(!r.handDraft.Size())throw std::runtime_error(DisplayLanguage::Choose("当前没有正在绘制的手绘路线", "No drawing in progress"));
+        const auto name=command.value("name",std::string{DisplayLanguage::Choose("我的路线", "My route")});
+        auto plan=r.handDraft.Commit(r.handDraft.RouteId(),name.empty()?std::string{DisplayLanguage::Choose("我的路线", "My route")}:name,r.profile);
         std::optional<AutoRoute::Plan> original;
         if(r.handDraft.EditingSaved()){
             // Metadata can change through desktop collection/settings controls while the canvas is retained.
@@ -496,7 +497,7 @@ void HandleHandDrawnLocked(const std::string& action,const Json& command){
         RefreshCompletedLocked();
         // The drawing is saved, not started: the player asked to keep it, and quietly switching
         // what they are following would be a different decision than the one they made.
-        r.message="手绘路线已保存到「"+CollectionNameLocked(plan.collection)+"」（"+std::to_string(plan.stops.size())+" 个点），可在路线列表里应用";
+        r.message=DisplayLanguage::Choose("手绘路线已保存到「", "Drawing saved to “")+CollectionNameLocked(plan.collection)+DisplayLanguage::Choose("」（", "” (")+std::to_string(plan.stops.size())+DisplayLanguage::Choose(" 个点），可在路线列表里应用", " markers). Apply it in Routes.");
         StructuredLogger::Record("info","routes","hand-drawn-committed",
             "routeId="+plan.id+" scene="+std::to_string(plan.sceneId)+" stops="+std::to_string(plan.stops.size())+
             " freeStops="+std::to_string(std::count_if(plan.stops.begin(),plan.stops.end(),
@@ -504,7 +505,7 @@ void HandleHandDrawnLocked(const std::string& action,const Json& command){
             " kinds="+std::to_string(AutoRoute::Kinds(plan.stops).size()));
         return;
     }
-    throw std::invalid_argument("未知的手绘操作");
+    throw std::invalid_argument(DisplayLanguage::Choose("未知的手绘操作", "Unknown drawing action"));
 }
 void RefreshCompletedLocked(){
     auto& r=R();r.completed.clear();
@@ -544,10 +545,10 @@ void RotateCompletedRouteLocked(){
             const auto next=r.store->Load(r.profile,*it,ResolveLocked);ValidateTypedRoute(next);
             const bool remaining=std::any_of(next.stops.begin(),next.stops.end(),[&](const auto& point){return !CompletedNow(next.sceneId,point)&&!next.skipped.contains(AutoRoute::Key(point));});
             if(!remaining)continue;ApplySavedRouteLocked(next,true);
-            r.message="已自动轮换到「"+next.name+"」"+(broken?"（跳过 "+std::to_string(broken)+" 条无法加载的路线）":"");return;
+            r.message=DisplayLanguage::Choose("已自动轮换到「", "Switched automatically to “")+next.name+DisplayLanguage::Choose("」", "”")+(broken?DisplayLanguage::Choose("（跳过 ", " (skipped ")+std::to_string(broken)+DisplayLanguage::Choose(" 条无法加载的路线）", " unavailable routes)"):"");return;
         }catch(const std::exception& error){++broken;StructuredLogger::Record("warn","routes","auto-rotate-skipped",*it+": "+error.what());}
     }
-    r.message="当前合集路线已收集完毕，自动轮换已停止"+(broken?"（有 "+std::to_string(broken)+" 条路线无法加载，已跳过）":"");
+    r.message=DisplayLanguage::Choose("当前合集路线已收集完毕，自动轮换已停止", "Collection complete. Rotation stopped.")+(broken?DisplayLanguage::Choose("（有 ", " (")+std::to_string(broken)+DisplayLanguage::Choose(" 条路线无法加载，已跳过）", " unavailable routes skipped)"):"");
 }
 Json StopJsonLocked(const ItemDatas& item,int order=0,bool skipped=false){
     const auto found=R().names.find(item.nameId);
@@ -566,7 +567,7 @@ Json PlanJsonLocked(const AutoRoute::Plan& plan){
         stops.push_back(StopJsonLocked(item,static_cast<int>(i+1),plan.skipped.contains(AutoRoute::Key(item))));
         if(DailyResettable(item)) {
             const auto found=R().names.find(item.nameId);
-            const std::string label=AutoRoute::IsFreeStop(item)?(item.freeIcon==FreePointIcon::Number?"其它":AutoRoute::FreePointLabel(item.freeIcon,0)):
+            const std::string label=AutoRoute::IsFreeStop(item)?(item.freeIcon==FreePointIcon::Number?DisplayLanguage::Choose("其它", "Other"):AutoRoute::FreePointLabel(item.freeIcon,0)):
                 found==R().names.end()?item.nameId:found->second;
             auto group=std::find_if(resetGroups.begin(),resetGroups.end(),[&](const Json& value){return value.at("name")==label;});
             if(group==resetGroups.end())resetGroups.push_back({{"name",label},{"count",1}});
@@ -605,7 +606,7 @@ bool CurrentRouteIsPreviewLocked(){
 AutoRoute::Plan HandDraftPlanLocked(){
     const auto& r=R();
     AutoRoute::Plan plan;
-    plan.id=HandDraftId;plan.name="手绘路线";plan.profileId=r.profile;plan.sceneId=r.handDraft.SceneId();
+    plan.id=HandDraftId;plan.name=DisplayLanguage::Choose("手绘路线", "Drawn route");plan.profileId=r.profile;plan.sceneId=r.handDraft.SceneId();
     plan.handDrawn=true;plan.routeCategory=r.handDraft.Category();plan.legacyHandDrawn=false;
     // A finished-but-unsaved drawing is a draft too: it is still the thing being edited, drawn as the
     // solid arrowed path rather than as a planned route waiting for confirmation.
@@ -670,7 +671,7 @@ void SyncProfileLocked(){
     if(profile==r.profile) {
         if(r.deletionRecoveryPending) {
             try {r.store->RecoverDeletions(profile,[&](const auto& id){DrawItemBase::RemoveFreePointCompletions(profile,id);});r.deletionRecoveryPending=false;ReloadSavedLocked();RefreshCompletedLocked();}
-            catch(const std::exception& e){r.message=std::string("自由点删除清理待重试：")+e.what();}
+            catch(const std::exception& e){r.message=std::string(DisplayLanguage::Choose("自由点删除清理待重试：", "Retry custom marker cleanup · "))+e.what();}
         }
         return;
     }
@@ -688,11 +689,11 @@ void SyncProfileLocked(){
     try {ReloadCollectionsLocked();ReloadSavedLocked();
         r.store->RecoverDeletions(profile,[&](const auto& id){DrawItemBase::RemoveFreePointCompletions(profile,id);});r.deletionRecoveryPending=false;
         r.active=r.store->LoadActive(profile,ResolveLocked);
-        if(r.active){ValidateTypedRoute(*r.active);r.skipHistory=r.active->skipHistory;r.message="已恢复自动路线，点击继续导航";
+        if(r.active){ValidateTypedRoute(*r.active);r.skipHistory=r.active->skipHistory;r.message=DisplayLanguage::Choose("已恢复自动路线，点击继续导航", "Auto route restored. Resume to navigate");
             // A restored route carries its own farming setting; it stays off until the player
             // resumes, because the mode itself only acts while the navigation is running.
             r.farmMode=r.active->farmMode;}}
-    catch(const std::exception& e){r.message=std::string("自动路线暂停：")+e.what();r.active.reset();}
+    catch(const std::exception& e){r.message=std::string(DisplayLanguage::Choose("自动路线暂停：", "Auto route paused · "))+e.what();r.active.reset();}
     r.farmNotice.clear();
     RefreshCompletedLocked();
 }
@@ -704,31 +705,31 @@ void AddLocked(const std::vector<std::string>& keys){
     auto& r=R();auto& draft=DraftLocked();std::vector<ItemDatas> added;std::unordered_set<std::string> present;
     for(const auto& p:draft.selected)present.insert(AutoRoute::Key(p));
     for(const auto& key:keys){
-        const auto item=ResolveLocked(r.scene,key);if(!item)throw std::invalid_argument("点位不属于当前地图："+key);
-        if(!GapFillAllows(r.scene,*item))throw std::invalid_argument("该点位不在查漏补缺筛选中");
+        const auto item=ResolveLocked(r.scene,key);if(!item)throw std::invalid_argument(DisplayLanguage::Choose("点位不属于当前地图：", "Marker belongs to another map · ")+key);
+        if(!GapFillAllows(r.scene,*item))throw std::invalid_argument(DisplayLanguage::Choose("该点位不在查漏补缺筛选中", "Marker outside missing-only filter"));
         if(!CompletedNow(r.scene,*item)&&present.insert(key).second)added.push_back(*item);
     }
-    if(draft.selected.size()+added.size()>AutoRoute::MaxTargets)throw std::invalid_argument("单条路线最多 500 点，本次追加未生效");
+    if(draft.selected.size()+added.size()>AutoRoute::MaxTargets)throw std::invalid_argument(DisplayLanguage::Choose("单条路线最多 500 点，本次追加未生效", "Route limit is 500 markers. Nothing added."));
     if(!added.empty()){RememberSelectionLocked(draft);draft.selected.insert(draft.selected.end(),added.begin(),added.end());}
-    RefreshCompletedLocked();r.message="已追加 "+std::to_string(added.size())+" 个目标";
+    RefreshCompletedLocked();r.message=DisplayLanguage::Choose("已追加 ", "Added ")+std::to_string(added.size())+DisplayLanguage::Choose(" 个目标", " targets");
 }
 void QueueSolveLocked(bool replan){
     auto& r=R();auto& draft=DraftLocked();
     if(replan){
-        if(!r.active||r.active->sceneId!=r.scene)throw std::runtime_error("当前地图没有活动路线");
+        if(!r.active||r.active->sceneId!=r.scene)throw std::runtime_error(DisplayLanguage::Choose("当前地图没有活动路线", "No active route on this map"));
         auto start=r.observedScene==r.scene?r.mapStart:r.player;
         if(!start.valid||start.sceneId!=r.scene||(!r.observedScene&&!r.playerAvailable)) {
             if(draft.start.valid&&draft.start.sceneId==r.scene&&draft.start.source=="manual")start=draft.start;
-            else throw std::runtime_error("无法取得当前位置，请重新定位或指定手动起点");
+            else throw std::runtime_error(DisplayLanguage::Choose("无法取得当前位置，请重新定位或指定手动起点", "Location unavailable. Locate again or set the start manually."));
         }
         RememberSelectionLocked(draft);draft.start=start;draft.selected.clear();
         for(const auto& p:r.active->stops)if(!CompletedNow(r.scene,p)&&!r.active->skipped.contains(AutoRoute::Key(p)))draft.selected.push_back(p);
     }
-    if(!draft.start.valid||draft.start.sceneId!=r.scene)throw std::runtime_error("起点未知，请使用“指定起点”或返回游戏重新定位");
+    if(!draft.start.valid||draft.start.sceneId!=r.scene)throw std::runtime_error(DisplayLanguage::Choose("起点未知，请使用“指定起点”或返回游戏重新定位", "Select Start or return to the game to locate yourself"));
     std::vector<ItemDatas> targets;for(const auto& p:draft.selected)if(!CompletedNow(r.scene,p))targets.push_back(p);
-    if(targets.empty())throw std::runtime_error("请先选择至少一个未完成目标");
-    if(targets.size()>AutoRoute::MaxTargets)throw std::runtime_error("单条路线最多 500 点");
-    InvalidateLocked();draft.preview.reset();r.enabled=true;r.computing=true;r.message="正在优化访问顺序";
+    if(targets.empty())throw std::runtime_error(DisplayLanguage::Choose("请先选择至少一个未完成目标", "Select at least one unfinished target"));
+    if(targets.size()>AutoRoute::MaxTargets)throw std::runtime_error(DisplayLanguage::Choose("单条路线最多 500 点", "Up to 500 markers per route"));
+    InvalidateLocked();draft.preview.reset();r.enabled=true;r.computing=true;r.message=DisplayLanguage::Choose("正在优化访问顺序", "Optimizing visit order");
     r.pending=Job{r.epoch.load(),r.profile,r.scene,draft.start,std::move(targets),
         replan&&r.active?r.active->farmMode:false,
         replan&&r.active?AutoRoute::NormalizeCollectionId(r.active->collection):std::string{}};r.wake.notify_one();
@@ -745,17 +746,17 @@ void Worker(){
                 if(result.cancelled||r.stopping||r.epoch.load()!=job.epoch||r.profile!=job.profile||r.scene!=job.scene)continue;
                 r.computing=false;
                 if(std::any_of(result.stops.begin(),result.stops.end(),[&](const ItemDatas& p){return CompletedNow(job.scene,p);}))
-                    r.message="目标完成状态已变化，请重新生成路线";
-                else {AutoRoute::Plan plan;plan.id=NewId();plan.name="自动路线";plan.profileId=job.profile;plan.sceneId=job.scene;
+                    r.message=DisplayLanguage::Choose("目标完成状态已变化，请重新生成路线", "Target status changed. Generate the route again.");
+                else {AutoRoute::Plan plan;plan.id=NewId();plan.name=DisplayLanguage::Choose("自动路线", "Auto route");plan.profileId=job.profile;plan.sceneId=job.scene;
                     plan.start=job.start;plan.stops=result.stops;plan.farmMode=job.farmMode;plan.collection=job.collection;
                     AutoRoute::ScopeFreePoints(plan,plan.id);
-                    r.drafts[job.scene].preview=std::move(plan);r.message="路线预览已生成，点击开始导航";}
+                    r.drafts[job.scene].preview=std::move(plan);r.message=DisplayLanguage::Choose("路线预览已生成，点击开始导航", "Preview ready. Start navigation to follow it.");}
                 ++r.revision;}
             StructuredLogger::Record("info","routes","auto-route-solved","targets="+std::to_string(job.selected.size())+
                 " elapsedMs="+std::to_string(std::chrono::duration<double,std::milli>(Clock::now()-begin).count())+
                 " initialLength="+std::to_string(result.initialLength)+" planarLength="+std::to_string(result.planarLength));Emit();
         }catch(const std::exception& e){
-            {std::scoped_lock lock(r.mutex);if(r.epoch.load()!=job.epoch)continue;r.computing=false;r.message=std::string("规划失败：")+e.what();++r.revision;}Emit();
+            {std::scoped_lock lock(r.mutex);if(r.epoch.load()!=job.epoch)continue;r.computing=false;r.message=std::string(DisplayLanguage::Choose("规划失败：", "Planning failed. "))+e.what();++r.revision;}Emit();
         }
     }
 }
@@ -853,7 +854,7 @@ void AutoWorker(){
                         if(switches){r.previousTarget=remaining.front();r.lastTargetSwitch=now;r.nearConfirmation.Reset();}
                         r.active=std::move(next);++r.orderRevision;++r.revision;r.proximity={};
                         r.candidateTarget.clear();r.candidateSince={};r.autoStatus="ready";
-                        r.message=switches?"已根据当前位置调整目标；灰色虚线指向原目标":"已优化剩余访问顺序";
+                        r.message=switches?DisplayLanguage::Choose("已根据当前位置调整目标；灰色虚线指向原目标", "Target updated for your position. Gray dashes point to the old target."):DisplayLanguage::Choose("已优化剩余访问顺序", "Remaining order optimized");
                         outcome="applied";
                     }else outcome=r.autoStatus;
                 }
@@ -864,7 +865,7 @@ void AutoWorker(){
             Emit();
         }catch(const std::exception& e){
             {std::scoped_lock lock(r.mutex);if(r.autoEpoch.load()!=epoch)continue;r.autoComputing=false;r.autoStatus="saveFailed";
-                r.autoDirty=true;r.message=std::string("实时重排未生效，原路线保留：")+e.what();++r.revision;}Emit();
+                r.autoDirty=true;r.message=std::string(DisplayLanguage::Choose("实时重排未生效，原路线保留：", "Live routing failed. Previous route kept. "))+e.what();++r.revision;}Emit();
         }
     }
 }
@@ -986,9 +987,9 @@ std::uint64_t RoutePlanningService::GuideRevision() {
 Json RoutePlanningService::GuideTarget(const Json& command){
     auto& r=R();
     try {
-        std::scoped_lock lock(r.mutex);if(!r.ready)throw std::runtime_error("自动规划尚未初始化");
+        std::scoped_lock lock(r.mutex);if(!r.ready)throw std::runtime_error(DisplayLanguage::Choose("自动规划尚未初始化", "Route planner not initialized"));
         SyncProfileLocked();
-        if(command.value("profileId",std::string{})!=r.profile)throw std::runtime_error("档案已变化，请重新打开攻略");
+        if(command.value("profileId",std::string{})!=r.profile)throw std::runtime_error(DisplayLanguage::Choose("档案已变化，请重新打开攻略", "Profile changed. Reopen the guide."));
         // Resolve against durable completion now, rather than an asynchronously
         // delivered UI snapshot or the target captured when F8 went down.
         RefreshCompletedLocked();
@@ -997,7 +998,7 @@ Json RoutePlanningService::GuideTarget(const Json& command){
             POINT cursor{};GetCursorPos(&cursor);
             const double x=command.value("screenX",static_cast<double>(cursor.x));
             const double y=command.value("screenY",static_cast<double>(cursor.y));
-            if(!std::isfinite(x)||!std::isfinite(y))throw std::invalid_argument("攻略窗口坐标无效");
+            if(!std::isfinite(x)||!std::isfinite(y))throw std::invalid_argument(DisplayLanguage::Choose("攻略窗口坐标无效", "Invalid guide position"));
             const auto& item=r.active->stops[target];
             selection={{"type","markerSelected"},{"profileId",r.profile},{"sceneName",Scene::SceneIdToName(r.active->sceneId)},
                 {"nameId",item.nameId},{"stateId",item.layer.stateId},{"pointId",item.itemId},
@@ -1029,14 +1030,14 @@ nlohmann::json RoutePlanningService::CompleteFreePoint(const Json& command){
             std::scoped_lock lock(r.mutex);
             if(!r.ready||command.value("profileId",std::string{})!=r.profile||!r.active||
                 command.value("routeId",std::string{})!=r.active->id)
-                throw std::runtime_error("路线或档案已变化，请重新选择自由点");
+                throw std::runtime_error(DisplayLanguage::Choose("路线或档案已变化，请重新选择自由点", "Profile or route changed. Select the custom marker again."));
             const auto found=std::find_if(r.active->stops.begin(),r.active->stops.end(),[&](const auto& stop){
                 return AutoRoute::IsFreeStop(stop)&&stop.itemId==command.value("pointId",std::string{})&&
                     stop.layer.stateId==command.value("stateId",0);
             });
-            if(found==r.active->stops.end())throw std::runtime_error("自由点不属于当前路线");
+            if(found==r.active->stops.end())throw std::runtime_error(DisplayLanguage::Choose("自由点不属于当前路线", "Custom marker belongs to another route"));
             if(command.value("automatic",false)&&(!r.runRequested||!r.farmMode||found->freeCategory!=FreePointCategory::Daily||TargetIndexLocked()<0||AutoRoute::Key(*found)!=AutoRoute::Key(r.active->stops[TargetIndexLocked()])))
-                throw std::runtime_error("该自由点不能自动完成");
+                throw std::runtime_error(DisplayLanguage::Choose("该自由点不能自动完成", "Cannot auto-complete this custom marker"));
             item=*found;profile=r.profile;
             // Persist while the route lock still owns the validated identity. The notification
             // is published after unlock because it refreshes this same route state.
@@ -1127,7 +1128,7 @@ void RoutePlanningService::SessionStopped(){
         for(auto& [scene,draft]:r.drafts)if(draft.start.source!="manual"&&!draft.preview)draft.start={};
         r.handDraft.Finish();r.handTypeChoosing=false;++r.handRevision;
         r.mapSuspended=false;
-        r.message="游戏定位已停止，路线保留";}Emit();
+        r.message=DisplayLanguage::Choose("游戏定位已停止，路线保留", "Tracking stopped. Route retained.");}Emit();
 }
 void RoutePlanningService::MapUnavailable(){
     auto& r=R();bool changed=false;{
@@ -1153,7 +1154,7 @@ void RoutePlanningService::MapClosed(){
                 " points="+std::to_string(r.handDraft.Size()));
             r.observedScene=0;r.visible.clear();r.visibleKeys.clear();r.mapSuspended=false;
             InvalidateLocked();
-            if(r.handDraft.Active()){r.handDraft.Finish();++r.handRevision;r.message="已离开大地图，手绘草稿保留，可返回继续编辑";}
+            if(r.handDraft.Active()){r.handDraft.Finish();++r.handRevision;r.message=DisplayLanguage::Choose("已离开大地图，手绘草稿保留，可返回继续编辑", "Draft saved in memory. Return to the map to keep drawing.");}
             changed=true;
         }
     }if(changed)Emit();
@@ -1224,10 +1225,10 @@ void RoutePlanningService::ObserveProximity(const AutoRoute::ProximityObservatio
                 profile=r.profile;freePoint=AutoRoute::IsFreeStop(item);
                 const auto result=freePoint?DrawItemBase::SetFreePointCompletion(profile,item,true):DrawItemBase::SetFarmPointCompletion(profile,item);
                 if(result.value("accepted",false))completion=result.at("data").at("point");
-                else r.message=result.value("message",std::string{"自动完成保存失败"});
+                else r.message=result.value("message",std::string{DisplayLanguage::Choose("自动完成保存失败", "Auto-completion could not be saved")});
             }catch(const std::exception& error){r.message=error.what();}
             ++r.revision;changed=true;
-            if(!completion.is_null()){r.farmNotice="刷怪采集模式自动标记 1 个";++r.farmNoticeSerial;}
+            if(!completion.is_null()){r.farmNotice=DisplayLanguage::Choose("刷怪采集模式自动标记 1 个", "Farming marked one target complete");++r.farmNoticeSerial;}
         }
     }
     if(!completion.is_null())DrawItemBase::PublishMarkerEvent({{"type",freePoint?"markerFreeCompletionChanged":"markerFarmCompletionChanged"},
@@ -1240,12 +1241,12 @@ void RoutePlanningService::OnMarkerChanged(){
         const bool activeProgressChanged=r.active&&std::any_of(r.active->stops.begin(),r.active->stops.end(),[&](const auto& p){
             const auto key=AutoRoute::Key(p);return priorCompleted.contains(key)!=r.completed.contains(key);});
         if(activeProgressChanged)InvalidateAutoLocked(true);
-        if(r.computing){InvalidateLocked();r.message="目标完成状态已变化，请重新生成路线";}
+        if(r.computing){InvalidateLocked();r.message=DisplayLanguage::Choose("目标完成状态已变化，请重新生成路线", "Target status changed. Generate the route again.");}
         const auto next=TargetIndexLocked();
         if(old>=0&&next<0&&wasNavigating&&r.profile==previousProfile&&r.active&&r.active->id==previousRoute&&r.runRequested&&
             !(r.handDraft.EditingSaved()&&r.handDraft.RouteId()==r.active->id)&&
             std::all_of(r.active->stops.begin(),r.active->stops.end(),[&](const auto& point){return r.completed.contains(AutoRoute::Key(point));}))RotateCompletedRouteLocked();
-        if(next>=0&&(old<0||next<old))r.message="已恢复前面的目标，按原顺序继续";
+        if(next>=0&&(old<0||next<old))r.message=DisplayLanguage::Choose("已恢复前面的目标，按原顺序继续", "Previous target restored. Continuing in order");
         ++r.revision;}Emit();
 }
 Json RoutePlanningService::AddPoints(const std::vector<ItemDatas>& points,const Json& context){
@@ -1258,34 +1259,34 @@ Json RoutePlanningService::SetManualStart(int scene,const Coordinate& roc,const 
 Json RoutePlanningService::Command(const Json& command){
     auto& r=R();Json result;
     try {
-        std::unique_lock lock(r.mutex);if(!r.ready)throw std::runtime_error("自动规划尚未初始化");SyncProfileLocked();
-        if(command.contains("profileId")&&command.at("profileId")!=r.profile)throw std::runtime_error("档案已变化，请刷新路线");
-        if(command.contains("expectedRevision")&&command.at("expectedRevision")!=r.revision)throw std::runtime_error("路线状态已变化，请刷新后重试");
-        if(command.contains("expectedSceneId")&&command.at("expectedSceneId")!=r.scene)throw std::runtime_error("选点地图已变化，本次操作未生效");
-        if(command.contains("expectedGeneration")&&command.at("expectedGeneration")!=r.epoch.load())throw std::runtime_error("选点草稿已变化，本次操作未生效");
+        std::unique_lock lock(r.mutex);if(!r.ready)throw std::runtime_error(DisplayLanguage::Choose("自动规划尚未初始化", "Route planner not initialized"));SyncProfileLocked();
+        if(command.contains("profileId")&&command.at("profileId")!=r.profile)throw std::runtime_error(DisplayLanguage::Choose("档案已变化，请刷新路线", "Profile changed. Refresh routes."));
+        if(command.contains("expectedRevision")&&command.at("expectedRevision")!=r.revision)throw std::runtime_error(DisplayLanguage::Choose("路线状态已变化，请刷新后重试", "Route changed. Refresh and try again."));
+        if(command.contains("expectedSceneId")&&command.at("expectedSceneId")!=r.scene)throw std::runtime_error(DisplayLanguage::Choose("选点地图已变化，本次操作未生效", "Map changed. Nothing selected."));
+        if(command.contains("expectedGeneration")&&command.at("expectedGeneration")!=r.epoch.load())throw std::runtime_error(DisplayLanguage::Choose("选点草稿已变化，本次操作未生效", "Draft changed. Nothing selected."));
         const auto action=command.value("action","state");
         // `switch` names a route the player picked from the list, which by definition is usually not
         // the one being followed; it belongs with `load` and `delete` on the exempt side of the
         // fence, or choosing a route while another one is active would always be refused.
         if(command.contains("routeId")&&action!="load"&&action!="delete"&&action!="switch"&&action!="handEdit"&&(!r.active||command.at("routeId")!=r.active->id))
-            throw std::runtime_error("活动路线已变化，请刷新后重试");
-        if(action.starts_with("hand")&&command.contains("expectedHandRevision")&&command.at("expectedHandRevision")!=r.handRevision)throw std::runtime_error("手绘编辑已变化，本次操作未执行");
+            throw std::runtime_error(DisplayLanguage::Choose("活动路线已变化，请刷新后重试", "Active route changed. Refresh and try again."));
+        if(action.starts_with("hand")&&command.contains("expectedHandRevision")&&command.at("expectedHandRevision")!=r.handRevision)throw std::runtime_error(DisplayLanguage::Choose("手绘编辑已变化，本次操作未执行", "Drawing changed. Action canceled."));
         if((action=="complete"||action=="skip"||action=="guide")&&command.contains("key")){
             const auto target=TargetIndexLocked();if(target<0||command.at("key")!=AutoRoute::Key(r.active->stops[target]))
-                throw std::runtime_error("当前目标已变化，本次操作未生效");
+                throw std::runtime_error(DisplayLanguage::Choose("当前目标已变化，本次操作未生效", "Target changed. Action canceled."));
         }
         if(action=="new"){
             InvalidateLocked();r.enabled=true;r.tool="pan";r.scene=command.value("sceneId",r.observedScene);
             if(Scene::IsKnown(r.scene)){r.drafts[r.scene]={};if(r.mapStart.valid&&r.mapStart.sceneId==r.scene)r.drafts[r.scene].start=r.mapStart;r.pendingNew=false;}
-            else {r.scene=0;r.pendingNew=true;}r.message="点击点位切换选中，或用框选、套索批量添加目标";
-        }else if(action=="end"){InvalidateLocked();r.enabled=false;r.tool="pan";r.message="已退出选点，草稿保留";}
+            else {r.scene=0;r.pendingNew=true;}r.message=DisplayLanguage::Choose("点击点位切换选中，或用框选、套索批量添加目标", "Click to toggle markers or use Box or Lasso to add targets");
+        }else if(action=="end"){InvalidateLocked();r.enabled=false;r.tool="pan";r.message=DisplayLanguage::Choose("已退出选点，草稿保留", "Selection closed. Draft kept.");}
         else if(action=="tool"){
-            const auto tool=command.value("tool","pan");if(tool!="pan"&&tool!="box"&&tool!="rectangle"&&tool!="lasso"&&tool!="point"&&tool!="start")throw std::invalid_argument("选点工具无效");
+            const auto tool=command.value("tool","pan");if(tool!="pan"&&tool!="box"&&tool!="rectangle"&&tool!="lasso"&&tool!="point"&&tool!="start")throw std::invalid_argument(DisplayLanguage::Choose("选点工具无效", "Invalid tool"));
             r.tool=tool=="rectangle"?"box":tool;r.enabled=true;
         }else if(action=="setStart"){
-            if(command.value("sceneId",0)!=r.scene)throw std::runtime_error("起点不属于当前地图");
-            const Coordinate roc(command.at("x").get<double>(),command.at("y").get<double>());if(!Finite(roc))throw std::runtime_error("起点坐标无效");
-            auto& draft=DraftLocked();InvalidateLocked();draft.start={r.scene,roc,"manual",0,r.epoch.load(),true};draft.preview.reset();r.tool="pan";r.message="已设置手动起点";
+            if(command.value("sceneId",0)!=r.scene)throw std::runtime_error(DisplayLanguage::Choose("起点不属于当前地图", "Start belongs to another map"));
+            const Coordinate roc(command.at("x").get<double>(),command.at("y").get<double>());if(!Finite(roc))throw std::runtime_error(DisplayLanguage::Choose("起点坐标无效", "Invalid start coordinates"));
+            auto& draft=DraftLocked();InvalidateLocked();draft.start={r.scene,roc,"manual",0,r.epoch.load(),true};draft.preview.reset();r.tool="pan";r.message=DisplayLanguage::Choose("已设置手动起点", "Start set manually");
         }else if(action=="add"||action=="addVisible"){
             std::vector<std::string> keys;
             if(action=="add") keys=command.at("keys").get<std::vector<std::string>>();
@@ -1303,7 +1304,7 @@ Json RoutePlanningService::Command(const Json& command){
         }else if(action=="generate"||action=="replan"){
             if(action=="replan"&&!r.observedScene&&r.active)r.scene=r.active->sceneId;QueueSolveLocked(action=="replan");
         }else if(action=="activate"){
-            auto& draft=DraftLocked();if(!draft.preview)throw std::runtime_error("请先生成路线预览");
+            auto& draft=DraftLocked();if(!draft.preview)throw std::runtime_error(DisplayLanguage::Choose("请先生成路线预览", "Generate a route preview first"));
             InvalidateLocked();
             // A preview has never been on disk, so this is the moment it becomes a real route and
             // the moment it takes the collection the player is saved it from: the current one for
@@ -1316,12 +1317,12 @@ Json RoutePlanningService::Command(const Json& command){
             r.farmMode=r.active->farmMode;r.farmNotice.clear();
             InvalidateAutoLocked(true);r.hasAutoPosition=false;
             draft.preview.reset();
-            ReloadSavedLocked();r.message="自动路线已保存到「"+CollectionNameLocked(plan.collection)+"」并开始导航";
+            ReloadSavedLocked();r.message=DisplayLanguage::Choose("自动路线已保存到「", "Auto route saved to “")+CollectionNameLocked(plan.collection)+DisplayLanguage::Choose("」并开始导航", "”. Navigation started.");
         }else if(action=="stop"){
             // Persist the exit before changing runtime state. A failed write
             // leaves the previous route usable and reports the failure.
             r.store->ClearActive(r.profile);StopNavigationLocked();
-            RefreshCompletedLocked();r.message="已退出导航并隐藏路线，保存的路线和完成记录保留";
+            RefreshCompletedLocked();r.message=DisplayLanguage::Choose("已退出导航并隐藏路线，保存的路线和完成记录保留", "Navigation ended. Saved routes and progress retained.");
         }else if(action=="delete"){
             const auto id=command.at("routeId").get<std::string>();
             const bool removingActive=r.active&&AutoRoute::SameRouteId(r.active->id,id);
@@ -1333,30 +1334,30 @@ Json RoutePlanningService::Command(const Json& command){
             }
             ForgetDeletedRouteLocked(id);
             RefreshCompletedLocked();ReloadSavedLocked();
-            r.message=removingActive?"路线已删除并退出导航，自由点完成记录已清理，官方点位记录保留":"路线已删除，自由点完成记录已清理，官方点位记录保留";
+            r.message=removingActive?DisplayLanguage::Choose("路线已删除并退出导航，自由点完成记录已清理，官方点位记录保留", "Route deleted and navigation stopped. Official progress kept."):DisplayLanguage::Choose("路线已删除，自由点完成记录已清理，官方点位记录保留", "Route and custom progress deleted. Official progress kept.");
         }else if(action=="collectionReorder"||action=="collectionAutoRotate"){
             ReloadSavedLocked();const auto id=AutoRoute::NormalizeCollectionId(command.at("collectionId").get<std::string>());
-            if(!AutoRoute::RouteCollections::Exists(r.collections,id))throw std::runtime_error("合集不存在，请刷新列表");
+            if(!AutoRoute::RouteCollections::Exists(r.collections,id))throw std::runtime_error(DisplayLanguage::Choose("合集不存在，请刷新列表", "Collection missing. Refresh the list."));
             auto next=r.collections;
             if(action=="collectionReorder"){
-                if(command.at("expectedOrderRevision").get<std::uint64_t>()!=next.orderRevision)throw std::runtime_error("合集顺序已变化，请刷新后重试");
+                if(command.at("expectedOrderRevision").get<std::uint64_t>()!=next.orderRevision)throw std::runtime_error(DisplayLanguage::Choose("合集顺序已变化，请刷新后重试", "Order changed. Refresh and retry."));
                 const auto ids=command.at("routeIds").get<std::vector<std::string>>();auto expected=next.orders[id];auto supplied=ids;
                 std::sort(expected.begin(),expected.end());std::sort(supplied.begin(),supplied.end());
-                if(expected!=supplied||std::adjacent_find(supplied.begin(),supplied.end())!=supplied.end())throw std::invalid_argument("排序必须包含合集中的每条路线一次");
+                if(expected!=supplied||std::adjacent_find(supplied.begin(),supplied.end())!=supplied.end())throw std::invalid_argument(DisplayLanguage::Choose("排序必须包含合集中的每条路线一次", "Include each route in the collection exactly once"));
                 next.orders[id]=ids;++next.orderRevision;
             }else next.autoRotate[id]=command.at("enabled").get<bool>();
             r.collectionStore->Save(r.profile,next);r.collections=std::move(next);ReloadSavedLocked();
-            r.message=action=="collectionReorder"?"合集路线顺序已保存":"合集自动轮换设置已保存";
+            r.message=action=="collectionReorder"?DisplayLanguage::Choose("合集路线顺序已保存", "Route order saved"):DisplayLanguage::Choose("合集自动轮换设置已保存", "Rotation settings saved");
         }else if(action=="collectionNew"){
             const auto name=AutoRoute::RouteCollections::TrimName(command.value("name",std::string{}));
             if(!AutoRoute::RouteCollections::IsValidName(name))
-                throw std::invalid_argument("合集名字要在 1–40 个字之间");
+                throw std::invalid_argument(DisplayLanguage::Choose("合集名字要在 1–40 个字之间", "Collection name must be 1–40 characters"));
             if(AutoRoute::SameRouteId(name,AutoRoute::DefaultCollectionName))
-                throw std::invalid_argument(std::string("「")+AutoRoute::DefaultCollectionName+"」是保留名字，请换一个");
+                throw std::invalid_argument(std::string(DisplayLanguage::Choose("「", "“"))+AutoRoute::DefaultCollectionName+DisplayLanguage::Choose("」是保留名字，请换一个", "” is reserved. Choose another name."));
             // Creating a name that is already taken is refused rather than silently numbered: the
             // player typed a name, and answering "that one exists" is the only honest reply.
             if(AutoRoute::RouteCollections::FindByName(r.collections,name))
-                throw std::runtime_error("已经有叫「"+name+"」的合集了，请换个名字");
+                throw std::runtime_error(DisplayLanguage::Choose("已经有叫「", "A collection named “")+name+DisplayLanguage::Choose("」的合集了，请换个名字", "” already exists. Choose another name."));
             AutoRoute::Collection created;
             created.id=NewId();created.name=name;created.createdUnixMs=NowUnixMs();
             r.collections.collections.push_back(created);
@@ -1364,31 +1365,31 @@ Json RoutePlanningService::Command(const Json& command){
             // routes, and the next route they save is the one they are thinking about.
             r.currentCollection=created.id;
             SaveCollectionsLocked();
-            r.message="已创建合集「"+name+"」，之后保存的路线会放进这里";
+            r.message=DisplayLanguage::Choose("已创建合集「", "Created collection “")+name+DisplayLanguage::Choose("」，之后保存的路线会放进这里", "”. New routes will be saved here.");
             StructuredLogger::Record("info","routes","collection-created",
                 "collectionId="+created.id+" name="+name);
         }else if(action=="collectionRename"){
             const auto id=command.at("collectionId").get<std::string>();
-            if(AutoRoute::IsDefaultCollection(id))throw std::invalid_argument("默认合集的名字不能改");
+            if(AutoRoute::IsDefaultCollection(id))throw std::invalid_argument(DisplayLanguage::Choose("默认合集的名字不能改", "Cannot rename the default collection"));
             auto* found=MutableCollectionLocked(id);
-            if(!found)throw std::runtime_error("要改名的合集不存在");
+            if(!found)throw std::runtime_error(DisplayLanguage::Choose("要改名的合集不存在", "Collection to rename not found"));
             const auto name=AutoRoute::RouteCollections::TrimName(command.value("name",std::string{}));
             if(!AutoRoute::RouteCollections::IsValidName(name))
-                throw std::invalid_argument("合集名字要在 1–40 个字之间");
+                throw std::invalid_argument(DisplayLanguage::Choose("合集名字要在 1–40 个字之间", "Collection name must be 1–40 characters"));
             if(AutoRoute::SameRouteId(name,AutoRoute::DefaultCollectionName))
-                throw std::invalid_argument(std::string("「")+AutoRoute::DefaultCollectionName+"」是保留名字，请换一个");
+                throw std::invalid_argument(std::string(DisplayLanguage::Choose("「", "“"))+AutoRoute::DefaultCollectionName+DisplayLanguage::Choose("」是保留名字，请换一个", "” is reserved. Choose another name."));
             if(const auto* clash=AutoRoute::RouteCollections::FindByName(r.collections,name);
                 clash&&!AutoRoute::SameRouteId(clash->id,found->id))
-                throw std::runtime_error("已经有叫「"+name+"」的合集了，请换个名字");
+                throw std::runtime_error(DisplayLanguage::Choose("已经有叫「", "A collection named “")+name+DisplayLanguage::Choose("」的合集了，请换个名字", "” already exists. Choose another name."));
             const auto before=found->name;
             found->name=name;
             SaveCollectionsLocked();
-            r.message="合集「"+before+"」已改名为「"+name+"」";
+            r.message=DisplayLanguage::Choose("合集「", "Collection “")+before+DisplayLanguage::Choose("」已改名为「", "” renamed to “")+name+DisplayLanguage::Choose("」", "”");
         }else if(action=="collectionDelete"){
             const auto id=command.at("collectionId").get<std::string>();
-            if(AutoRoute::IsDefaultCollection(id))throw std::invalid_argument("默认合集不能删除");
+            if(AutoRoute::IsDefaultCollection(id))throw std::invalid_argument(DisplayLanguage::Choose("默认合集不能删除", "Cannot delete the default collection"));
             const auto* found=AutoRoute::RouteCollections::Find(r.collections,AutoRoute::NormalizeCollectionId(id));
-            if(!found)throw std::runtime_error("要删除的合集不存在");
+            if(!found)throw std::runtime_error(DisplayLanguage::Choose("要删除的合集不存在", "Collection to delete not found"));
             const auto name=found->name,collectionId=found->id;
             // Deleting a collection takes its routes with it — that is the rule the player picked.
             // The victims are collected from the rows the interface is showing, so what is deleted
@@ -1412,8 +1413,8 @@ Json RoutePlanningService::Command(const Json& command){
                 // A collection that could not be emptied keeps its name and its remaining routes.
                 // Saying so beats reporting a deletion that did not happen to everything.
                 ReloadSavedLocked();
-                throw std::runtime_error("合集「"+name+"」里有路线没能删除（"+failure+"），已删除 "+
-                    std::to_string(removed)+" 条，合集仍然保留");
+                throw std::runtime_error(DisplayLanguage::Choose("合集「", "Collection “")+name+DisplayLanguage::Choose("」里有路线没能删除（", "” has routes that could not be deleted (")+failure+DisplayLanguage::Choose("），已删除 ", "). Deleted ")+
+                    std::to_string(removed)+DisplayLanguage::Choose(" 条，合集仍然保留", ". Collection kept."));
             }
             if(removingActive)StopNavigationLocked();
             if(AutoRoute::SameRouteId(r.currentCollection,collectionId))r.currentCollection=AutoRoute::DefaultCollectionId;
@@ -1423,27 +1424,27 @@ Json RoutePlanningService::Command(const Json& command){
             SaveCollectionsLocked();
             ReloadSavedLocked();
             RefreshCompletedLocked();
-            r.message="已删除合集「"+name+"」和它里面的 "+std::to_string(removed)+" 条路线，自由点完成记录已清理，官方点位记录保留";
+            r.message=DisplayLanguage::Choose("已删除合集「", "Deleted collection “")+name+DisplayLanguage::Choose("」和它里面的 ", "” and its ")+std::to_string(removed)+DisplayLanguage::Choose(" 条路线，自由点完成记录已清理，官方点位记录保留", " routes. Official progress kept.");
             StructuredLogger::Record("info","routes","collection-deleted",
                 "collectionId="+collectionId+" name="+name+" routes="+std::to_string(removed));
         }else if(action=="collectionCurrent"){
             const auto id=AutoRoute::NormalizeCollectionId(command.at("collectionId").get<std::string>());
             if(!AutoRoute::RouteCollections::Exists(r.collections,id))
-                throw std::runtime_error("要切换的合集不存在");
+                throw std::runtime_error(DisplayLanguage::Choose("要切换的合集不存在", "Collection not found"));
             if(!AutoRoute::SameRouteId(id,r.currentCollection)){
                 r.currentCollection=id;
                 SaveCollectionsLocked();
             }
-            r.message="已切换到合集「"+CollectionNameLocked(id)+"」，之后保存的路线会放进这里";
+            r.message=DisplayLanguage::Choose("已切换到合集「", "Switched to collection “")+CollectionNameLocked(id)+DisplayLanguage::Choose("」，之后保存的路线会放进这里", "”. New routes will be saved here.");
         }else if(action=="routeCollection"){
             // `routeIds`, never `routeId`: the pre-action fence refuses any command that names a
             // route other than the active one, and moving a batch out of the list is exactly that.
             // (`switch` was refused in production once for missing the exemption.)
             const auto ids=command.at("routeIds").get<std::vector<std::string>>();
-            if(ids.empty())throw std::invalid_argument("请先选择要移动的路线");
+            if(ids.empty())throw std::invalid_argument(DisplayLanguage::Choose("请先选择要移动的路线", "Select routes to move first"));
             const auto target=AutoRoute::NormalizeCollectionId(command.at("collectionId").get<std::string>());
             if(!AutoRoute::RouteCollections::Exists(r.collections,target))
-                throw std::runtime_error("要移动到的合集不存在");
+                throw std::runtime_error(DisplayLanguage::Choose("要移动到的合集不存在", "Destination collection missing"));
             std::size_t moved=0;std::string failure;
             for(const auto& routeId:ids){
                 try {
@@ -1461,19 +1462,19 @@ Json RoutePlanningService::Command(const Json& command){
             }
             ReloadSavedLocked();
             if(!failure.empty())
-                throw std::runtime_error("有路线没能移动（"+failure+"），已移动 "+std::to_string(moved)+" 条");
-            r.message="已把 "+std::to_string(moved)+" 条路线移到「"+CollectionNameLocked(target)+"」";
+                throw std::runtime_error(DisplayLanguage::Choose("有路线没能移动（", "Could not move some routes (")+failure+DisplayLanguage::Choose("），已移动 ", "). Moved ")+std::to_string(moved)+DisplayLanguage::Choose(" 条", " routes"));
+            r.message=DisplayLanguage::Choose("已把 ", "Moved ")+std::to_string(moved)+DisplayLanguage::Choose(" 条路线移到「", " routes to “")+CollectionNameLocked(target)+DisplayLanguage::Choose("」", "”");
         }else if(action=="export"){
             // `routeIds` for a hand-picked batch and `collectionId` for a whole collection: never
             // `routeId`, which the pre-action fence would refuse for every route but the active one.
-            if(!command.contains("path"))throw std::invalid_argument("请先选择要保存的位置");
+            if(!command.contains("path"))throw std::invalid_argument(DisplayLanguage::Choose("请先选择要保存的位置", "Choose a save location"));
             const auto path=AutoRoute::Utf8Path(command.at("path").get<std::string>());
             const bool wholeCollection=command.contains("collectionId");
             std::vector<AutoRoute::Plan> plans;std::string target;
             std::size_t unreadable=0;
             if(wholeCollection){
                 const auto id=AutoRoute::NormalizeCollectionId(command.at("collectionId").get<std::string>());
-                if(!AutoRoute::RouteCollections::Exists(r.collections,id))throw std::runtime_error("要导出的合集不存在");
+                if(!AutoRoute::RouteCollections::Exists(r.collections,id))throw std::runtime_error(DisplayLanguage::Choose("要导出的合集不存在", "Collection to export not found"));
                 target=CollectionNameLocked(id);
                 for(const auto& row:r.saved){
                     if(!AutoRoute::SameRouteId(row.value("collection",std::string{AutoRoute::DefaultCollectionId}),id))continue;
@@ -1485,20 +1486,20 @@ Json RoutePlanningService::Command(const Json& command){
                     try {plans.push_back(r.store->Load(r.profile,row.value("id",std::string{}),ResolveLocked));}
                     catch(const std::exception&){++unreadable;}
                 }
-                if(plans.empty())throw std::runtime_error("合集「"+target+"」里没有能导出的路线");
+                if(plans.empty())throw std::runtime_error(DisplayLanguage::Choose("合集「", "Collection “")+target+DisplayLanguage::Choose("」里没有能导出的路线", "” has no routes to export"));
             }else{
                 const auto ids=command.at("routeIds").get<std::vector<std::string>>();
-                if(ids.empty())throw std::invalid_argument("请先选择要导出的路线");
+                if(ids.empty())throw std::invalid_argument(DisplayLanguage::Choose("请先选择要导出的路线", "Select routes to export"));
                 for(const auto& routeId:ids){
                     try {plans.push_back(r.store->Load(r.profile,routeId,ResolveLocked));}
                     catch(const std::exception&){++unreadable;}
                 }
-                if(plans.empty())throw std::runtime_error("选中的路线都读不出来，无法导出");
+                if(plans.empty())throw std::runtime_error(DisplayLanguage::Choose("选中的路线都读不出来，无法导出", "Cannot read any selected routes"));
             }
             AutoRoute::RouteBundle::Save(path,AutoRoute::RouteBundle::Write(wholeCollection,target,plans));
-            r.message="已导出 "+std::to_string(plans.size())+" 条路线到「"+
-                AutoRoute::Utf8Text(path.filename())+"」"+
-                (unreadable? "（有 "+std::to_string(unreadable)+" 条读不出来，没有导出）":"");
+            r.message=DisplayLanguage::Choose("已导出 ", "Exported ")+std::to_string(plans.size())+DisplayLanguage::Choose(" 条路线到「", " routes to “")+
+                AutoRoute::Utf8Text(path.filename())+DisplayLanguage::Choose("」", "”")+
+                (unreadable? DisplayLanguage::Choose("（有 ", " (")+std::to_string(unreadable)+DisplayLanguage::Choose(" 条读不出来，没有导出）", " unreadable routes skipped)"):"");
             StructuredLogger::Record("info","routes","route-bundle-exported",
                 "kind="+std::string(wholeCollection?"collection":"routes")+" routes="+std::to_string(plans.size())+
                 " skipped="+std::to_string(unreadable)+" path="+AutoRoute::Utf8Text(path));
@@ -1514,7 +1515,7 @@ Json RoutePlanningService::Command(const Json& command){
             std::size_t skipped=0;
             const auto plans=ParseBundledRoutesLocked(bundle,skipped);
             if(plans.empty())
-                throw std::runtime_error("这个路线包里没有能导入的路线"+(skipped?"（"+std::to_string(skipped)+" 条读不出来）":""));
+                throw std::runtime_error(DisplayLanguage::Choose("这个路线包里没有能导入的路线", "No routes to import")+(skipped?DisplayLanguage::Choose("（", " (")+std::to_string(skipped)+DisplayLanguage::Choose(" 条读不出来）", " unreadable routes)"):""));
             Json conflict=nullptr;
             if(bundle.collection)
                 if(const auto* clash=AutoRoute::RouteCollections::FindByName(r.collections,bundle.collectionName))
@@ -1526,8 +1527,8 @@ Json RoutePlanningService::Command(const Json& command){
                 {"collectionId",conflict.is_null()?std::string{}:conflict.at("collectionId").get<std::string>()},
                 {"routeCount",plans.size()},{"skipped",skipped},{"conflict",std::move(conflict)}};
             r.message=bundle.collection
-                ? "路线包「"+bundle.collectionName+"」里有 "+std::to_string(plans.size())+" 条路线"
-                : "路线包里有 "+std::to_string(plans.size())+" 条路线，将导入当前合集「"+CollectionNameLocked(r.currentCollection)+"」";
+                ? DisplayLanguage::Choose("路线包「", "Route pack “")+bundle.collectionName+DisplayLanguage::Choose("」里有 ", "” contains ")+std::to_string(plans.size())+DisplayLanguage::Choose(" 条路线", " routes")
+                : DisplayLanguage::Choose("路线包里有 ", "Route pack contains ")+std::to_string(plans.size())+DisplayLanguage::Choose(" 条路线，将导入当前合集「", " routes. Import into “")+CollectionNameLocked(r.currentCollection)+DisplayLanguage::Choose("」", "”");
             StructuredLogger::Record("info","routes","route-bundle-inspected",
                 "kind="+std::string(bundle.collection?"collection":"routes")+" routes="+std::to_string(plans.size())+
                 " skipped="+std::to_string(skipped)+" path="+AutoRoute::Utf8Text(path));
@@ -1538,18 +1539,18 @@ Json RoutePlanningService::Command(const Json& command){
             // the kind, the name and the conflict, and re-deciding them here would be a second,
             // quieter decision made on their behalf.
             if(!r.transfer.is_object()||r.transfer.value("path",std::string{})!=command.at("path").get<std::string>())
-                throw std::runtime_error("请先选择要导入的路线包");
+                throw std::runtime_error(DisplayLanguage::Choose("请先选择要导入的路线包", "Choose a route pack"));
             if(mode!="routes"&&mode!="collectionNew"&&mode!="collectionOverwrite")
-                throw std::invalid_argument("导入方式无效");
+                throw std::invalid_argument(DisplayLanguage::Choose("导入方式无效", "Invalid import mode"));
             const auto bundle=AutoRoute::RouteBundle::Load(path);
             if(bundle.collection!=(mode!="routes"))
-                throw std::invalid_argument(bundle.collection?"这是合集路线包，只能按合集导入":"这是路线包，只能按路线导入");
+                throw std::invalid_argument(bundle.collection?DisplayLanguage::Choose("这是合集路线包，只能按合集导入", "Import this pack as a collection"):DisplayLanguage::Choose("这是路线包，只能按路线导入", "Import these routes individually"));
             // Everything is read and validated before anything is written. Only then does the one
             // destructive branch — replacing a collection — delete what is already there, so a
             // bundle that cannot be imported never costs the player the collection it collided with.
             std::size_t skipped=0;
             const auto plans=ParseBundledRoutesLocked(bundle,skipped);
-            if(plans.empty())throw std::runtime_error("这个路线包里没有能导入的路线，已放弃导入");
+            if(plans.empty())throw std::runtime_error(DisplayLanguage::Choose("这个路线包里没有能导入的路线，已放弃导入", "No routes to import. Import canceled."));
             std::string target;
             AutoRoute::Collection created;
             if(mode=="routes"){
@@ -1562,7 +1563,7 @@ Json RoutePlanningService::Command(const Json& command){
                 r.collections.collections.push_back(created);
             }else{
                 const auto* clash=AutoRoute::RouteCollections::FindByName(r.collections,bundle.collectionName);
-                if(!clash)throw std::runtime_error("没有叫「"+bundle.collectionName+"」的合集可以覆盖");
+                if(!clash)throw std::runtime_error(DisplayLanguage::Choose("没有叫「", "No collection named “")+bundle.collectionName+DisplayLanguage::Choose("」的合集可以覆盖", "” to overwrite"));
                 target=clash->id;
                 for(const auto& row:r.saved){
                     if(!AutoRoute::SameRouteId(row.value("collection",std::string{AutoRoute::DefaultCollectionId}),target))continue;
@@ -1617,25 +1618,25 @@ Json RoutePlanningService::Command(const Json& command){
             SaveCollectionsLocked();
             r.transfer=nullptr;
             ReloadSavedLocked();
-            r.message="已导入 "+std::to_string(written)+" 条路线到「"+CollectionNameLocked(target)+"」"+
-                (skipped? "，跳过 "+std::to_string(skipped)+" 条（点位资源已变化或文件损坏）":"");
+            r.message=DisplayLanguage::Choose("已导入 ", "Imported ")+std::to_string(written)+DisplayLanguage::Choose(" 条路线到「", " routes to “")+CollectionNameLocked(target)+DisplayLanguage::Choose("」", "”")+
+                (skipped? DisplayLanguage::Choose("，跳过 ", ". Skipped ")+std::to_string(skipped)+DisplayLanguage::Choose(" 条（点位资源已变化或文件损坏）", " (changed resources or damaged files)"):"");
             StructuredLogger::Record("info","routes","route-bundle-imported",
                 "mode="+mode+" collectionId="+target+" routes="+std::to_string(written)+
                 " skipped="+std::to_string(skipped)+" path="+AutoRoute::Utf8Text(path));
-        }else if(action=="pause"){r.runRequested=false;InvalidateAutoLocked();r.message="导航已暂停；如需隐藏并结束路线，请退出导航";}
+        }else if(action=="pause"){r.runRequested=false;InvalidateAutoLocked();r.message=DisplayLanguage::Choose("导航已暂停；如需隐藏并结束路线，请退出导航", "Navigation paused. Exit navigation to hide and end the route.");}
         else if(action=="resume"){
-            if(!r.active)throw std::runtime_error("请先加载或生成路线");if(r.handDraft.EditingSaved()&&r.handDraft.RouteId()==r.active->id)throw std::runtime_error("请先保存或放弃当前路线修改");InvalidateLocked();r.runRequested=true;r.enabled=false;r.tool="pan";r.message="已继续导航";
+            if(!r.active)throw std::runtime_error(DisplayLanguage::Choose("请先加载或生成路线", "Load or generate a route first"));if(r.handDraft.EditingSaved()&&r.handDraft.RouteId()==r.active->id)throw std::runtime_error(DisplayLanguage::Choose("请先保存或放弃当前路线修改", "Save or discard route changes first"));InvalidateLocked();r.runRequested=true;r.enabled=false;r.tool="pan";r.message=DisplayLanguage::Choose("已继续导航", "Navigation resumed");
         }else if(action=="skip"||action=="undoSkip"){
-            if(!r.active)throw std::runtime_error("当前没有活动路线");auto next=*r.active;std::string key;
-            if(action=="skip"){const int target=TargetIndexLocked();if(target<0)throw std::runtime_error("路线已结束");key=AutoRoute::Key(next.stops[target]);next.skipped.insert(key);}
-            else {if(r.skipHistory.empty())throw std::runtime_error("没有可以撤销的跳过操作");key=r.skipHistory.back();next.skipped.erase(key);}
+            if(!r.active)throw std::runtime_error(DisplayLanguage::Choose("当前没有活动路线", "No active route"));auto next=*r.active;std::string key;
+            if(action=="skip"){const int target=TargetIndexLocked();if(target<0)throw std::runtime_error(DisplayLanguage::Choose("路线已结束", "Route finished"));key=AutoRoute::Key(next.stops[target]);next.skipped.insert(key);}
+            else {if(r.skipHistory.empty())throw std::runtime_error(DisplayLanguage::Choose("没有可以撤销的跳过操作", "No skip to undo"));key=r.skipHistory.back();next.skipped.erase(key);}
             next.skipHistory=r.skipHistory;if(action=="skip")next.skipHistory.push_back(key);else next.skipHistory.pop_back();
             r.store->Save(next,false);r.active=std::move(next);
             InvalidateAutoLocked(true);
             if(action=="skip")r.skipHistory.push_back(key);else r.skipHistory.pop_back();
-            r.message=action=="skip"?"已跳过当前目标，完成记录未修改":"已撤销跳过，按原顺序继续";
+            r.message=action=="skip"?DisplayLanguage::Choose("已跳过当前目标，完成记录未修改", "Target skipped. Progress unchanged."):DisplayLanguage::Choose("已撤销跳过，按原顺序继续", "Skip undone. Continuing in order.");
         }else if(action=="farm"){
-            if(!r.active)throw std::runtime_error("请先开始一条自动路线");
+            if(!r.active)throw std::runtime_error(DisplayLanguage::Choose("请先开始一条自动路线", "Start an auto route first"));
             const bool enabled=command.value("enabled",!r.farmMode);
             if(r.farmMode!=enabled){
                 // "刷怪采集" is a property of the route, so the toggle is written to the route
@@ -1646,29 +1647,29 @@ Json RoutePlanningService::Command(const Json& command){
                 r.active=std::move(next);
                 r.farmMode=enabled;r.farmNotice.clear();
             }
-            r.message=enabled?"刷怪采集模式已开启：走到路线目标附近会自动标记采集物和敌人（已记在这条路线上）":
-                "刷怪采集模式已关闭：路线目标仍需手动标记完成";
+            r.message=enabled?DisplayLanguage::Choose("刷怪采集模式已开启：走到路线目标附近会自动标记采集物和敌人（已记在这条路线上）", "Farming on. Nearby materials and enemies will be marked automatically for this route."):
+                DisplayLanguage::Choose("刷怪采集模式已关闭：路线目标仍需手动标记完成", "Farming off. Mark each target manually.");
         }else if(action=="guide"){
-            const int target=TargetIndexLocked();if(target<0||!r.active)throw std::runtime_error("当前没有可查看攻略的导航目标");
+            const int target=TargetIndexLocked();if(target<0||!r.active)throw std::runtime_error(DisplayLanguage::Choose("当前没有可查看攻略的导航目标", "No target guide available"));
             auto item=r.active->stops[target];item.freeDisplayOrder=target+1;const auto profile=r.profile;const auto routeId=r.active->id;
             const auto scene=Scene::SceneIdToName(r.active->sceneId);POINT cursor{};GetCursorPos(&cursor);
             // This publishes the existing markerSelected event. It never
             // changes completion or advances the route.
             lock.unlock();DrawItemBase::SelectMarker(scene,item,cursor,profile);lock.lock();
-            if(r.profile==profile&&r.active&&r.active->id==routeId)r.message="已打开当前目标攻略";
+            if(r.profile==profile&&r.active&&r.active->id==routeId)r.message=DisplayLanguage::Choose("已打开当前目标攻略", "Opened target guide");
         }else if(action=="complete"){
-            const int target=TargetIndexLocked();if(target<0||!r.active)throw std::runtime_error("当前没有待完成目标");
+            const int target=TargetIndexLocked();if(target<0||!r.active)throw std::runtime_error(DisplayLanguage::Choose("当前没有待完成目标", "No pending targets"));
             auto item=r.active->stops[target];item.freeDisplayOrder=target+1;const auto profile=r.profile;const auto routeId=r.active->id;
             lock.unlock();const auto completed=AutoRoute::IsFreeStop(item)?CompleteFreePoint({{"profileId",profile},
                 {"routeId",routeId},{"stateId",item.layer.stateId},{"pointId",item.itemId},{"completed",true}}):
                 DrawItemBase::HandleMarkerCommand({{"type","markerSetCompletion"},{"profileId",profile},
                 {"stateId",item.layer.stateId},{"pointId",item.itemId},{"completed",true}});
-            if(!completed.value("accepted",false))throw std::runtime_error(completed.value("message","完成状态保存失败"));
-            lock.lock();if(r.profile==profile&&r.active&&r.active->id==routeId)r.message="完成状态已保存";
+            if(!completed.value("accepted",false))throw std::runtime_error(completed.value("message",DisplayLanguage::Choose("完成状态保存失败", "Could not save progress")));
+            lock.lock();if(r.profile==profile&&r.active&&r.active->id==routeId)r.message=DisplayLanguage::Choose("完成状态已保存", "Progress saved");
         }else if(action=="save"){
             AutoRoute::Plan plan;const bool preview=command.value("target","")=="preview"||!r.active;
-            if(preview){const auto& draft=DraftLocked();if(!draft.preview)throw std::runtime_error("没有可保存的预览");plan=*draft.preview;
-                if(r.active&&r.active->id==plan.id)throw std::runtime_error("该预览已成为活动路线，请保存活动路线");
+            if(preview){const auto& draft=DraftLocked();if(!draft.preview)throw std::runtime_error(DisplayLanguage::Choose("没有可保存的预览", "No preview to save"));plan=*draft.preview;
+                if(r.active&&r.active->id==plan.id)throw std::runtime_error(DisplayLanguage::Choose("该预览已成为活动路线，请保存活动路线", "Preview is active. Save the active route."));
                 // Only a route that has never been written takes the current collection. Saving an
                 // already-saved active route rewrites its own file and must leave it where it is:
                 // looking at another collection is not a request to move the player's work.
@@ -1676,34 +1677,34 @@ Json RoutePlanningService::Command(const Json& command){
             else plan=*r.active;
             plan.name=command.value("name",plan.name);r.store->Save(plan,!preview);
             if(preview)r.drafts[r.scene].preview=plan;else r.active=plan;ReloadSavedLocked();
-            r.message=preview?"自动路线已保存到「"+CollectionNameLocked(plan.collection)+"」":"自动路线已保存";
+            r.message=preview?DisplayLanguage::Choose("自动路线已保存到「", "Auto route saved to “")+CollectionNameLocked(plan.collection)+DisplayLanguage::Choose("」", "”"):DisplayLanguage::Choose("自动路线已保存", "Auto route saved");
         }else if(action=="load"){
             const auto next=r.store->Load(r.profile,command.at("routeId").get<std::string>(),ResolveLocked);ValidateTypedRoute(next);
             ApplySavedRouteLocked(next,false);
-            RefreshCompletedLocked();r.message="路线已加载，点击继续导航";
+            RefreshCompletedLocked();r.message=DisplayLanguage::Choose("路线已加载，点击继续导航", "Route loaded. Resume to navigate.");
         }else if(action=="switch"){
             // Choosing a route out of the list means "follow this one now", which is what separates
             // it from `load`: the caller may still want the load-and-wait behaviour.
             auto next=r.store->Load(r.profile,command.at("routeId").get<std::string>(),ResolveLocked);ValidateTypedRoute(next);
             const bool start=command.value("start",true);
             ApplySavedRouteLocked(next,start);
-            r.message=start?"已应用该路线并开始指引":"已应用该路线，点击继续导航";
+            r.message=start?DisplayLanguage::Choose("已应用该路线并开始指引", "Route applied. Navigation started."):DisplayLanguage::Choose("已应用该路线，点击继续导航", "Route applied. Resume to navigate.");
         }else if(action=="resetDaily"){
-            if(!r.active||!command.contains("routeId")||!command.value("confirmed",false))throw std::runtime_error("请先选择路线并确认重置");
-            if(r.handDraft.Active()||r.handDraft.Pending()||r.computing)throw std::runtime_error("请先完成路线编辑或计算，再重置完成状态");
-            if(!std::any_of(r.active->stops.begin(),r.active->stops.end(),DailyResettable))throw std::runtime_error("当前路线没有可重置的点位");
+            if(!r.active||!command.contains("routeId")||!command.value("confirmed",false))throw std::runtime_error(DisplayLanguage::Choose("请先选择路线并确认重置", "Select a route and confirm reset"));
+            if(r.handDraft.Active()||r.handDraft.Pending()||r.computing)throw std::runtime_error(DisplayLanguage::Choose("请先完成路线编辑或计算，再重置完成状态", "Finish editing or planning before resetting progress"));
+            if(!std::any_of(r.active->stops.begin(),r.active->stops.end(),DailyResettable))throw std::runtime_error(DisplayLanguage::Choose("当前路线没有可重置的点位", "No markers to reset"));
             const auto reconcile=[&]{RefreshCompletedLocked();InvalidateAutoLocked(true);};
             std::size_t changed=0;
             try{changed=DrawItemBase::ResetRouteDailyCompletions(r.profile,Scene::SceneIdToName(r.active->sceneId),r.active->stops);}
             catch(...){reconcile();throw;}
-            reconcile();r.message="已重置当前路线中 "+std::to_string(changed)+" 个点位的完成状态";
+            reconcile();r.message=DisplayLanguage::Choose("已重置当前路线中 ", "Reset progress for ")+std::to_string(changed)+DisplayLanguage::Choose(" 个点位的完成状态", " markers");
             StructuredLogger::Record("info","routes","daily-completions-reset","route="+r.active->id+" changed="+std::to_string(changed));
         }else if(action=="current"){
             // Reading only: the list page asks what the top row should say.
         }else if(action=="handStart"||action=="handPoint"||action=="handUndo"||action=="handCancel"||action=="handCommit"||action=="handFinish"||action=="handDiscard"||action=="handIcon"||action=="handChoose"||action=="handEdit"||action=="handConnect"||action=="handRemove"){
             HandleHandDrawnLocked(command.value("action",std::string{}),command);++r.handRevision;
         }else if(action=="list"){ReloadSavedLocked();}
-        else if(action!="state")throw std::invalid_argument("未知的自动路线操作");
+        else if(action!="state")throw std::invalid_argument(DisplayLanguage::Choose("未知的自动路线操作", "Unknown route action"));
         ++r.revision;result={{"accepted",true},{"message",r.message},{"data",SnapshotLocked()}};
     }catch(const std::exception& e){
         std::scoped_lock lock(r.mutex);r.message=e.what();++r.revision;

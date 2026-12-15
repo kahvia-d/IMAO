@@ -43,28 +43,28 @@ public static class ProgramPackageValidation
         UpdateStorage.ValidateId(package.BaselineId);
         if (package.LauncherProtocol < 1 || package.Architecture != "win-x64" || package.SourceCommit is null || package.SourceCommit.Length != 40 || !package.SourceCommit.All(char.IsAsciiHexDigit) ||
             package.Size <= 0 || package.Size >= 2L * 1024 * 1024 * 1024 || !UpdateSignature.IsHash(package.Sha256) || package.Files is null || package.Files.Count is < 1 or > 30000)
-            throw new InvalidDataException("程序包元数据无效或不支持此平台。");
+            throw new InvalidDataException(UiLanguage.English ? "Invalid app package metadata or unsupported platform." : "程序包元数据无效或不支持此平台。");
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long total = 0;
         foreach (var file in package.Files)
         {
-            if (file is null) throw new InvalidDataException("程序文件清单包含空记录。");
+            if (file is null) throw new InvalidDataException(UiLanguage.English ? "The app file list contains an empty entry." : "程序文件清单包含空记录。");
             UpdateStorage.ValidateRelativePath(file.Path);
             if (file.Size < 0 || file.Size > 4L * 1024 * 1024 * 1024 || !UpdateSignature.IsHash(file.Sha256) || !paths.Add(file.Path))
-                throw new InvalidDataException("程序文件清单存在无效或重复记录。");
+                throw new InvalidDataException(UiLanguage.English ? "The app file list contains invalid or duplicate entries." : "程序文件清单存在无效或重复记录。");
             if (file.Path.Split('/').Any(p => new[] { "ProgramUpdates", "ResourceUpdates", "SavedPoints", "SavedRoutes", "Logs", ".git" }.Contains(p, StringComparer.OrdinalIgnoreCase)))
-                throw new InvalidDataException("程序包不能包含更新状态或用户数据。");
+                throw new InvalidDataException(UiLanguage.English ? "An app package cannot contain update state or user data." : "程序包不能包含更新状态或用户数据。");
             total = checked(total + file.Size);
-            if (total > 8L * 1024 * 1024 * 1024) throw new InvalidDataException("程序包展开大小超过限制。");
+            if (total > 8L * 1024 * 1024 * 1024) throw new InvalidDataException(UiLanguage.English ? "The extracted app exceeds the size limit." : "程序包展开大小超过限制。");
         }
-        if (RequiredFiles.Any(p => !paths.Contains(p))) throw new InvalidDataException("程序包缺少必需文件。");
+        if (RequiredFiles.Any(p => !paths.Contains(p))) throw new InvalidDataException(UiLanguage.English ? "Required app files are missing." : "程序包缺少必需文件。");
         foreach (var path in paths)
         {
             var parent = path;
             while (parent.Contains('/'))
             {
                 parent = parent[..parent.LastIndexOf('/')];
-                if (paths.Contains(parent)) throw new InvalidDataException("程序文件与目录路径冲突。");
+                if (paths.Contains(parent)) throw new InvalidDataException(UiLanguage.English ? "A file path conflicts with a directory." : "程序文件与目录路径冲突。");
             }
         }
         ValidateShards(package, paths);
@@ -79,33 +79,33 @@ public static class ProgramPackageValidation
     private static void ValidateShards(ProgramPackage package, HashSet<string> paths)
     {
         if (package.Shards is null || package.Shards.Count == 0) return;
-        if (package.Shards.Count > 16) throw new InvalidDataException("程序分片数量过多。");
+        if (package.Shards.Count > 16) throw new InvalidDataException(UiLanguage.English ? "The app has too many download parts." : "程序分片数量过多。");
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var assigned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var shard in package.Shards)
         {
-            if (shard is null) throw new InvalidDataException("程序分片清单包含空记录。");
+            if (shard is null) throw new InvalidDataException(UiLanguage.English ? "The download list contains an empty entry." : "程序分片清单包含空记录。");
             if (shard.Id.Length is 0 or > 40 || !shard.Id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'))
-                throw new InvalidDataException("程序分片标识无效。");
-            if (!ids.Add(shard.Id)) throw new InvalidDataException("程序分片标识重复。");
+                throw new InvalidDataException(UiLanguage.English ? "Invalid download part ID." : "程序分片标识无效。");
+            if (!ids.Add(shard.Id)) throw new InvalidDataException(UiLanguage.English ? "Duplicate download part ID." : "程序分片标识重复。");
             UpdateSignature.ValidateUrl(shard.Url, asset: true);
             if (shard.Size <= 0 || shard.Size >= 2L * 1024 * 1024 * 1024 || !UpdateSignature.IsHash(shard.Sha256))
-                throw new InvalidDataException("程序分片大小、哈希或下载地址无效。");
-            if (shard.Files is null || shard.Files.Count == 0) throw new InvalidDataException("程序分片必须包含文件。");
+                throw new InvalidDataException(UiLanguage.English ? "Invalid size, hash or URL for a download part." : "程序分片大小、哈希或下载地址无效。");
+            if (shard.Files is null || shard.Files.Count == 0) throw new InvalidDataException(UiLanguage.English ? "Each download part must contain files." : "程序分片必须包含文件。");
             foreach (var path in shard.Files)
             {
-                if (path is null || !paths.Contains(path)) throw new InvalidDataException("程序分片包含程序文件清单之外的文件。");
-                if (!assigned.Add(path)) throw new InvalidDataException("同一个程序文件不能被分配到多个分片。");
+                if (path is null || !paths.Contains(path)) throw new InvalidDataException(UiLanguage.English ? "A download part contains an undeclared file." : "程序分片包含程序文件清单之外的文件。");
+                if (!assigned.Add(path)) throw new InvalidDataException(UiLanguage.English ? "A file appears in multiple download parts." : "同一个程序文件不能被分配到多个分片。");
             }
         }
-        if (assigned.Count != paths.Count) throw new InvalidDataException("程序分片没有覆盖完整的程序文件清单。");
+        if (assigned.Count != paths.Count) throw new InvalidDataException(UiLanguage.English ? "The download parts do not cover all app files." : "程序分片没有覆盖完整的程序文件清单。");
     }
 
     public static async Task ExtractAsync(string archive, string destination, ProgramPackage package, CancellationToken ct = default)
     {
         Validate(package);
         await UpdateStorage.VerifyFileAsync(archive, new ResourceFile { Path = "program.zip", Size = package.Size, Sha256 = package.Sha256 }, ct);
-        if (Directory.Exists(destination)) throw new IOException("程序候选目录已经存在。");
+        if (Directory.Exists(destination)) throw new IOException(UiLanguage.English ? "The update staging folder already exists." : "程序候选目录已经存在。");
         UpdateStorage.RejectLink(destination);
         using var zip = ZipFile.OpenRead(archive);
         var entries = ReadArchiveEntries(zip, package.Files.ToDictionary(f => f.Path, StringComparer.OrdinalIgnoreCase));
@@ -124,11 +124,11 @@ public static class ProgramPackageValidation
     {
         Validate(package);
         var shard = package.Shards?.FirstOrDefault(s => s.Id.Equals(shardId, StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidDataException("程序分片不属于此程序包。");
+            ?? throw new InvalidDataException(UiLanguage.English ? "This download part belongs to another app package." : "程序分片不属于此程序包。");
         await UpdateStorage.VerifyFileAsync(archive, new ResourceFile { Path = shard.Id + ".zip", Size = shard.Size, Sha256 = shard.Sha256 }, ct);
         var declared = package.Files.ToDictionary(f => f.Path, StringComparer.OrdinalIgnoreCase);
         var ordered = new List<ResourceFile>(shard.Files.Count);
-        foreach (var path in shard.Files) ordered.Add(declared.TryGetValue(path, out var file) ? file : throw new InvalidDataException("程序分片包含程序文件清单之外的文件。"));
+        foreach (var path in shard.Files) ordered.Add(declared.TryGetValue(path, out var file) ? file : throw new InvalidDataException(UiLanguage.English ? "A download part contains an undeclared file." : "程序分片包含程序文件清单之外的文件。"));
         UpdateStorage.RejectLink(destination);
         using var zip = ZipFile.OpenRead(archive);
         var entries = ReadArchiveEntries(zip, ordered.ToDictionary(f => f.Path, StringComparer.OrdinalIgnoreCase));
@@ -164,7 +164,7 @@ public static class ProgramPackageValidation
     {
         // The complete scope is bounded by the declared list, because the first undeclared entry ends it.
         // The partial scope ignores unrecognised entries, so its bound has to be explicit.
-        if (scope == ArchiveScope.Partial && zip.Entries.Count > 200_001) throw new InvalidDataException("程序压缩包条目过多。");
+        if (scope == ArchiveScope.Partial && zip.Entries.Count > 200_001) throw new InvalidDataException(UiLanguage.English ? "The app archive contains too many entries." : "程序压缩包条目过多。");
         var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in zip.Entries)
@@ -174,24 +174,24 @@ public static class ProgramPackageValidation
             UpdateStorage.ValidateRelativePath(name);
             int type = (entry.ExternalAttributes >> 16) & 0xF000;
             if (!names.Add(name) || (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0 || type is not (0 or 0x8000 or 0x4000))
-                throw new InvalidDataException("程序压缩包包含链接、重复路径或特殊文件。");
+                throw new InvalidDataException(UiLanguage.English ? "The app archive contains links, duplicate paths or special files." : "程序压缩包包含链接、重复路径或特殊文件。");
             if (directory)
             {
                 if (entry.Length != 0 || type == 0x8000 ||
                     (scope == ArchiveScope.Complete && !expected.Keys.Any(p => p.StartsWith(name + "/", StringComparison.OrdinalIgnoreCase))))
-                    throw new InvalidDataException("程序压缩包目录无效。");
+                    throw new InvalidDataException(UiLanguage.English ? "Invalid folder in the app archive." : "程序压缩包目录无效。");
                 continue;
             }
-            if (type == 0x4000) throw new InvalidDataException("程序压缩包目录类型无效。");
+            if (type == 0x4000) throw new InvalidDataException(UiLanguage.English ? "Invalid folder type in the app archive." : "程序压缩包目录类型无效。");
             if (!expected.TryGetValue(name, out var file))
             {
                 if (scope == ArchiveScope.Partial) continue;
-                throw new InvalidDataException("程序压缩包与签名文件清单不符。");
+                throw new InvalidDataException(UiLanguage.English ? "The app archive differs from the signed file list." : "程序压缩包与签名文件清单不符。");
             }
-            if (entry.Length != file.Size) throw new InvalidDataException("程序压缩包与签名文件清单不符。");
+            if (entry.Length != file.Size) throw new InvalidDataException(UiLanguage.English ? "The app archive differs from the signed file list." : "程序压缩包与签名文件清单不符。");
             entries.Add(name, entry);
         }
-        if (scope == ArchiveScope.Complete && entries.Count != expected.Count) throw new InvalidDataException("程序压缩包缺少文件。");
+        if (scope == ArchiveScope.Complete && entries.Count != expected.Count) throw new InvalidDataException(UiLanguage.English ? "Files are missing from the app archive." : "程序压缩包缺少文件。");
         return entries;
     }
 
@@ -227,7 +227,7 @@ public static class ProgramPackageValidation
                 while ((count = await input.ReadAsync(buffer, ct)) != 0)
                 {
                     written = checked(written + count);
-                    if (written > file.Size) throw new InvalidDataException("程序文件展开长度超出限制。");
+                    if (written > file.Size) throw new InvalidDataException(UiLanguage.English ? "An extracted app file exceeds the size limit." : "程序文件展开长度超出限制。");
                     await output.WriteAsync(buffer.AsMemory(0, count), ct);
                 }
             }
@@ -249,7 +249,7 @@ public static class ProgramPackageValidation
     {
         if (concurrency < 1) throw new ArgumentOutOfRangeException(nameof(concurrency));
         ct.ThrowIfCancellationRequested();
-        var package = release.Package ?? throw new InvalidDataException("程序更新缺少签名包信息。");
+        var package = release.Package ?? throw new InvalidDataException(UiLanguage.English ? "The update has no signed package information." : "程序更新缺少签名包信息。");
         Validate(package);
         var paths = new HashSet<string>(package.Files.Select(f => f.Path), StringComparer.OrdinalIgnoreCase);
         var pending = new Stack<string>(); pending.Push(directory);
@@ -266,14 +266,14 @@ public static class ProgramPackageValidation
                 var relative = Path.GetRelativePath(directory, path).Replace('\\', '/');
                 // Written by the program itself, so the manifest cannot declare it: see RuntimeArtifacts.
                 if (IsRuntimeArtifact(relative)) continue;
-                if (!paths.Contains(relative)) throw new InvalidDataException("程序目录包含清单之外的文件。");
+                if (!paths.Contains(relative)) throw new InvalidDataException(UiLanguage.English ? "The app folder contains files absent from the manifest." : "程序目录包含清单之外的文件。");
                 seen++;
             }
         }
-        if (seen != paths.Count) throw new InvalidDataException("程序目录缺少文件。");
+        if (seen != paths.Count) throw new InvalidDataException(UiLanguage.English ? "Files are missing from the app folder." : "程序目录缺少文件。");
         var total = package.Files.Sum(f => f.Size);
         long verified = 0;
-        progress?.Report(new UpdateProgress("校验新版程序文件", 0, total));
+        progress?.Report(new UpdateProgress(UiLanguage.English ? "Verifying updated app files" : "校验新版程序文件", 0, total));
         var progressGate = new object();
         async ValueTask VerifyAsync(ResourceFile file, CancellationToken token)
         {
@@ -282,7 +282,7 @@ public static class ProgramPackageValidation
             lock (progressGate)
             {
                 verified += file.Size;
-                progress?.Report(new UpdateProgress("校验新版程序文件", verified, total));
+                progress?.Report(new UpdateProgress(UiLanguage.English ? "Verifying updated app files" : "校验新版程序文件", verified, total));
             }
         }
         if (concurrency == 1)
@@ -294,7 +294,7 @@ public static class ProgramPackageValidation
             await Parallel.ForEachAsync(package.Files, new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = ct }, VerifyAsync).ConfigureAwait(false);
         var build = JsonSerializer.Deserialize<BuildInfo>(await File.ReadAllBytesAsync(Path.Combine(directory, "build-info.json"), ct), UpdateJson.Options);
         if (build is null || build.AppVersion != release.Version || build.BaselineId != package.BaselineId || build.SourceCommit != package.SourceCommit)
-            throw new InvalidDataException("程序构建信息与签名清单不一致。");
+            throw new InvalidDataException(UiLanguage.English ? "The build information differs from the signed manifest." : "程序构建信息与签名清单不一致。");
     }
 
     public static async Task<ProgramPackage> DescribeAsync(string archive, BuildInfo build, string url, CancellationToken ct = default)

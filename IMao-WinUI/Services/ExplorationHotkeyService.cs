@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Models;
 using Microsoft.UI.Dispatching;
 using System.Runtime.InteropServices;
@@ -53,12 +54,12 @@ public sealed class ExplorationHotkeyService : IDisposable
             {
                 var result = await coreHost.ToggleExplorationAsync(GameWindow.CheckGameWindowSize());
                 if (result == ExplorationToggleResult.WindowSizeRejected)
-                    coreHost.ReportUserError("没有找到游戏窗口（可能已最小化或太小），无法开始探索（与首页按钮同样的要求）。");
+                    coreHost.ReportUserError(UiText.Get("没有找到游戏窗口（可能已最小化或太小），无法开始探索（与首页按钮同样的要求）。"));
             }
             finally { toggling = false; }
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or ArgumentException or OperationCanceledException)
-        { coreHost.ReportUserError("快捷键切换探索失败：" + exception.Message); }
+        { coreHost.ReportUserError(UiText.Get("快捷键切换探索失败：") + exception.Message); }
     }
 
     [DllImport("user32.dll")]

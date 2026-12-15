@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 
 #include <cstdint>
 #include <mutex>
@@ -10,7 +11,7 @@ struct RuntimeStatusSnapshot {
     std::string gameState = "unknown";
     std::string localization = "waiting";
     std::string quality = "";
-    std::string message = "正在启动核心";
+    std::string message = DisplayLanguage::Choose("正在启动核心", "Starting core");
     // An action the player can take to unblock localization.  The in-game status bar has room
     // for one line of it, and "the markers are frozen" is not something a message channel that
     // scrolls with notifications can explain.

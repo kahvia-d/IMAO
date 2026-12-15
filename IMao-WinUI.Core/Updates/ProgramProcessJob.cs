@@ -24,11 +24,11 @@ internal sealed class ProgramProcessJob : IDisposable
     {
         if (!OperatingSystem.IsWindows()) return;
         var name = Environment.GetEnvironmentVariable("IMAO_LAUNCH_JOB");
-        if (name is null || !name.StartsWith("IMao.ProgramJob.", StringComparison.Ordinal)) throw new IOException("启动器进程保护信息缺失。");
+        if (name is null || !name.StartsWith("IMao.ProgramJob.", StringComparison.Ordinal)) throw new IOException(UiLanguage.English ? "Launcher process protection information is missing." : "启动器进程保护信息缺失。");
         using var job = OpenJobObject(0x1 | 0x4, false, name); // ASSIGN_PROCESS | QUERY
         // A shell restarted by the core is already in its launcher job.
         if (!job.IsInvalid && IsProcessInJob(Process.GetCurrentProcess().Handle, job, out bool member) && member) return;
-        if (job.IsInvalid || !AssignProcessToJobObject(job, Process.GetCurrentProcess().Handle)) throw new Win32Exception(Marshal.GetLastWin32Error(), "无法加入启动器进程组。");
+        if (job.IsInvalid || !AssignProcessToJobObject(job, Process.GetCurrentProcess().Handle)) throw new Win32Exception(Marshal.GetLastWin32Error(), (UiLanguage.English ? "Could not join the launcher process group." : "无法加入启动器进程组。"));
     }
     public void Dispose() => handle?.Dispose();
     [StructLayout(LayoutKind.Sequential)] private struct BasicLimits
