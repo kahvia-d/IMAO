@@ -115,6 +115,17 @@ internal sealed partial class GameToolsWindow
                 Check((bool)pending.GetValue(idlePump)!,"retain deferred cleanup while a guide is active");
                 reclaim.Invoke(idlePump,[9700L]);
                 Check(!(bool)pending.GetValue(idlePump)!,"finish one deferred cleanup after guide input stops");
+
+                var slow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                idlePump.TrackDispatch(slow.Task);
+                idlePump.TrackDispatch(Task.CompletedTask);
+                Check(!idlePump.DispatchIdle, "a fast command must not hide a pending guide update");
+                int turns = 0;
+                idlePump.Finish(() =>
+                {
+                    if (++turns == 2) slow.SetResult();
+                });
+                Check(turns >= 2 && idlePump.DispatchIdle, "return to the shell drains overlapping commands");
             }
             using var filters=new FilterSelectionService(core);
             Check(filters.Rows.Count>10,"loaded installed catalog");

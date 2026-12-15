@@ -271,8 +271,14 @@ $candidatePath = $null
 if ($WriteCandidateSnapshot) {
     $version = (Get-Content -LiteralPath (Join-Path $BinaryRoot 'build-info.json') -Raw -Encoding UTF8 | ConvertFrom-Json).appVersion
     $packages = [Collections.Generic.List[object]]::new()
+    $iconRoot = ''
     foreach ($package in @($snapshot.packages)) {
         $directory = Join-Path $runAssets ([string]$package.directory)
+        $manifestName = 'manifest.json'
+        if ($package.kind -eq 'map-icons') {
+            $iconRoot = $directory
+            $manifestName = 'icon-manifest.json'
+        }
         $files = [Collections.Generic.List[object]]::new()
         foreach ($file in @(Get-ChildItem -LiteralPath $directory -Recurse -File -Force | Sort-Object FullName)) {
             $relative = $file.FullName.Substring($directory.Length).TrimStart('\').Replace('\', '/')
@@ -287,7 +293,7 @@ if ($WriteCandidateSnapshot) {
             version = [string]$package.version
             kind = [string]$package.kind
             directory = $directory
-            sha256 = (Get-FileHash -LiteralPath (Join-Path $directory 'manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+            sha256 = (Get-FileHash -LiteralPath (Join-Path $directory $manifestName) -Algorithm SHA256).Hash.ToLowerInvariant()
             files = @($files)
         })
     }
@@ -299,7 +305,7 @@ if ($WriteCandidateSnapshot) {
         minAppVersion = [string]$version
         baselineRoot = $runAssets
         mapDataRoot = Join-Path $runAssets 'KuroMap'
-        mapIconRoot = ''
+        mapIconRoot = $iconRoot
         mapFeatureRoot = ''
         bundled = $false
         packages = @($packages)

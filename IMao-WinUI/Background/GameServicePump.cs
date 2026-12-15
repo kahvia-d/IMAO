@@ -108,7 +108,15 @@ internal sealed class GameServicePump(CoreHostService core) : SynchronizationCon
         }
         finally { SetSynchronizationContext(previous); }
     }
-    internal void Finish(Task dispatch, Action processMessages)
+    // Priority actions may overtake a guide progress update. Keep both
+    // operations until the service has drained, even if the newer one
+    // completes first. Ordinary non-overlapping sends allocate no extra task.
+    private Task dispatch = Task.CompletedTask;
+    internal bool DispatchIdle => dispatch.IsCompleted;
+    internal void TrackDispatch(Task command) =>
+        dispatch = dispatch.IsCompletedSuccessfully ? command : Task.WhenAll(dispatch, command);
+
+    internal void Finish(Action processMessages)
     {
         closing=true;
         // No lock on an async operation that can continue on this pump.
@@ -132,8 +140,11 @@ internal sealed class GameServicePump(CoreHostService core) : SynchronizationCon
     {
         core.ServiceDispatch=null;
         core.EnsureGameTools=null;
-        tools?.Dispose();
-        filters?.Dispose();
-        lock (callbacks) { disposed=true; ready.Dispose(); }
+        try { tools?.Dispose(); }
+        finally
+        {
+            try { filters?.Dispose(); }
+            finally { lock (callbacks) { disposed=true; ready.Dispose(); } }
+        }
     }
 }

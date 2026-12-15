@@ -38,11 +38,13 @@ internal sealed class BackgroundServices
 
     private void Serve(int pid, Guid ticket)
     {
-        core.ServiceEvent += OnMessage;
-        core.PropertyChanged += (_, change) =>
+        using var lifetime = stop;
+        void OnConnectionChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
         {
             if (change.PropertyName == nameof(core.IsConnected) && !core.IsConnected) stop.Cancel();
-        };
+        }
+        core.ServiceEvent += OnMessage;
+        core.PropertyChanged += OnConnectionChanged;
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
         startup.CancelAfter(TimeSpan.FromSeconds(8));
         KuroAutoSyncService? sync = null;
@@ -91,6 +93,7 @@ internal sealed class BackgroundServices
                        Environment.TickCount64 < until) Thread.Sleep(20);
                 if (returned == null) StartupLog.Write("background-sync-drain-timeout");
                 sync.Dispose();
+                sync = null;
             }
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             core.SendServiceCommandAsync("serviceFinished", new() { ["sync"] = returned }, deadline.Token)
@@ -99,8 +102,10 @@ internal sealed class BackgroundServices
         }
         finally
         {
-            sync?.Dispose();
-            core.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            core.ServiceEvent -= OnMessage;
+            core.PropertyChanged -= OnConnectionChanged;
+            try { sync?.Dispose(); }
+            finally { core.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
         }
     }
 
@@ -135,7 +140,6 @@ internal sealed class BackgroundServices
     private void Poll(IGamepadDeviceSource? devices, GamepadDeviceSelection selection, GameServicePump pump)
     {
         var input = new BackgroundPad();
-        Task dispatch = Task.CompletedTask;
         long nextScan = 0;
         // User configuration is stable throughout this handoff. Only the
         // active controller family can change without restoring the shell.
@@ -169,26 +173,27 @@ internal sealed class BackgroundServices
                 if (result.Toggle)
                 {
                     core.ReportGamepadDiagnostic("background-input-toggle-chord");
-                    dispatch = ToggleAsync(GameWindow.CheckGameWindowSize());
+                    pump.TrackDispatch(ToggleAsync(GameWindow.CheckGameWindowSize()));
                 }
                 else if (result.Action is { } action)
                 {
-                    if (dispatch.IsCompleted || action is GamepadAction.Complete or GamepadAction.SkipGuideStop
+                    if (pump.DispatchIdle || action is GamepadAction.Complete or GamepadAction.SkipGuideStop
                         or GamepadAction.CompleteAll or GamepadAction.CloseGuide or GamepadAction.ToggleGuideFocus)
-                        dispatch = DispatchAsync(action, context);
+                        pump.TrackDispatch(DispatchAsync(action, context));
                 }
                 else if (context.ValueKind == JsonValueKind.Object && context.TryGetProperty("nativeGuide", out _) &&
-                    dispatch.IsCompleted && (Math.Abs(input.Progress - sentProgress) >= .08 ||
+                    pump.DispatchIdle && (Math.Abs(input.Progress - sentProgress) >= .08 ||
                         (input.Progress == 0 && sentProgress != 0)))
                 {
                     sentProgress = input.Progress;
-                    dispatch = DispatchAsync(null, context);
+                    pump.TrackDispatch(DispatchAsync(null, context));
                 }
             }
             var sleep = devices == null ? 200 : (int)Math.Clamp(nextScan-Environment.TickCount64,1,50);
             WaitHandle.WaitAny(signals,pump.Open ? Math.Min(sleep,10) : sleep);
         }
-        pump.Finish(layout == null ? dispatch : Task.WhenAll(dispatch, layout), Messages);
+        if (layout != null) pump.TrackDispatch(layout);
+        pump.Finish(Messages);
     }
     private async Task<GamepadButtonLayout?> SetLayoutAsync(GamepadButtonLayout layout)
     {
