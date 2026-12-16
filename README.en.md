@@ -37,7 +37,11 @@ Still actively updated ✿✿ヽ(°▽°)ノ✿
 ## Download & Install
 
 Go to **[Releases](https://github.com/kahvia-d/IMAO/releases/latest)** and download
-**`IMao-v<version>-windows-x64.zip`**. Extract it into a new, empty folder and run **`IMao.exe`**. Keep the `App` folder next to it. For an existing installation, use the in-app updater. The original `IMao-Launcher.exe` and its shortcuts will continue to work.
+**`IMao-v<version>-windows-x64.zip`**. Extract it into a new, empty folder and run **`IMao.exe`**. Keep the `App` folder next to it.
+
+**Upgrading from v2026.12.16.1 or earlier?** A fresh download is recommended for all existing players. Quit IMao from the system tray and extract the latest ZIP into a new, empty folder. Check that marker progress, routes, filters and settings have carried over and recreate shortcuts and pins for the new `IMao.exe` before removing the old folder.
+
+To keep the existing layout and shortcuts, select GitHub under Settings → Updates & regions → Download sources and check for updates again. Older versions may fail to update through MirrorChyan. It can be selected again after the upgrade. The in-app updater preserves the existing layout.
 
 ### Language and guides
 

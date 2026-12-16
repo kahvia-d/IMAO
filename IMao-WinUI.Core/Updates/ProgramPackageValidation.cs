@@ -183,13 +183,19 @@ public static class ProgramPackageValidation
                 continue;
             }
             if (type == 0x4000) throw new InvalidDataException(UiLanguage.English ? "Invalid folder type in the app archive." : "程序压缩包目录类型无效。");
+            // MirrorChyan may send a flat legacy ZIP or part of the public IMao.exe + App/ ZIP.
+            // Map at most one prefix after validating the raw path. Only signed targets are extracted.
+            if (scope == ArchiveScope.Partial && name.StartsWith("App/", StringComparison.OrdinalIgnoreCase)
+                && !expected.ContainsKey(name))
+                name = name[4..];
             if (!expected.TryGetValue(name, out var file))
             {
                 if (scope == ArchiveScope.Partial) continue;
                 throw new InvalidDataException(UiLanguage.English ? "The app archive differs from the signed file list." : "程序压缩包与签名文件清单不符。");
             }
             if (entry.Length != file.Size) throw new InvalidDataException(UiLanguage.English ? "The app archive differs from the signed file list." : "程序压缩包与签名文件清单不符。");
-            entries.Add(name, entry);
+            if (!entries.TryAdd(name, entry))
+                throw new InvalidDataException(UiLanguage.English ? "Multiple archive entries map to the same app file." : "压缩包内多个条目指向同一个程序文件。");
         }
         if (scope == ArchiveScope.Complete && entries.Count != expected.Count) throw new InvalidDataException(UiLanguage.English ? "Files are missing from the app archive." : "程序压缩包缺少文件。");
         return entries;

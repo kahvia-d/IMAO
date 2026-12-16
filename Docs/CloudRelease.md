@@ -53,4 +53,6 @@ SDK 由 global.json 固定；.github/dependencies.lock.json 固定官方 Paddle/
 
 `release-authorization.json` 包含完整审批 payload、原始 inventory 字节与双签名，第三方可使用 `verify-install-authorization` 验证手动安装 ZIP。私钥隔离保证云端不能自行生成生产签名；本地审批仍然信任被审核的构建流程与源码，摘要绑定不能单独证明云端编译器没有遭到攻击。
 
-新版公开安装 ZIP 根目录只有 `IMao.exe` 和 `App/`。入口与签名文件清单中的 `IMao-Launcher.exe` 逐字节一致，`App/` 的内容与分片组装结果完全一致。GitHub 分片和 Mirror酱 更新仍使用原有相对路径。审批中的 `mirror` 记录绑定固定压缩配方、大小和 SHA-256。云端预演和镜像同步都使用 `verify-install-authorization --mirror-output <目标 ZIP>`，校验安装包后从 `App/` 重建平铺包，复核审批签名、整包摘要和每个签名文件。镜像任务只下载一次公开安装 ZIP，无需额外发布或下载第二份完整包。
+自 v2026.12.17.1 起，GitHub 和 Mirror 酱共用一个 Windows 首装 ZIP。根目录仅有 `IMao.exe` 和 `App/`。入口与清单中的 `IMao-Launcher.exe` 逐字节一致，`App/` 的内容与分片组装结果完全一致。签名清单和 GitHub 分片保留原有相对路径，Mirror 酱更新器读取 ZIP 时为清单文件匹配一层 `App/` 前缀。
+
+审批中的 `mirror` 使用 `imao-install-zip-v1`，大小与 SHA-256 必须和首装包相同。云端预演与镜像同步都执行 `verify-install-authorization --require-shared-mirror true`，校验通过后直接使用首装 ZIP。镜像同步不再重新压缩文件。历史 `imao-flat-zip-v1-dotnet8.0.30` 授权仍可用 `--mirror-output` 复核原扁平包，不能用于新流程的同包上传。

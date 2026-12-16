@@ -1,4 +1,4 @@
-# The public ZIP wraps the same flat tree the GitHub shards and the mirror transport use.
+# GitHub and MirrorChyan share this ZIP. App/ contains the same files as the signed GitHub shards.
 # Both entry points are the exact same verified self-contained launcher.
 function New-ManualInstallArchive([string]$PackageRoot, [string]$Destination) {
     $paths = [Collections.Generic.List[string]]::new()

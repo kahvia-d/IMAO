@@ -23,12 +23,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Disposable-key rehearsal signing failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Cloud full-artifact rehearsal finalization failed.' }
 # The disposable DPAPI key is never included in uploaded evidence.
 Remove-Item -LiteralPath $private
-$mirror = Join-Path $root 'mirror.zip'
-& dotnet $dll verify-install-authorization --input (Join-Path $PreparedRoot 'release-authorization.json') --program-zip (Join-Path $PreparedRoot "manual/IMao-v$($report.appVersion)-windows-x64.zip") --mirror-output $mirror --manifest (Join-Path $PreparedRoot 'update.json') --public-key $public --test true
-if ($LASTEXITCODE -ne 0) { throw 'Rehearsal failed to reproduce the approved flat MirrorChyan archive.' }
+$mirror = Join-Path $PreparedRoot "manual/IMao-v$($report.appVersion)-windows-x64.zip"
+& dotnet $dll verify-install-authorization --input (Join-Path $PreparedRoot 'release-authorization.json') --program-zip $mirror --require-shared-mirror true --manifest (Join-Path $PreparedRoot 'update.json') --public-key $public --test true
+if ($LASTEXITCODE -ne 0) { throw 'Rehearsal failed to verify the shared installation ZIP.' }
 $mirrorSize = (Get-Item -LiteralPath $mirror).Length
 $mirrorHash = (Get-FileHash -LiteralPath $mirror -Algorithm SHA256).Hash.ToLowerInvariant()
-Remove-Item -LiteralPath $mirror
 Copy-Item (Join-Path $PreparedRoot 'release-report.json') (Join-Path $root 'rehearsal-report.json')
 # Bind the disposable-key result to the exact frozen artifact, so a reviewer can confirm that the
 # artifact digest an approval releases is the one that was rehearsed, not merely one that was built.

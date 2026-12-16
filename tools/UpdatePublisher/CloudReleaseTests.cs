@@ -91,18 +91,30 @@ static partial class Publisher
         VerifyInstallAuthorization(new() { ["input"] = Path.Combine(bulk, "release-authorization.json"), ["program-zip"] = manual, ["manifest"] = Path.Combine(bulk, "update.json"), ["public-key"] = publicKey, ["test"] = "true" });
         File.AppendAllText(manual, "changed"); Reject("public installation authorization rejects swapped ZIP", () => VerifyInstallAuthorization(new() { ["input"] = Path.Combine(bulk, "release-authorization.json"), ["program-zip"] = manual, ["manifest"] = Path.Combine(bulk, "update.json"), ["public-key"] = publicKey, ["test"] = "true" })); File.WriteAllBytes(manual, manualBytes);
         var c = VerifyEnvelope(Path.Combine(bulk, "update.json"), Read<TrustedUpdateKeys>(publicKey), false);
-        var mirrorFile = Path.Combine(root, "mirror.zip");
         var mirrorOptions = new Dictionary<string, string> { ["input"] = Path.Combine(bulk, "release-authorization.json"), ["program-zip"] = manual,
-            ["manifest"] = Path.Combine(bulk, "update.json"), ["public-key"] = publicKey, ["test"] = "true", ["mirror-output"] = mirrorFile };
+            ["manifest"] = Path.Combine(bulk, "update.json"), ["public-key"] = publicKey, ["test"] = "true", ["require-shared-mirror"] = "true" };
         VerifyInstallAuthorization(mirrorOptions);
-        var approval = JsonNode.Parse(File.ReadAllBytes(Path.Combine(request, "approval-payload.json")))!;
-        var expected = approval["mirror"]!;
-        VerifyPackage(mirrorFile, new ResourcePackage { Id = "mirror", Size = expected["size"]!.GetValue<long>(),
-            Sha256 = expected["sha256"]!.GetValue<string>(), Files = c.App.Package!.Files });
-        passed.Add("deterministic authorized flat mirror ZIP equals signed shard inventory");
-        VerifyInstallAuthorization(mirrorOptions);
+        var approval = Read<Approval>(Path.Combine(request, "approval-payload.json"));
+        var asset = Read<List<ReleaseAsset>>(Path.Combine(request, "asset-inventory.json")).Single(x => x.Path == "manual/" + Path.GetFileName(manual));
+        if (approval.Mirror is not { Recipe: "imao-install-zip-v1" } shared ||
+            shared.Size != manualBytes.Length || shared.Sha256 != BytesHash(manualBytes))
+            throw new Exception("MirrorChyan must upload the exact approved installation ZIP.");
+        passed.Add("GitHub and MirrorChyan share one signed IMao.exe + App/ archive");
+        var files = c.App.Package!.Files;
+        Reject("mirror digest mismatch", () => VerifyMirrorLayout(approval with { Mirror = shared with { Sha256 = new string('0', 64) } }, manual, asset, files, mirrorOptions));
+        Reject("mirror size mismatch", () => VerifyMirrorLayout(approval with { Mirror = shared with { Size = shared.Size + 1 } }, manual, asset, files, mirrorOptions));
+        // Replay the old signed recipe separately. Its authorization cannot be used for a new upload.
+        var mirrorFile = Path.Combine(root, "legacy-mirror.zip");
+        var legacy = BuildLegacyMirror(manual, asset, files);
+        var historical = approval with { Mirror = legacy };
+        Reject("old approval cannot authorize shared upload", () => VerifyMirrorLayout(historical, manual, asset, files, mirrorOptions));
+        void ReplayLegacy() => VerifyMirrorLayout(historical, manual, asset, files, new() { ["mirror-output"] = mirrorFile });
+        ReplayLegacy();
+        VerifyPackage(mirrorFile, new ResourcePackage { Id = "mirror", Size = legacy.Size, Sha256 = legacy.Sha256, Files = files });
+        passed.Add("historical authorized flat mirror ZIP equals signed shard inventory");
+        ReplayLegacy();
         File.AppendAllText(mirrorFile, "changed");
-        Reject("mirror job refuses to reuse modified archive", () => VerifyInstallAuthorization(mirrorOptions));
+        Reject("historical mirror verification refuses a modified archive", ReplayLegacy);
         if (c.Sequence != 9) throw new Exception("Locked sequence wasn't finalized.");
         passed.Add("unsigned prepare / bounded request / DPAPI local sign / client verify / idempotent finalize");
         WriteNew(Path.Combine(root, "cloud-self-test-report.json"), new { passed = true, checks = passed });

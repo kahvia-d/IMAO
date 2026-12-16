@@ -677,6 +677,63 @@ IProgramFileSupplier Mirror(string zipPath, string updateType, string version) =
         new MirrorChyanPackage("https://mirrorchyan.com/api/resources/download/fixture", version, updateType, new FileInfo(zipPath).Length, null),
         (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(File.ReadAllBytes(zipPath)) }),
         Path.Combine(output, "mirror-scratch", Guid.NewGuid().ToString("N")));
+await Test("MirrorChyan installs the public ZIP and the next App/ delta into the canonical tree", async () =>
+{
+    var store = Store();
+    var tree = ShardTree(shardBuild1, "v1");
+    var (pkg, _, _) = ShardPackage(shardBuild1, "v1.0.1", tree);
+    var entries = tree.Select(f => KeyValuePair.Create("App/" + f.Key, f.Value))
+        .Append(KeyValuePair.Create("IMao.exe", tree["IMao-Launcher.exe"]));
+    var full = MirrorZip("public", entries);
+    var source = (MirrorChyanProgramSource)Mirror(full, "full", shardBuild1.AppVersion);
+    await store.PrepareAsync(Sign(ShardCatalog(shardBuild1, "v1.0.1", pkg, 10)), Serve(new(), new()),
+        supplier: source, catalogDownloadsAllowed: false);
+    var launch = await store.BeginLaunchAsync();
+    var app = store.AppDirectory(launch.Id);
+    Assert(launch.Trial && source.SuppliedCount == tree.Count && store.LastCatalogDownloadCount == 0);
+    Assert(!File.Exists(Path.Combine(app, "IMao.exe")) && !Directory.Exists(Path.Combine(app, "App")));
+    await store.ConfirmHealthyAsync(launch.Id);
+
+    var next = ShardTree(shardBuild2, "v1");
+    var (pkgB, _, _) = ShardPackage(shardBuild2, "v1.0.2", next);
+    var delta = MirrorZip("wrapped-delta", [
+        KeyValuePair.Create("App/build-info.json", next["build-info.json"]),
+        KeyValuePair.Create("changes.json", "{}"u8.ToArray()),
+        KeyValuePair.Create("IMao.exe", "wrapper is never installed"u8.ToArray())]);
+    var change = (MirrorChyanProgramSource)Mirror(delta, "incremental", shardBuild2.AppVersion);
+    await store.PrepareAsync(Sign(ShardCatalog(shardBuild2, "v1.0.2", pkgB, 11)), Serve(new(), new()),
+        supplier: change, catalogDownloadsAllowed: false);
+    var updated = await store.BeginLaunchAsync();
+    Assert(updated.Trial && change.SuppliedCount == 1 && store.LastCatalogDownloadCount == 0);
+    foreach (var file in next)
+        Assert(File.ReadAllBytes(Path.Combine(store.AppDirectory(updated.Id), file.Key)).SequenceEqual(file.Value));
+    await store.ConfirmHealthyAsync(updated.Id);
+});
+await Test("MirrorChyan rejects ambiguous, corrupt or unsafe App/ entries without installing a wrapper", async () =>
+{
+    var tree = ShardTree(shardBuild1, "v1");
+    var (pkg, _, _) = ShardPackage(shardBuild1, "v1.0.1", tree);
+    var flat = tree.First();
+    var inner = KeyValuePair.Create("App/" + flat.Key, flat.Value);
+    var corrupt = flat.Value.ToArray();
+    corrupt[0] ^= 1;
+    KeyValuePair<string, byte[]>[][] invalid = [
+        [flat, inner], [inner, flat],
+        [inner, KeyValuePair.Create("app/" + flat.Key.ToUpperInvariant(), flat.Value)],
+        [inner, KeyValuePair.Create("App/../bad.txt", flat.Value)],
+        [KeyValuePair.Create(inner.Key, corrupt)],
+        [KeyValuePair.Create("App/" + inner.Key, flat.Value)],
+        [KeyValuePair.Create("IMao.exe", tree["IMao-Launcher.exe"])]
+    ];
+    foreach (var entries in invalid)
+    {
+        var path = MirrorZip("bad-wrapped", entries);
+        var source = (MirrorChyanProgramSource)Mirror(path, "incremental", shardBuild1.AppVersion);
+        var root = Directory.CreateDirectory(Path.Combine(output, "wrapped-" + Guid.NewGuid().ToString("N"))).FullName;
+        var used = await source.SupplyAsync(pkg, root, default);
+        Assert(used.Count == 0 && source.LastRefusal.Length > 0 && !Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Any());
+    }
+});
 await Test("a MirrorChyan package supplies what it carries and only the rest is downloaded", async () =>
 {
     var store = Store(); var tree = ShardTree(shardBuild1, "v1");

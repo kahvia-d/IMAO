@@ -26,11 +26,10 @@ $assets=@($release.assets | Where-Object name -CEQ $name)
 if (-not $NotesOnly -and $assets.Count -ne 1) { throw 'A unique authorized first-install archive is required.' }
 if (-not $NotesOnly) {
     Invoke-CiGh @('release','download',$Tag,'--repo','kahvia-d/IMAO','--pattern',$name,'--pattern','release-authorization.json','--dir',$root) | Out-Null
-    $manual=Join-Path $root $name
-    Assert-CiArtifactDigest $manual $assets[0].digest
-    $archive=Join-Path $root "IMao-$Tag-flat.zip"
-    & dotnet $dll verify-install-authorization --input (Join-Path $root 'release-authorization.json') --program-zip $manual --mirror-output $archive --manifest $stable --public-key (Join-Path $repoRoot 'Assets/Updates/trusted-keys.json')
-    if ($LASTEXITCODE -ne 0) { throw 'Installation ZIP or flat mirror ZIP lacks matching production authorization.' }
+    $archive=Join-Path $root $name
+    Assert-CiArtifactDigest $archive $assets[0].digest
+    & dotnet $dll verify-install-authorization --input (Join-Path $root 'release-authorization.json') --program-zip $archive --require-shared-mirror true --manifest $stable --public-key (Join-Path $repoRoot 'Assets/Updates/trusted-keys.json')
+    if ($LASTEXITCODE -ne 0) { throw 'The installation ZIP is not approved for both download channels.' }
 }
 $handler=[Net.Http.HttpClientHandler]::new(); $handler.AllowAutoRedirect=$false
 $client=[Net.Http.HttpClient]::new($handler); $client.Timeout=[TimeSpan]::FromMinutes(45)
