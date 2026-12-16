@@ -13,7 +13,10 @@
     "sourceCommit": "eb76048b00f9b812a1e59485d385299a9cae0fbc",
     "previousChannelSequence": 60,
     "artifactId": 16981726406,
-    "artifactDigest": "d4250950082f8c42d1e12bb9f8bf094b64601f3b01f7f5e36f135d3f9ec19d6f"
+    "artifactDigest": "d4250950082f8c42d1e12bb9f8bf094b64601f3b01f7f5e36f135d3f9ec19d6f",
+    "requestId": "671c34e55ee803075635d7ed66569c3824d679fe1ac7b03e815e8cf912cb5c30",
+    "requestArtifactId": 16982600176,
+    "requestArtifactDigest": "c1a3a4ecab4ac288d41283a090a94a9283a41583bd0762b2577c364e37380849"
   },
   "completed": [
     {
