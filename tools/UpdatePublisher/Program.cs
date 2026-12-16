@@ -762,6 +762,7 @@ static partial class Publisher
         // shards it will upload, so the fixture needs the descriptors the real staging writes.
         var shardReleaseApp = Path.Combine(root, "shard-release-app");
         foreach (var sample in new[] { "IMao-WinUI.exe", "IMao-WinUI.dll", "IMao-Launcher.exe", "IMao-CoreHost.exe", "System.Private.CoreLib.dll", "opencv_world4110.dll",
+            "Languages/en-US/terms.json", "Languages/en-US/guides.json",
             "zh-CN/app.mui", "Assets/KuroMap/points.json", "Assets/KuroMapIcons/icons/a.png", "Assets/FeaturesDatas/KuroTilePacks/Darkplain/features.imf",
             "Assets/models/ocr.json", "Assets/Fonts/a.ttf", "Assets/th.jpg" })
         {
@@ -778,6 +779,10 @@ static partial class Publisher
         Prepare(shardOptions).GetAwaiter().GetResult();
         var shardCatalog = VerifyEnvelope(Path.Combine(root, "shard-release", "update.json"), keys, false);
         var shardPackage = shardCatalog.App.Package ?? throw new Exception("A shard release must sign a program package.");
+        var uiFiles = shardPackage.Shards.Single(s => s.Id == ShardMap.Ui).Files;
+        if (!uiFiles.Contains("Languages/en-US/terms.json") || !uiFiles.Contains("Languages/en-US/guides.json"))
+            throw new Exception("The UI shard must include the English terms and guide translations.");
+        passed.Add("English terms and guide translations ship in the signed UI shard");
         var inventory = shardPackage.Files.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var covered = shardPackage.Shards.SelectMany(s => s.Files).ToList();
         if (shardPackage.Shards.Count != ShardMap.Ids.Length || covered.Count != inventory.Count || !covered.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(inventory))

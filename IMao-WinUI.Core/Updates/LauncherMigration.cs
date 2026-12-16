@@ -101,6 +101,9 @@ public sealed class LauncherMigration : IDisposable
 
     internal static async Task<bool> WaitForHandoffAsync(Process parent)
     {
+        // GetProcessById alone does not keep the process object alive. Retain its
+        // handle before signalling readiness so even a fast exit leaves a readable exit code.
+        _ = parent.Handle;
         Console.WriteLine("ready");
         Console.Out.Flush();
         // EOF means startup failed, the user closed the UI, or shutdown did not finish.

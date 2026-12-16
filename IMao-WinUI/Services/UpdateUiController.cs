@@ -220,6 +220,16 @@ public sealed class UpdateUiController : INotifyPropertyChanged
         Message = UiText.Get("已准备回退程序，重新打开后生效。");
     });
 
+    public bool CanRestartForLanguage => programs is not null && restartProgram is not null &&
+        !Busy && !ProgramPending && programState.Trial is null && !HasPending;
+
+    public Task RestartForLanguageAsync() => RunAsync(async ct =>
+    {
+        if (programs is null || restartProgram is null) return;
+        await programs.RequestLanguageRestartAsync(ct);
+        await OnUiThreadAsync(restartProgram);
+    });
+
     public Task RestartProgramAsync() => RunAsync(async ct =>
     {
         if (programs is null || restartProgram is null) return;

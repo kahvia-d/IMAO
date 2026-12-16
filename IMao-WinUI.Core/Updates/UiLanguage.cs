@@ -8,12 +8,16 @@ namespace IMao_WinUI.Core.Updates;
 // a new preference was written while the current CoreHost was parked.
 public static class UiLanguage
 {
+    // Applying a preference replaces CurrentUICulture for this process.
+    private static readonly string SystemCulture = CultureInfo.CurrentUICulture.Name;
     public const string SessionVariable = "IMAO_UI_LANGUAGE";
     public static string PreferencePath => Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.LocalApplicationData), "IMao-WinUI", "language.txt");
     public static string Preference { get; private set; } = "system";
     public static string Session { get; private set; } = "";
     public static bool English => Session == "en-US";
+    public static string Resolve(string preference) => Resolve(preference, SystemCulture);
+    public static bool RequiresRestart(string preference) => Resolve(preference) != Session;
 
     public static string Resolve(string preference, string system) =>
         preference is "zh-CN" or "en-US" ? preference :
@@ -46,11 +50,14 @@ public static class UiLanguage
         Preference = preference;
     }
 
-    public static void Initialize(bool resume, Action<string> diagnostic)
+    public static void Initialize(bool resume, Action<string> diagnostic) =>
+        Initialize(resume, diagnostic, PreferencePath);
+
+    public static void Initialize(bool resume, Action<string> diagnostic, string preferencePath)
     {
-        Preference = Read(PreferencePath, diagnostic);
+        Preference = Read(preferencePath, diagnostic);
         var inherited = resume ? Environment.GetEnvironmentVariable(SessionVariable) : null;
-        Apply(inherited is "en-US" or "zh-CN" ? inherited : Resolve(Preference, CultureInfo.CurrentUICulture.Name));
+        Apply(inherited is "en-US" or "zh-CN" ? inherited : Resolve(Preference));
     }
 
     public static void Apply(string language)

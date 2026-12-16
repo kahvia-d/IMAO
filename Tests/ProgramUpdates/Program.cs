@@ -23,6 +23,17 @@ if (args.FirstOrDefault() == "worker")
     await Task.Delay(Timeout.Infinite);
     return 0;
 }
+if (args.FirstOrDefault() == "handoff-parent")
+{
+    Console.ReadLine();
+    return int.Parse(args[1]);
+}
+if (args.FirstOrDefault() == "handoff-observer")
+{
+    using var parent = Process.GetProcessById(int.Parse(args[1]));
+    Console.WriteLine(await LauncherMigration.WaitForHandoffAsync(parent) ? "restart" : "stop");
+    return 0;
+}
 if (args.FirstOrDefault() == "migration-worker")
 {
     var keys = JsonSerializer.Deserialize<TrustedUpdateKeys>(File.ReadAllText(args[2]), UpdateJson.Options)!;
@@ -54,6 +65,11 @@ if (args.FirstOrDefault() == "launcher")
 if (args.FirstOrDefault() == "resumed-shell")
 {
     using var lease = ProgramLauncher.AcquireChildLease(args[1]);
+    if (args.ElementAtOrDefault(2) == "language-handoff")
+    {
+        UiLanguage.Initialize(true, message => throw new Exception(message), Path.Combine(args[1], "language.txt"));
+        File.AppendAllText(Path.Combine(args[1], "languages.log"), $"resume {UiLanguage.Session} {UiLanguage.Preference}\n");
+    }
     File.WriteAllText(Path.Combine(args[1], "resumed.pid"), Environment.ProcessId.ToString());
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
     while (!File.Exists(Path.Combine(args[1], "exit-resumed"))) await Task.Delay(50, deadline.Token);
@@ -85,12 +101,21 @@ if (args.FirstOrDefault() == "child")
         await migration.WaitForReadyAsync(default);
         if (mode == "legacy-handoff") migration.RequestRestart();
     }
-    if (mode == "handoff")
+    if (mode is "language-handoff" or "language-restart")
+    {
+        var root = ProgramUpdateStore.FindInstallRoot(directory);
+        var preference = Path.Combine(root, "language.txt");
+        UiLanguage.Initialize(false, message => throw new Exception(message), preference);
+        File.AppendAllText(Path.Combine(root, "languages.log"), $"start {UiLanguage.Session}\n");
+        if (mode == "language-handoff") UiLanguage.Save("en-US", preference);
+    }
+    if (mode is "handoff" or "language-handoff")
     {
         var root = ProgramUpdateStore.FindInstallRoot(directory);
         if (Environment.GetEnvironmentVariable("IMAO_LAUNCH_SESSION_LEASE") != Path.Combine(root, "ProgramUpdates", "running.lock")) return 25;
         var next = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
         foreach (var value in new[] { typeof(Program).Assembly.Location, "resumed-shell", root }) next.ArgumentList.Add(value);
+        if (mode == "language-handoff") next.ArgumentList.Add(mode);
         using var child = Process.Start(next)!;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (!File.Exists(Path.Combine(root, "resumed.pid"))) await Task.Delay(50, deadline.Token);
@@ -525,6 +550,31 @@ await Test("only a committed signed launcher can replace a legacy entry, never b
     Assert(File.ReadAllText(Path.Combine(store.InstallRoot, "launcher-build-info.json")) == "legacy receipt");
 });
 if (OperatingSystem.IsWindows())
+foreach (var exitCode in new[] { 0, 17 })
+await Test($"handoff checks an already exited legacy parent with exit code {exitCode}", async () =>
+{
+    static Process StartPeer(string mode, int value) => Process.Start(new ProcessStartInfo(Environment.ProcessPath!)
+    {
+        UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+        ArgumentList = { typeof(Program).Assembly.Location, mode, value.ToString() }
+    })!;
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    using var parent = StartPeer("handoff-parent", exitCode);
+    using var observer = StartPeer("handoff-observer", parent.Id);
+    Assert(await observer.StandardOutput.ReadLineAsync(deadline.Token) == "ready");
+    // The harness must not keep the old process alive for the observer. Simulate a
+    // descheduled helper reading the restart message after the original launcher is gone.
+    parent.StandardInput.Close();
+    await parent.WaitForExitAsync(deadline.Token);
+    Assert(parent.ExitCode == exitCode);
+    parent.Close();
+    observer.StandardInput.WriteLine("restart");
+    observer.StandardInput.Close();
+    var decision = await observer.StandardOutput.ReadLineAsync(deadline.Token);
+    await observer.WaitForExitAsync(deadline.Token);
+    Assert(observer.ExitCode == 0 && decision == (exitCode == 0 ? "restart" : "stop"));
+});
+if (OperatingSystem.IsWindows())
 foreach (var mode in new[] { "legacy-handoff", "legacy-close" })
 await Test("migration survives old kill-on-close job and respects the explicit close decision " + mode, async () =>
 {
@@ -847,6 +897,25 @@ await Test("candidate activation without confirmation recovers original once", a
     var first = await store.BeginLaunchAsync(); Assert(first.Trial && store.ReadState().Current == "");
     var recovered = await store.BeginLaunchAsync(); Assert(!recovered.Trial && recovered.Id == "" && store.ReadState().Pending is null);
     Assert((await store.BeginLaunchAsync()).Id == "");
+});
+await Test("language restart reopens the same version once without staging an update", async () =>
+{
+    var store = Store();
+    await Reject(() => store.RequestRestartAsync());
+    await store.RequestLanguageRestartAsync();
+    Assert(store.ReadState().Restart && store.ReadState().Pending is null);
+    var launch = await store.BeginLaunchAsync();
+    Assert(!launch.Trial && launch.Id == "" && !store.ReadState().Restart);
+    await store.PrepareAsync(envelope, Download);
+    var pending = store.ReadState().Pending;
+    await Reject(() => store.RequestLanguageRestartAsync());
+    Assert(!store.ReadState().Restart && store.ReadState().Pending == pending);
+    var trial = await store.BeginLaunchAsync();
+    await Reject(() => store.RequestLanguageRestartAsync());
+    await store.ConfirmHealthyAsync(trial.Id);
+    await store.RequestLanguageRestartAsync();
+    var restarted = await store.BeginLaunchAsync();
+    Assert(!restarted.Trial && restarted.Id == trial.Id && !store.ReadState().Restart);
 });
 await Test("health confirmation commits; explicit rollback switches whole version", async () =>
 {
@@ -1283,6 +1352,38 @@ await Test("background keeps the launcher job and install lease across shell rep
     await Reject(() => new ProgramLauncher(store, path => Child(path)).RunAsync());
     File.WriteAllText(Path.Combine(store.InstallRoot, "exit-resumed"), "exit");
     await running.WaitAsync(deadline.Token);
+});
+if (OperatingSystem.IsWindows())
+await Test("a parked session keeps Chinese until a single restart applies English", async () =>
+{
+    var store = Store();
+    var preference = Path.Combine(store.InstallRoot, "language.txt");
+    var trace = Path.Combine(store.InstallRoot, "languages.log");
+    var release = Path.Combine(store.InstallRoot, "exit-resumed");
+    File.WriteAllText(preference, "zh-CN");
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    int starts = 0;
+    var running = new ProgramLauncher(store, path =>
+    {
+        var child = Child(path, ++starts == 1 ? "language-handoff" : "language-restart");
+        child.Environment[UiLanguage.SessionVariable] = "zh-CN";
+        return child;
+    }, TimeSpan.FromSeconds(10)).RunAsync(deadline.Token);
+    try
+    {
+        while (!File.Exists(Path.Combine(store.InstallRoot, "first.pid")))
+        {
+            if (running.IsCompleted) { await running; throw new Exception("Shell exited before language handoff"); }
+            await Task.Delay(50, deadline.Token);
+        }
+        await store.RequestLanguageRestartAsync();
+        await Task.Delay(600, deadline.Token);
+        Assert(!running.IsCompleted && starts == 1 && File.ReadAllText(trace) == "start zh-CN\nresume zh-CN en-US\n");
+    }
+    finally { File.WriteAllText(release, "exit"); }
+    await running.WaitAsync(deadline.Token);
+    Assert(starts == 2 && File.ReadAllText(trace).EndsWith("start en-US\n") &&
+        UiLanguage.Read(preference) == "en-US" && !store.ReadState().Restart && store.ReadState().Pending is null);
 });
 await Test("user-requested restart waits for old app exit before activating", async () =>
 {

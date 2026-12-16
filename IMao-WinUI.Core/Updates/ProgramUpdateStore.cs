@@ -598,6 +598,16 @@ public sealed class ProgramUpdateStore
         await SaveAsync(state, ct);
     }
 
+    public async Task RequestLanguageRestartAsync(CancellationToken ct = default)
+    {
+        await using var gate = await UpdateStorage.LockAsync(Root, ct);
+        var state = ReadState();
+        if (state.Pending is not null || state.Trial is not null)
+            throw new InvalidOperationException(UiLanguage.English ? "Finish the app update before restarting." : "请先完成程序更新再重启。");
+        state.Restart = true;
+        await SaveAsync(state, ct);
+    }
+
     public async Task RequestRestartAsync(CancellationToken ct = default)
     {
         await using var gate = await UpdateStorage.LockAsync(Root, ct);
