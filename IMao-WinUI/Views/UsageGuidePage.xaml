@@ -340,7 +340,7 @@
                         <Border Style="{StaticResource IMaoSubCardStyle}" Padding="16,12">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="{loc:Localized Source='1. 连接浏览器扩展：在浏览器中打开已登录的库街区《鸣潮》大地图网页，点击 IMao 浏览器扩展图标并选择「连接桌面端」，将本机凭据安全同步到桌面端。'}" Style="{StaticResource DocBodyStyle}" />
-                                <TextBlock Text="{loc:Localized Source='2. 绑定记录本 UID：在「设置 → 记录本与云同步」左侧列表中选中要绑定的记录本，点击「修改」，填入扩展中显示的纯数字库街区账号 ID（一个库街区账号最多绑定一个记录本）。'}" Style="{StaticResource DocBodyStyle}" />
+                                <TextBlock Text="{loc:Localized Source='2. 绑定记录本 UID：在「设置 → 记录本与云同步」中选中要绑定的记录本，点击「修改」，填入扩展中显示的纯数字库街区账号 ID（一个库街区账号最多绑定一个记录本）。'}" Style="{StaticResource DocBodyStyle}" />
                                 <TextBlock Text="{loc:Localized Source='3. 双向并集同步：点击「预览同步」可提前查看本地与云端的点位差异；本地新增的完成点会上传至库街区，库街区新增的完成点会拉取到本地，绝不会因为云端未标记而冲掉你的本地进度。'}" Style="{StaticResource DocBodyStyle}" />
                             </StackPanel>
                         </Border>

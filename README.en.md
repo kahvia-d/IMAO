@@ -37,13 +37,15 @@ Still actively updated ✿✿ヽ(°▽°)ノ✿
 ## Download & Install
 
 Go to **[Releases](https://github.com/kahvia-d/IMAO/releases/latest)** and download
-**`IMao-v<version>-windows-x64.zip`**, then unzip it and run **`IMao.exe`**. Keep the `App` folder next to it. Older packages open with `IMao-Launcher.exe`. Existing installations can update in the app and keep using their shortcuts.
+**`IMao-v<version>-windows-x64.zip`**. Extract it into a new, empty folder and run **`IMao.exe`**. Keep the `App` folder next to it. For an existing installation, use the in-app updater. The original `IMao-Launcher.exe` and its shortcuts will continue to work.
 
 ### Language and guides
 
-IMao follows the Windows display language by default. It uses Simplified Chinese for Chinese display languages and English for all others. To choose a language, open **Settings (设置) → 语言 / Language**, select a language, then quit IMao from the tray and reopen it. Lightweight mode keeps the current session language.
+IMao follows the Windows display language by default. It uses Simplified Chinese for Chinese display languages and English for all others. To switch languages, click the globe in the lower-left corner of the main window. The restart prompt appears in the selected language. Choose **Later** to switch the next time IMao fully restarts. Minimizing to the tray keeps the current language.
 
-Search for markers by English name, Chinese name or ID. The English interface includes offline machine translations of KuroBBS guides. Use the link above a translation to read the original Chinese. Some translations and names may differ from the game. New or changed guides can appear in Chinese until the next translation update. Text in images stays in the original language. Images load as previews first. Zooming in requests the original. Access to online details and images depends on local connectivity. KuroBBS progress sync still requires a supported mainland China account. The interface language does not change server support.
+Search for markers by English name, Chinese name or ID. English translations of KuroBBS guides are available offline and may contain errors. Select **Show Chinese original** to check the source or **Show English** to switch back. New or updated guides appear in Chinese until a matching translation is available. Text in images remains unchanged.
+
+In English, IMao loads a preview when available and requests the full image when enlarged. In Chinese, it loads the original directly. Loading times depend on your connection. Switching languages does not change server support. KuroBBS progress sync still requires a supported mainland China account.
 
 > In that list, anything starting with `ext-` is the **KuroBBS sync browser extension**, not the
 > program. The program package is `IMao-v…-windows-x64.zip`.

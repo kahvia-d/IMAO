@@ -8,16 +8,6 @@
         <StackPanel Spacing="12">
             <TextBlock Text="{loc:Localized Source='设置'}" Style="{StaticResource IMaoPageTitleStyle}" />
 
-            <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="4">
-                <TextBlock Text="语言 / Language" VerticalAlignment="Center" />
-                <ComboBox x:Name="LanguagePicker" AutomationProperties.Name="语言 / Language" MinWidth="200">
-                    <ComboBoxItem Content="跟随系统 / System" />
-                    <ComboBoxItem Content="简体中文" />
-                    <ComboBoxItem Content="English" />
-                </ComboBox>
-                <TextBlock x:Name="LanguageNotice" VerticalAlignment="Center" TextWrapping="Wrap"
-                           Style="{StaticResource IMaoSecondaryTextStyle}" />
-            </controls:WrapPanel>
             <Border Style="{StaticResource IMaoSubCardStyle}" Padding="8,7">
                 <controls:WrapPanel x:Name="SettingsCategoryBar" HorizontalSpacing="6" VerticalSpacing="6">
                     <Button x:Name="CategoryBtn_Sync" Content="{loc:Localized Source='记录本与云同步'}" Tag="sync" Click="SettingsCategory_Click" Style="{StaticResource IMaoPrimaryButtonStyle}" Padding="14,7" />
@@ -32,14 +22,18 @@
 
         <!-- ==================== 分区 1：记录本与库街区云同步 ==================== -->
         <StackPanel x:Name="SettingsGroup_Sync" Spacing="16" Visibility="Visible">
-            <Grid ColumnSpacing="16" RowSpacing="16">
+            <Grid ColumnSpacing="16" SizeChanged="SyncCards_SizeChanged">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="1*" />
                     <ColumnDefinition Width="1.15*" />
                 </Grid.ColumnDefinitions>
 
                 <!-- 左卡：本地点位记录本 -->
-                <Border Grid.Column="0" Style="{StaticResource IMaoCardStyle}">
+                <Border x:Name="LocalProfilesCard" Grid.Column="0" Style="{StaticResource IMaoCardStyle}">
                     <StackPanel Spacing="12">
                         <StackPanel Spacing="3">
                             <TextBlock Text="{loc:Localized Source='本地点位记录本'}" Style="{StaticResource IMaoSectionTitleStyle}" />
@@ -64,11 +58,11 @@
                 </Border>
 
                 <!-- 右卡：库街区点位进度同步 -->
-                <Border Grid.Column="1" Style="{StaticResource IMaoCardStyle}">
+                <Border x:Name="CloudSyncCard" Grid.Column="1" Style="{StaticResource IMaoCardStyle}">
                     <StackPanel Spacing="12">
                         <StackPanel Spacing="3">
                             <TextBlock Text="{loc:Localized Source='库街区点位进度同步'}" Style="{StaticResource IMaoSectionTitleStyle}" />
-                            <TextBlock Text="{loc:Localized Source='通过浏览器扩展连接桌面端并将账号 ID 绑定至左侧记录本后即可双向同步。'}" Style="{StaticResource IMaoSecondaryTextStyle}" />
+                            <TextBlock Text="{loc:Localized Source='通过浏览器扩展连接桌面端并将账号 ID 绑定至本地记录本后即可双向同步。'}" Style="{StaticResource IMaoSecondaryTextStyle}" />
                         </StackPanel>
 
                         <Border Style="{StaticResource IMaoSubCardStyle}">

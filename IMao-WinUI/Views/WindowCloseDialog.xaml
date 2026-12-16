@@ -7,22 +7,11 @@
     PrimaryButtonText="{loc:Localized Source='缩小到托盘'}"
     SecondaryButtonText="{loc:Localized Source='退出 IMao'}"
     CloseButtonText="{loc:Localized Source='取消'}"
-    PrimaryButtonStyle="{StaticResource IMaoPrimaryButtonStyle}"
-    SecondaryButtonStyle="{StaticResource IMaoSecondaryButtonStyle}"
-    CloseButtonStyle="{StaticResource IMaoSecondaryButtonStyle}"
-    Background="{StaticResource IMaoSurfaceBrush}"
-    BorderBrush="{StaticResource IMaoBorderStrongBrush}"
-    Foreground="{StaticResource IMaoTextBrush}"
-    CornerRadius="12">
+    Style="{StaticResource IMaoConfirmationDialogStyle}">
     <ContentDialog.Resources>
         <StaticResource x:Key="ContentDialogTopOverlay" ResourceKey="IMaoSurfaceBrush" />
         <StaticResource x:Key="ContentDialogSeparatorBorderBrush" ResourceKey="IMaoBorderBrush" />
     </ContentDialog.Resources>
-    <ContentDialog.TitleTemplate>
-        <DataTemplate>
-            <TextBlock Text="{Binding}" Style="{StaticResource IMaoPageTitleStyle}" />
-        </DataTemplate>
-    </ContentDialog.TitleTemplate>
     <StackPanel Spacing="12">
         <TextBlock Style="{StaticResource IMaoSecondaryTextStyle}"
                    Text="{loc:Localized Source='缩小到托盘后，探索会继续。界面空闲时将释放内存，重新打开会回到首页。退出 IMao 会停止探索。'}" />

@@ -1,4 +1,5 @@
 using IMao_WinUI.Core.Helpers;
+using IMao_WinUI.Core.Updates;
 using System.ComponentModel;
 using IMao_WinUI.Contracts.Services;
 using IMao_WinUI.Helpers;
@@ -30,6 +31,7 @@ public sealed partial class ShellPage : Page
     {
         ViewModel = viewModel;
         InitializeComponent();
+        SyncLanguageSelection();
         AppToast.RegisterPresenter(ShowFloatingToast);
         updates = App.GetService<UpdateUiController>();
         coreHost = App.GetService<CoreHostService>();
@@ -57,6 +59,48 @@ public sealed partial class ShellPage : Page
         App.MainWindow.SetTitleBar(AppTitleBar);
         App.MainWindow.Activated += MainWindow_Activated;
         AppTitleBarText.Text = "AppDisplayName".GetLocalized();
+    }
+
+    private void SyncLanguageSelection()
+    {
+        var selected = UiLanguage.Preference switch
+        {
+            "en-US" => EnglishLanguage,
+            "zh-CN" => ChineseLanguage,
+            _ => SystemLanguage
+        };
+        selected.IsChecked = true;
+    }
+
+    private async void Language_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not RadioMenuFlyoutItem { Tag: string choice }) return;
+        try
+        {
+            if (choice != UiLanguage.Preference) UiLanguage.Save(choice, UiLanguage.PreferencePath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            SyncLanguageSelection();
+            StartupLog.Write("language-write-failed " + error.GetType().Name);
+            AppToast.Show(UiLanguage.Resolve(choice) == "en-US" ? "Could not save the language preference." : "无法保存语言设置。", InfoBarSeverity.Error);
+            return;
+        }
+        if (!UiLanguage.RequiresRestart(choice)) return;
+        var target = UiLanguage.Resolve(choice);
+        var manual = LanguageRestartDialog.ManualInstructions(target);
+        try
+        {
+            var dialog = new LanguageRestartDialog(target, updates.CanRestartForLanguage) { XamlRoot = XamlRoot };
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            if (updates.CanRestartForLanguage) await updates.RestartForLanguageAsync();
+            else AppToast.Show(manual, InfoBarSeverity.Informational);
+        }
+        catch (Exception error)
+        {
+            StartupLog.Write("language-restart-failed " + error.GetType().Name);
+            AppToast.Show(manual, InfoBarSeverity.Warning);
+        }
     }
 
     private void ShellPage_Loaded(object sender, RoutedEventArgs e)

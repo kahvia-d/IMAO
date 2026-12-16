@@ -63,6 +63,12 @@
             <!-- 左侧简洁导航栏 -->
             <Border x:Name="AetheriaSidebar" Grid.Column="0" Background="{StaticResource IMaoSidebarBrush}"
                     BorderBrush="{StaticResource IMaoBorderBrush}" BorderThickness="0,0,1,0" Padding="10,14">
+                <Grid RowSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                 <StackPanel Spacing="4">
                     <Button x:Name="SidebarBtn_Start" Tag="IMao_WinUI.ViewModels.StartViewModel"
                             Click="SidebarNav_Click" Style="{StaticResource IMaoSidebarNavActiveButtonStyle}">
@@ -122,6 +128,20 @@
                         </StackPanel>
                     </Button>
                 </StackPanel>
+                    </ScrollViewer>
+                    <Button Grid.Row="1" HorizontalAlignment="Left" Width="38" Height="38" Padding="0"
+                            Background="{StaticResource IMaoClearButtonBrush}" BorderThickness="0" CornerRadius="8"
+                            AutomationProperties.Name="语言 / Language" ToolTipService.ToolTip="语言 / Language">
+                        <FontIcon Glyph="&#xE774;" FontSize="18" Foreground="{StaticResource IMaoSecondaryTextBrush}" />
+                        <Button.Flyout>
+                            <MenuFlyout Placement="TopEdgeAlignedLeft">
+                                <RadioMenuFlyoutItem x:Name="SystemLanguage" Text="跟随系统 / System" Tag="system" GroupName="Language" Click="Language_Click" />
+                                <RadioMenuFlyoutItem x:Name="ChineseLanguage" Text="简体中文" Tag="zh-CN" GroupName="Language" Click="Language_Click" />
+                                <RadioMenuFlyoutItem x:Name="EnglishLanguage" Text="English" Tag="en-US" GroupName="Language" Click="Language_Click" />
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                </Grid>
             </Border>
 
             <!-- 右侧主工作区画布 -->

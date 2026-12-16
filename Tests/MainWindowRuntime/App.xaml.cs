@@ -60,6 +60,10 @@ public partial class App : Application
             if (locale is not null)
             {
                 bool en = locale == "en-US";
+                for (var attempt = 0; shell.XamlRoot is null && attempt < 100; attempt++) await Task.Delay(20);
+                if (shell.XamlRoot is null) throw new TimeoutException("The shell did not attach to a XAML root.");
+                var density = shell.XamlRoot.RasterizationScale;
+                window.AppWindow.Resize(new SizeInt32((int)(1120 * density), (int)(780 * density)));
                 foreach (var (kind, control, label) in new[]
                 {
                     (typeof(StartViewModel), "CountryBtn_1", en ? "Huanglong" : "瑝珑"),
@@ -83,6 +87,81 @@ public partial class App : Application
                         Check(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName((UIElement)page.FindName("Diagnostics_CaptureProgress")) ==
                             (en ? "Recording progress" : "采集进度"), "Localized accessibility labels");
                     await Capture(shell, $"{locale}-{page.GetType().Name}.png");
+                    window.AppWindow.Resize(new SizeInt32((int)(800 * density), (int)(500 * density)));
+                    await Task.Delay(300);
+                    shell.UpdateLayout();
+                    var outer = (ScrollViewer)shell.FindName("PageScrollViewer");
+                    Check(page.IsLoaded && outer.ScrollableWidth < 1, $"{locale} {page.GetType().Name} fits at 800x500");
+                    var buttons = Descendants(shell).OfType<Button>().Where(b => b.ActualWidth > 0 && b.ActualHeight > 0).ToArray();
+                    var language = buttons.Single(b => b.Flyout is MenuFlyout menu &&
+                        menu.Items.OfType<RadioMenuFlyoutItem>().Any(item => item.Tag as string == "en-US"));
+                    var origin = language.TransformToVisual(shell).TransformPoint(new Windows.Foundation.Point());
+                    Check(origin.X >= 0 && origin.X < 100 && origin.Y > shell.ActualHeight / 2 &&
+                        origin.Y + language.ActualHeight <= shell.ActualHeight + 1, "Language button reachable at bottom left");
+                    await Capture(shell, $"{locale}-800-{page.GetType().Name}.png");
+                    if (page is SettingsPage)
+                    {
+                        var table = (Grid)page.FindName("LocalAccountGrid");
+                        var headers = table.Children.OfType<TextBlock>()
+                            .Where(t => Grid.GetRow(t) == 0 && t.Text.Length > 0).ToArray();
+                        Check(headers.Length == 3 && headers.All(t =>
+                        {
+                            var labelCopy = new TextBlock { Text = t.Text, FontWeight = t.FontWeight,
+                                FontSize = t.FontSize, FontFamily = t.FontFamily };
+                            labelCopy.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                            return labelCopy.DesiredSize.Width <= table.ColumnDefinitions[Grid.GetColumn(t)].ActualWidth + 1;
+                        }), $"{locale} profile table headers fit at 800x500");
+                    }
+                    if (en && page is FilterPage narrow)
+                    {
+                        var items = (GridView)narrow.Filter.FindName("FilterItems");
+                        var names = Descendants(items).OfType<TextBlock>().Where(t => t.ActualWidth > 0).ToArray();
+                        Check(names.Any(t => t.Text == "Gemberry") && names.Any(t => t.Text.Contains("Starblind Crashsite")),
+                            "English filter cards display real game terms");
+                        var cut = names.Where(t => t.IsTextTrimmed).Select(t => t.Text).Distinct().ToArray();
+                        Check(cut.Length == 0, "English filter labels fit at minimum size " + string.Join(", ", cut));
+                    }
+                    var clipped = buttons.SelectMany(b => Descendants(b).OfType<TextBlock>())
+                        .Where(t => t.IsTextTrimmed && t.ActualWidth > 0).Select(t => t.Text).Distinct().ToArray();
+                    Check(clipped.Length == 0, $"{locale} {page.GetType().Name} button labels fit at 800x500 {string.Join(", ", clipped)}");
+                    window.AppWindow.Resize(new SizeInt32((int)(1120 * density), (int)(780 * density)));
+                    await Task.Delay(200);
+                    if (page is SettingsPage)
+                        Check(Grid.GetColumn((Border)page.FindName("CloudSyncCard")) == 1,
+                            $"{locale} side-by-side profile and sync cards return at 1120x780");
+                }
+                window.AppWindow.Resize(new SizeInt32((int)(800 * density), (int)(500 * density)));
+                await Task.Delay(200);
+                var nextLocale = UiLanguage.Resolve(en ? "zh-CN" : "en-US");
+                var closeDialog = new WindowCloseDialog();
+                foreach (bool autoRestart in new[] { true, false })
+                {
+                    var prompt = new LanguageRestartDialog(nextLocale, autoRestart) { XamlRoot = shell.XamlRoot };
+                    var result = prompt.ShowAsync();
+                    try
+                    {
+                        await Task.Delay(550);
+                        var body = (TextBlock)prompt.Content;
+                        Check(prompt.Language == nextLocale && prompt.Title?.ToString() == (en ? "切换到简体中文" : "Switch to English") &&
+                              body.Text.Contains(en ? "重启" : "Restart") == autoRestart &&
+                              body.Text.Contains(en ? "完全退出" : "Quit IMao completely") == !autoRestart &&
+                              UiLanguage.Session == locale, $"{locale} prompt uses {nextLocale} without switching the session");
+                        Check(prompt.PrimaryButtonText == (autoRestart ? (en ? "立即重启" : "Restart now") : "") &&
+                              prompt.CloseButtonText == (autoRestart ? (en ? "稍后" : "Later") : (en ? "知道了" : "OK")),
+                              $"{nextLocale} restart actions match availability");
+                        Check(prompt.Style == closeDialog.Style && prompt.PrimaryButtonStyle == closeDialog.PrimaryButtonStyle &&
+                              prompt.CloseButtonStyle == closeDialog.CloseButtonStyle &&
+                              prompt.Background == closeDialog.Background && !body.IsTextTrimmed,
+                              $"{nextLocale} dialog matches IMao and its message fits");
+                        var panel = Descendants(prompt).OfType<Border>().First(b => b.Name == "BackgroundElement");
+                        await Capture(panel, $"{nextLocale}-restart-{(autoRestart ? "now" : "manual")}.png");
+                        var focus = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(shell.XamlRoot) as FrameworkElement;
+                        log.WriteLine($"Default={prompt.DefaultButton} Focus={focus?.GetType().Name} {focus?.Name}");
+                        Check(prompt.DefaultButton == ContentDialogButton.Close && focus is Button { Name: "CloseButton" },
+                              $"{nextLocale} Enter does not restart by default");
+                    }
+                    finally { prompt.Hide(); }
+                    Check(await result == ContentDialogResult.None, $"{nextLocale} dismissal defers restart");
                 }
                 log.WriteLine($"ALL {assertions} LOCALIZATION ASSERTIONS PASSED");
                 Environment.ExitCode = 0;
@@ -273,6 +352,15 @@ public partial class App : Application
         }
         catch(Exception error) { log.WriteLine("FAIL "+error);Environment.ExitCode=1; }
         finally { window.Close();Exit(); }
+    }
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            yield return child;
+            foreach (var nested in Descendants(child)) yield return nested;
+        }
     }
     internal static async Task Capture(FrameworkElement root,string name)
     {

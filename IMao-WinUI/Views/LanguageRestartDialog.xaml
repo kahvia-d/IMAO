@@ -1,0 +1,12 @@
+<ContentDialog
+    x:Class="IMao_WinUI.Views.LanguageRestartDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    DefaultButton="Close"
+    Style="{StaticResource IMaoConfirmationDialogStyle}">
+    <ContentDialog.Resources>
+        <StaticResource x:Key="ContentDialogTopOverlay" ResourceKey="IMaoSurfaceBrush" />
+        <StaticResource x:Key="ContentDialogSeparatorBorderBrush" ResourceKey="IMaoBorderBrush" />
+    </ContentDialog.Resources>
+    <TextBlock x:Name="Message" Style="{StaticResource IMaoSecondaryTextStyle}" />
+</ContentDialog>

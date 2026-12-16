@@ -36,7 +36,13 @@ namespace IMao_WinUI.StringItems
     public sealed class StringItem
     {
         public List<FixtureGroup> itemsDatas { get; } = new();
-        public void LoadString(string language) => itemsDatas.Add(new("收集物",Enumerable.Range(1,600).Select(i=>new FixtureItem("point"+i, i % 4 == 0 ? "非常长的测试探索点位名称"+i : "探索收集物 "+i)).ToList()));
+        public void LoadString(string language)
+        {
+            string[] examples = ["龙衔珠", "双极·渊陨重锋", "盲望之塌残象聚落", "梦魇·紫羽鹭", "拉海洛终声残卷回收", "巡礼之梦"];
+            itemsDatas.Add(new("收集物", Enumerable.Range(1, 600).Select(i => new FixtureItem("point" + i,
+                IMao_WinUI.Core.Updates.UiLanguage.English ? examples[(i - 1) % examples.Length] :
+                i % 4 == 0 ? "非常长的测试探索点位名称" + i : "探索收集物 " + i)).ToList()));
+        }
     }
 }
 namespace IMao_WinUI.Services
@@ -89,7 +95,9 @@ namespace IMao_WinUI.Services
         public bool IsConnected { get; private set; } = true;
         public Task<bool> SynchronizeFilterAsync(IReadOnlyDictionary<string,bool> values,CancellationToken cancellationToken=default) => Task.FromResult(IsConnected);
         public void PublishConnection(bool connected) { IsConnected=connected; PropertyChanged?.Invoke(this,new(nameof(IsConnected))); }
-        public CoreRuntimeStatus Status { get; private set; } = new() { CoreState="ready",Message="游戏与地图服务已就绪，点击开始探索。",CoreVersion="fixture" };
+        public CoreRuntimeStatus Status { get; private set; } = new() { CoreState="ready",
+            Message=IMao_WinUI.Core.Helpers.UiText.IsEnglish ? "Core ready. Waiting for the game" : "核心已就绪，等待游戏启动",
+            CoreVersion="fixture" };
         public RoutePlanningState RoutePlanning { get; private set; } = new();
         public ObservableCollection<FixtureLog> RecentLogs { get; } = new(Enumerable.Range(1,400).Select(i=>new FixtureLog($"20:30:{i%60:D2}  [状态]  测试事件 {i} · 地图定位和显示工作正常")));
         public string LastFault { get; private set; } = "";

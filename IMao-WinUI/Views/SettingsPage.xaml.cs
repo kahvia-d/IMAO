@@ -44,26 +44,6 @@ public sealed partial class SettingsPage : Page
     public SettingsViewModel ViewModel { get; }
     private static readonly int[] SupportedKeys = Enumerable.Range(0, 124).Where(RuntimeConfiguration.IsSupportedHotkey).ToArray();
 
-    private const string LanguageRestart = "完全退出并重启后生效 / Quit and restart IMao to apply.";
-    private static int LanguageIndex => UiLanguage.Preference switch { "zh-CN" => 1, "en-US" => 2, _ => 0 };
-
-    private void LanguageChanged(object sender, SelectionChangedEventArgs args)
-    {
-        if (LanguagePicker.SelectedIndex is < 0 or > 2 || LanguagePicker.SelectedIndex == LanguageIndex) return;
-        try
-        {
-            UiLanguage.Save(LanguagePicker.SelectedIndex switch { 1 => "zh-CN", 2 => "en-US", _ => "system" },
-                UiLanguage.PreferencePath);
-            LanguageNotice.Text = LanguageRestart;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            AppendStartupLog("language-write-failed " + error.GetType().Name);
-            LanguagePicker.SelectedIndex = LanguageIndex;
-            LanguageNotice.Text = "无法保存语言设置 / Could not save language preference.";
-        }
-    }
-
     public SettingsPage()
     {
         ViewModel = App.GetService<SettingsViewModel>();
@@ -75,9 +55,6 @@ public sealed partial class SettingsPage : Page
         kuroWebDav = App.GetService<KuroWebDavCredentialSyncService>();
         kuroSettings = App.GetService<ILocalSettingsService>();
         InitializeComponent();
-        LanguagePicker.SelectedIndex = LanguageIndex;
-        LanguageNotice.Text = LanguageRestart;
-        LanguagePicker.SelectionChanged += LanguageChanged;
         RestoreRuntime();
         RenderUpdates();
         var choices = SupportedKeys.Select(RuntimeConfiguration.HotkeyName).ToArray();
@@ -964,6 +941,18 @@ public sealed partial class SettingsPage : Page
         IMao_WinUI.Helpers.AppToast.Show(message, severity);
     }
 
+    private void SyncCards_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // Leave room for a profile name, a numeric Kuro ID and the progress count.
+        bool stacked = e.NewSize.Width < 760;
+        if ((Grid.GetRow(CloudSyncCard) == 1) == stacked) return;
+        ((Grid)sender).RowSpacing = stacked ? 16 : 0;
+        Grid.SetColumnSpan(LocalProfilesCard, stacked ? 2 : 1);
+        Grid.SetRow(CloudSyncCard, stacked ? 1 : 0);
+        Grid.SetColumn(CloudSyncCard, stacked ? 0 : 1);
+        Grid.SetColumnSpan(CloudSyncCard, stacked ? 2 : 1);
+    }
+
     private void RefreshLedgerSurfaces()
     {
         RenderLocalAccounts();
@@ -1050,7 +1039,7 @@ public sealed partial class SettingsPage : Page
         if (!active.IsBound)
         {
             KuroSyncLedger.Text = UiText.Format($"当前记录本：{active.Name}。还没有绑定库街区账号，无法同步；") +
-                UiText.Get("在上面那张表里点“修改”，把浏览器扩展显示的账号填进「绑定库街区账号」。");
+                UiText.Get("在本地点位记录本中点“修改”，把浏览器扩展显示的账号填进「绑定库街区账号」。");
             KuroSyncPreviewButton.IsEnabled = false;
             return;
         }
