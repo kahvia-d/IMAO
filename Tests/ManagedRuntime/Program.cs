@@ -1,3 +1,4 @@
+using System.Globalization;
 using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Core.Services;
 using IMao_WinUI.Helpers;
@@ -27,6 +28,8 @@ if (args.FirstOrDefault() == "cloud-preview")
     return;
 }
 
+// The legacy fixtures assert Chinese UI strings, including recovered ledger names.
+CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("zh-CN");
 LaunchEntryTests.Run(Check);
 
 // 坐标识别模式默认为 0（默认通用），支持持久化 1（云游戏增强）
@@ -52,6 +55,20 @@ var failedOcr = JsonSerializer.Deserialize<OcrBackendStatus>("""
     """)!;
 Check(failedOcr.DisplayText.Contains("不可用") && failedOcr.DisplayText.Contains("model missing"),
     "OCR 不可用状态正确展示失败原因");
+
+var originalUiCulture = CultureInfo.CurrentUICulture;
+try
+{
+    CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("en-US");
+    Check(ocrStatus.OcrBackend.DisplayText == "Cloud OCR ready", "Cloud OCR ready in English");
+    Check(defaultOcrStatus.DisplayText == "Standard OCR ready", "Standard OCR ready in English");
+    Check(new OcrBackendStatus().DisplayText == "Coordinate OCR initializing", "OCR initialization in English");
+    Check(failedOcr.DisplayText == "Coordinate OCR unavailable · model missing", "OCR failure reason in English");
+}
+finally
+{
+    CultureInfo.CurrentUICulture = originalUiCulture;
+}
 
 // Memory audit: start the real host through the real service, hold the session open, and sample what it
 // costs. OCR preload is deferred until the application reports ready, so a host started by hand - or sampled
