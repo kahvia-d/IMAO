@@ -18,6 +18,7 @@ Check(!new MapFilterItem(new("qzx_03", "qzx_03", "Chest"), "已更名", "收集�
     "Never apply obsolete names to a renamed marker");
 Check(UiLanguage.Resolve("system", "zh-TW") == "zh-CN" && UiLanguage.Resolve("system", "en-GB") == "en-US" &&
       UiLanguage.Resolve("system", "pt-BR") == "en-US", "System mode selects one of two complete languages");
+var systemTarget = UiLanguage.Resolve("system");
 var scratch = Directory.CreateTempSubdirectory("imao-language-");
 try
 {
@@ -26,7 +27,25 @@ try
     Check(UiLanguage.Resolve(UiLanguage.Read(path), "en-US") == "zh-CN", "Manual choice persists across sessions");
     UiLanguage.Save("en-US", path);
     Check(UiLanguage.Resolve(UiLanguage.Read(path), "zh-CN") == "en-US", "Explicit English overrides Chinese Windows");
+    UiLanguage.Apply("zh-CN");
+    UiLanguage.Initialize(true, message => throw new Exception(message), path);
+    Check(!UiLanguage.English && UiLanguage.RequiresRestart("en-US") && UiLanguage.Preference == "en-US",
+        "The parked shell keeps the active language and remembers a deferred preference");
+    UiLanguage.Initialize(false, message => throw new Exception(message), path);
+    Check(UiLanguage.English && !UiLanguage.RequiresRestart("en-US") &&
+        Environment.GetEnvironmentVariable(UiLanguage.SessionVariable) == "en-US",
+        "A fresh launch ignores the previous session and passes English to CoreHost");
+    UiLanguage.Save("zh-CN", path);
+    UiLanguage.Initialize(true, message => throw new Exception(message), path);
+    Check(UiLanguage.English && UiLanguage.RequiresRestart("zh-CN"), "A resumed English shell keeps its language");
+    UiLanguage.Initialize(false, message => throw new Exception(message), path);
+    Check(!UiLanguage.English && UiLanguage.Read(path) == "zh-CN", "A restart restores the saved Chinese preference");
     UiLanguage.Save("system", path);
+    UiLanguage.Apply(systemTarget == "en-US" ? "zh-CN" : "en-US");
+    Check(UiLanguage.Resolve("system") == systemTarget && UiLanguage.RequiresRestart("system"),
+        "The restart prompt uses the original Windows language even after applying a manual preference");
+    UiLanguage.Apply(systemTarget);
+    Check(!UiLanguage.RequiresRestart("system"), "Matching the current language needs no restart prompt");
     Check(UiLanguage.Read(path) == "system", "System mode clears manual override");
     File.WriteAllText(path, "unsupported");
     var warning = "";
@@ -35,10 +54,17 @@ try
 }
 finally { scratch.Delete(true); }
 UiLanguage.Apply("en-US");
+Check(GameText.Display("龙衔珠") == "Gemberry" && GameText.Display("蚀夜幽兰") == "Erodorchid" &&
+      GameText.Display("暗鬃狼") == "Havoc Dreadmane" && GameText.Display("岩蛛S4型") == "Geospider S4" &&
+      GameText.Display("梦枢天罗") == "Simulacrum Nexus", "Game item, enemy and region names match the English glossary");
 Check(GameText.Display("精密奇藏箱") == "Advanced Supply Chest" && GameText.Display("未收录的活动") == "未收录的活动",
     "Localized names use the supplied catalog with original-text fallback");
 Check(GameText.Guide("可直接采集") is { Length: > 0 } && GameText.Guide("可直接采集，已更改") == null,
     "Guide lookup invalidates translations when upstream text changes");
+Check(GameText.Guide("在标点附近与山顶的小机器人互动后开始挑战")?.Contains("robot", StringComparison.OrdinalIgnoreCase) == true,
+      "The summit challenge keeps the instruction to interact with the robot");
+Check(GameText.Guide("纪闻任务“今夜无人应答”奖励")?.Contains("No Response Tonight", StringComparison.Ordinal) == true,
+      "The reward guide uses the in-game quest name");
 UiLanguage.Apply("zh-CN");
 Check(GameText.Display("精密奇藏箱") == "精密奇藏箱" && GameText.Guide("可直接采集") == null, "Chinese UI preserves original content");
 
