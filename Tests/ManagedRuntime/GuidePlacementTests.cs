@@ -10,6 +10,14 @@ internal static class GuidePlacementTests
     /// </summary>
     public static void Run(Action<bool, string> check)
     {
+        foreach (var (width, height) in new[] { (720, 1600), (4000, 900), (1500, 1500) })
+        {
+            var fit = GuidePlacement.FitInViewport(753.6, 429.2, width, height);
+            check(fit.Width <= 753.6 && fit.Height <= 429.2 && fit.Width > 0 && fit.Height > 0 &&
+                Math.Abs(fit.Width / fit.Height - (double)width / height) < 0.0001 &&
+                (Math.Abs(fit.Width - 753.6) < 0.001 || Math.Abs(fit.Height - 429.2) < 0.001),
+                "portrait, wide and square originals fit the measured DIP viewport at 100% zoom");
+        }
         var work = new RectInt32(0, 0, 1920, 1080);
         var game = new RectInt32(0, 0, 1920, 1080);
         var halfGuide = GuidePlacement.Calculate(game, work, 0.5);

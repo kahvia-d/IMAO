@@ -113,7 +113,7 @@ public:
     }
     void Picture(std::string url,bool original=false) {
         Reset([url=std::move(url),original](Content& content,std::stop_token token,const Publish&) {
-            if (original) return Reply{{},content.Image(url,token)};
+            if (original || !DisplayLanguage::English()) return Reply{{},content.Image(url,token)};
             auto image=content.Preview(url,token);
             return Reply{{},std::move(image.file),true,false,image.preview};
         });
@@ -127,7 +127,8 @@ public:
     void WarmTarget(Json target) {
         Reset([target=std::move(target)](Content& content,std::stop_token token,const Publish&) {
             auto detail=content.Resolve(target,false,token,[](const Detail&){},true);
-            if (!token.stop_requested() && !detail.pictures.empty()) content.Prefetch(detail.pictures.front(),token);
+            if (DisplayLanguage::English() && !token.stop_requested() && !detail.pictures.empty())
+                content.Prefetch(detail.pictures.front(),token);
             return Reply{};
         });
     }
@@ -568,7 +569,7 @@ struct NativeGuide::State {
         // that transfer alive until the foreground worker sees its cached file.
         if (nextUrl!=urls.at(card->page)) nextPhoto.Reset();
         nextUrl.clear();
-        jobs.Picture(urls.at(card->page));
+        jobs.Picture(urls.at(card->page),card->expanded);
     }
     void Act(Action op) {
         if (!Current()) return;
@@ -808,7 +809,7 @@ struct NativeGuide::State {
                 card->Draw();
             } else {
                 card->ShowPhoto(std::move(reply->file),reply->preview);
-                if (!reply->failed && nextUrl.empty() && card->page+1<int(card->detail.pictures.size())) {
+                if (DisplayLanguage::English() && !reply->failed && nextUrl.empty() && card->page+1<int(card->detail.pictures.size())) {
                     nextUrl=card->detail.pictures.at(card->page+1);
                     nextPhoto.Warm(nextUrl);
                 }

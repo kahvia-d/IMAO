@@ -1,4 +1,5 @@
 using IMao_WinUI.Core.Helpers;
+using IMao_WinUI.Core.Updates;
 using IMao_WinUI.Models;
 using System.Collections.Concurrent;
 using System.Net;
@@ -140,7 +141,7 @@ public sealed class MarkerDetailService : IDisposable
     internal async Task<(string Path, bool Preview)> GetPreviewAsync(string url, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (PreviewUri(url) is { } preview && !Cached(ImagePath(new Uri(url))))
+        if (UiLanguage.English && PreviewUri(url) is { } preview && !Cached(ImagePath(new Uri(url))))
         {
             try { return (await LoadPictureAsync(preview, true, token).ConfigureAwait(false), true); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -153,7 +154,7 @@ public sealed class MarkerDetailService : IDisposable
 
     internal async Task PrefetchPreviewAsync(string url, CancellationToken token)
     {
-        if (PreviewUri(url) is { } preview && !Cached(ImagePath(new Uri(url))))
+        if (UiLanguage.English && PreviewUri(url) is { } preview && !Cached(ImagePath(new Uri(url))))
             await LoadPictureAsync(preview, true, token).ConfigureAwait(false);
     }
 

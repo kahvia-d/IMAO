@@ -182,9 +182,16 @@ int wmain(int argc, wchar_t** argv) try {
         waitForDecode();
         Check(viewer.HasPreview() && originals==1,"a decoded preview never eagerly loads the original");
         viewer.action=[&](guide::Action action) {
-            if (action==guide::Action::Original) { ++originals; viewer.ShowPhoto({}); }
+            if (action==guide::Action::Original) {
+                Check(!viewer.DisplayedPhoto(),"no blurry placeholder while waiting for the original");
+                ++originals;
+                viewer.ShowPhoto({});
+            }
         };
         Check(viewer.Expand(true) && originals==2 && viewer.HasPreview(),"failed enlargement retains the preview");
+        Check(bool(viewer.DisplayedPhoto()),"failed enlargement displays the retained preview");
+        viewer.ClearPhoto();
+        Check(!viewer.DisplayedPhoto(),"a different page never inherits a failed page's preview");
     }
     ItemDatas chest;
     chest.nameId="qzx_03"; chest.itemId="1554458354592505856"; chest.layer={912,1,"","0"};

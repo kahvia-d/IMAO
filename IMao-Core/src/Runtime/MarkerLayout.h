@@ -5,9 +5,18 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
+
+// The guide may keep focus while the user browses another marker. Only the
+// read-only part of the marker layer is interactive in this state.
+inline bool GuideMapHit(std::string_view key, bool right, bool planning, bool drawing) {
+    return !right && !planning && !drawing &&
+        (key.starts_with("p:") || key.starts_with("g:") || key == "panel" ||
+         key == "page:previous" || key == "page:next");
+}
 
 struct MarkerLayoutPoint {
     std::string key;

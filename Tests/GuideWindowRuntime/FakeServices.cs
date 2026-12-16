@@ -161,6 +161,8 @@ public sealed class MarkerDetailService
     { Prefetches.Add(url); return Task.CompletedTask; }
     internal async Task<(string Path, bool Preview)> GetPreviewAsync(string url, CancellationToken token)
     {
+        if (!IMao_WinUI.Core.Updates.UiLanguage.English)
+            return (await GetPicturePathAsync(url, token), false);
         var path = await FixtureImageAsync(url);
         return (BrokenPreview == url ? path + ".broken" : path, true);
     }

@@ -203,6 +203,14 @@ Coordinate toolsCursor;
 bool toolsCursorVisible = false;
 
 bool ToolsFocused() { return game && MapToolsBridge::Shared().FocusedHost(game, DrawItemBase::MarkerProfile()); }
+bool GuideBrowsing(HWND foreground = GetForegroundWindow()) {
+    if (!game || !foreground || planningBinding.enabled || handDrawMode || displayedProfile.empty()) return false;
+    const auto guide = DrawItemBase::VisibleGuideWindow();
+    RECT client{};
+    return guide.value("hwnd", std::uint64_t{}) == reinterpret_cast<std::uintptr_t>(foreground) &&
+        guide.value("profileId", "") == displayedProfile && displayedProfile == DrawItemBase::MarkerProfile() &&
+        GameCaptureTarget::Client(game, client);
+}
 bool ToolsCanvasFocused() {
     const auto state = MapToolsBridge::Shared().Read(DrawItemBase::MarkerProfile());
     return state.canvasReady && ToolsFocused() && state.sessionId == planningBinding.toolsSession &&
@@ -580,7 +588,7 @@ bool CoveredByWindow(POINT point) {
     return top && top != game && !(GetWindowLongPtrW(top, GWL_EXSTYLE) & WS_EX_TRANSPARENT);
 }
 
-LRESULT HandleMouseInput(int code, WPARAM message, LPARAM value, bool gameFocused) {
+LRESULT HandleMouseInput(int code, WPARAM message, LPARAM value, bool gameFocused, HWND foreground) {
     const auto& info = *reinterpret_cast<MSLLHOOKSTRUCT*>(value);
     const bool wheel = message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL;
     const bool pressed = message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN;
@@ -594,11 +602,13 @@ LRESULT HandleMouseInput(int code, WPARAM message, LPARAM value, bool gameFocuse
         (message == WM_LBUTTONUP ? leftCapture : rightCapture).cancelled = true;
     }
     const bool focused = gameFocused || ToolsCanvasFocused();
+    const bool guideBrowsing = !focused && (pressed || leftCapture.owned) && GuideBrowsing(foreground);
     if (!focused && !RouteGamepadFocused()) {
         const bool routePointCapture = leftCapture.owned && leftCapture.planning &&
             (leftCapture.target.starts_with("p:") || leftCapture.target.starts_with("g:")) &&
             planningBinding.enabled && planningBinding.valid && planningBinding.presented.Fresh();
-        if (!routePointCapture) leftCapture.cancelled = true;
+        if (!routePointCapture && !(guideBrowsing && GuideMapHit(leftCapture.target, false, leftCapture.planning, handDrawMode)))
+            leftCapture.cancelled = true;
         rightCapture.cancelled = true; CancelGesture();
     }
     if (message == WM_MOUSEMOVE) {
@@ -631,6 +641,14 @@ LRESULT HandleMouseInput(int code, WPARAM message, LPARAM value, bool gameFocuse
     if (down) {
         const bool regionsFresh = mapInteractive && Clock::now() - regionsAt <= std::chrono::milliseconds(100);
         const auto target = Hit(info.pt.x, info.pt.y);
+        if (guideBrowsing && regionsFresh && GuideMapHit(target, right, planningBinding.enabled, handDrawMode)) {
+            *capture = {};
+            capture->owned = true;
+            capture->target = target;
+            capture->profile = displayedProfile;
+            capture->tracker.Down(target, info.pt.x, info.pt.y);
+            return 1;
+        }
         const bool shiftBox = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         const auto tool = shiftBox ? std::string("box") : planningBinding.tool;
         const bool freshPlanningMap = planningBinding.enabled && planningBinding.valid && planningBinding.presented.Fresh();
@@ -757,7 +775,8 @@ LRESULT HandleMouseInput(int code, WPARAM message, LPARAM value, bool gameFocuse
         auto hit = Hit(info.pt.x, info.pt.y);
         if (routePointCapture && hit.empty()) hit = capture->target;
         const auto target = capture->tracker.Up(hit, info.pt.x, info.pt.y);
-        if ((focused || routePointCapture) && (mapInteractive || routePointCapture) && !capture->cancelled && !target.empty() &&
+        const bool guideClick = guideBrowsing && GuideMapHit(target, right, capture->planning, handDrawMode);
+        if ((focused || guideClick || routePointCapture) && (mapInteractive || routePointCapture) && !capture->cancelled && !target.empty() &&
             (routePointCapture || Clock::now() - regionsAt <= std::chrono::milliseconds(100))) {
             if (clicks.size() < 16) clicks.push_back({capture->target, right, info.pt, capture->profile,
                 capture->routeId, capture->routeTarget, capture->scene, capture->generation,
@@ -771,7 +790,8 @@ LRESULT HandleMouseInput(int code, WPARAM message, LPARAM value, bool gameFocuse
 
 LRESULT CALLBACK MouseProcedure(int code, WPARAM message, LPARAM value) {
     if (code < 0) return CallNextHookEx(mouseHook, code, message, value);
-    return HandleMouseInput(code, message, value, DrawItemBase::IsMarkerGameFocused(game));
+    const bool gameFocused = DrawItemBase::IsMarkerGameFocused(game);
+    return HandleMouseInput(code, message, value, gameFocused, gameFocused ? game : GetForegroundWindow());
 }
 
 std::string PointKey(const ItemDatas& point) { return PointIdentityKey(point); }
@@ -1463,8 +1483,15 @@ void DrawMarkerInteraction::BeginFrame() {
     const auto gamepad = RouteGamepadBridge::Shared().Read();
     if (gamepad.active && !RouteGamepadFocused()) CancelRouteGamepad(DisplayLanguage::Choose("输入窗口已失焦，已取消本次操作", "Window lost focus. Action canceled."));
     if (!DrawItemBase::IsMarkerGameFocused(game) && !ToolsFocused()) {
-        leftCapture.cancelled = true; rightCapture.cancelled = true;
-        if (!RouteGamepadFocused()) { clicks.clear(); CancelGesture(); }
+        const bool browsing = GuideBrowsing();
+        if (!browsing || !GuideMapHit(leftCapture.target, false, leftCapture.planning, handDrawMode)) leftCapture.cancelled = true;
+        rightCapture.cancelled = true;
+        if (!RouteGamepadFocused()) {
+            std::erase_if(clicks, [browsing](const Click& click) {
+                return !browsing || click.gamepad || !GuideMapHit(click.target, click.right, click.planning, handDrawMode);
+            });
+            CancelGesture();
+        }
     }
 }
 bool DrawMarkerInteraction::QueueHandPointAtCursor() {
@@ -2175,7 +2202,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
         ScaledText(draw, OverlayUiScale::Part::Hint, text, IM_COL32_WHITE, label.c_str());
     }
     GamepadCursorGeometry::Shared().Publish(std::move(cursorGeometry));
-    mapInteractive = DrawItemBase::IsMarkerGameFocused(gameWindow) || ToolsFocused();
+    mapInteractive = DrawItemBase::IsMarkerGameFocused(gameWindow) || ToolsFocused() || GuideBrowsing();
     regionsAt = now;
     if (!mapInteractive) {
         std::erase_if(clicks, [](const Click& click) { return !click.retainOnFocusLoss; });

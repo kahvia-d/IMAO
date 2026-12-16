@@ -1,4 +1,5 @@
 using IMao_WinUI.Models;
+using IMao_WinUI.Core.Updates;
 using IMao_WinUI.Services;
 using System.Net;
 using System.Net.Http;
@@ -138,6 +139,18 @@ internal static class MarkerDetailTests
             content.Headers.ContentType = new(preview ? "image/webp" : "image/png");
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content, RequestMessage = request });
         }));
+        var previousLanguage = UiLanguage.English ? "en-US" : "zh-CN";
+        UiLanguage.Apply("zh-CN");
+        using (var chinese = new MarkerDetailService(map, Path.Combine(cache, "zh"), transport))
+        {
+            await chinese.PrefetchPreviewAsync(pictureUrl, default);
+            check(media.Count == 0, "Chinese sessions never prefetch a thumbnail");
+            var originalImage = await chinese.GetPreviewAsync(pictureUrl);
+            check(!originalImage.Preview && media.SequenceEqual([pictureUrl]),
+                "Chinese guides request the original without a CDN transform");
+        }
+        media.Clear();
+        UiLanguage.Apply("en-US");
         using var previews = new MarkerDetailService(map, Path.Combine(cache,"preview"), transport);
         var small = await previews.GetPreviewAsync(pictureUrl);
         check(small.Preview && media.SequenceEqual([pictureUrl + transform]), "reading a guide downloads only its preview");
@@ -182,6 +195,7 @@ internal static class MarkerDetailTests
             "navigation warms one guide and one preview, then reuses both caches");
         check(MarkerDetailService.PreviewUri(pictureUrl.Replace("test", new string('a', 8170))) is null,
             "a transformed URL cannot exceed the native URL limit");
+        UiLanguage.Apply(previousLanguage);
     }
 
     private static HttpResponseMessage JsonResponse(string payload) => new(HttpStatusCode.OK)

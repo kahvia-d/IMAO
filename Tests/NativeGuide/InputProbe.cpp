@@ -10,11 +10,11 @@ void CheckMapInput(HWND reader) {
     game=CreateWindowExW(0,L"STATIC",L"Game",WS_POPUP|WS_VISIBLE,bounds.left,bounds.top,
         bounds.right-bounds.left+100,bounds.bottom-bounds.top,nullptr,nullptr,nullptr,nullptr);
     require(game!=nullptr,"test game");
-    auto send=[](WPARAM message,POINT pt,bool focused=true) {
+    auto send=[](WPARAM message,POINT pt,bool focused=true,HWND foreground=nullptr) {
         MSLLHOOKSTRUCT info{};
         info.pt=pt;
         regionsAt=Clock::now();
-        return HandleMouseInput(HC_ACTION,message,reinterpret_cast<LPARAM>(&info),focused);
+        return HandleMouseInput(HC_ACTION,message,reinterpret_cast<LPARAM>(&info),focused,foreground);
     };
     selected="42";
     mapInteractive=true;
@@ -29,6 +29,23 @@ void CheckMapInput(HWND reader) {
         }
     }
     const auto registration=DrawItemBase::VisibleGuideWindow();
+    displayedProfile=DrawItemBase::MarkerProfile();
+    auto browse=[&] {
+        regions={region(outside)};
+        require(GuideBrowsing(reader),"registered guide permits browsing");
+        require(send(WM_LBUTTONDOWN,outside,false,reader)==1 && leftCapture.owned,
+            "first marker press while the guide is foreground must not reach the game");
+        send(WM_MOUSEMOVE,outside,false,reader);
+        require(send(WM_LBUTTONUP,outside,false,reader)==1 && clicks.size()==1 &&
+            clicks.front().target=="p:42" && !clicks.front().right && !clicks.front().planning,
+            "guide focus preserves one complete marker selection");
+        clicks.clear();
+        send(WM_RBUTTONDOWN,outside,false,reader);
+        require(!rightCapture.owned,"guide focus does not authorize a completion write");
+        send(WM_LBUTTONDOWN,outside,false);
+        require(!leftCapture.owned,"unrelated foreground cannot claim a marker");
+    };
+    browse();
     const auto image=CreateWindowExW(WS_EX_TOPMOST,L"STATIC",L"Image",WS_POPUP|WS_VISIBLE,
         outside.x-8,outside.y-8,36,36,nullptr,nullptr,nullptr,nullptr);
     require(image!=nullptr,"test image");
@@ -39,6 +56,7 @@ void CheckMapInput(HWND reader) {
         "picture and reader remain protected together");
     DrawItemBase::SetGuideWindow(reader,registration);
     DestroyWindow(image);
+    browse();
     planningBinding.panel=region(outside);
     send(WM_MOUSEWHEEL,outside);
     send(WM_LBUTTONDOWN,outside);

@@ -1,4 +1,5 @@
 using IMao_WinUI.Core.Helpers;
+using IMao_WinUI.Core.Updates;
 using IMao_WinUI.Views.Controls;
 using IMao_WinUI.Models;
 using IMao_WinUI.Services;
@@ -103,6 +104,7 @@ public sealed class MarkerGuideWindow : Window
     // closes.
     private GuideImageWindow? imageWindow;
     private bool imageVisible;
+    private bool showingThumbnail;
     private RectInt32? lastGameBounds;
     private readonly OverlayScaleHost scaleHost;
     private int scalePercent = 100;
@@ -516,7 +518,7 @@ public sealed class MarkerGuideWindow : Window
         name.Text = string.IsNullOrWhiteSpace(detail.Name) ? UiText.Get("收集物攻略")
             : local || showOriginal ? detail.Name : GameText.Display(detail.Name);
         translation.Visibility = translatedGuide is null ? Visibility.Collapsed : Visibility.Visible;
-        translation.Content = showOriginal ? "Original Chinese · Show English" : "Machine translation · 查看中文原文";
+        translation.Content = showOriginal ? "Show English" : "Show Chinese original";
         description.Text = string.IsNullOrWhiteSpace(detail.Description) ? UiText.Get("该点位暂未提供文字攻略。")
             : showOriginal ? detail.Description : translatedGuide ?? detail.Description;
     }
@@ -575,21 +577,25 @@ public sealed class MarkerGuideWindow : Window
             // Preserve an in-flight prefetch when it becomes the selected page.
             // The detail service serializes downloads sharing the same cache key.
             if (url != nextUrl) CancelNext();
-            var file = await details.GetPreviewAsync(url, token);
+            var file = imageVisible
+                ? (Path: await details.GetPicturePathAsync(url, token), Preview: false)
+                : await details.GetPreviewAsync(url, token);
             BitmapImage bitmap;
-            try { bitmap = await DecodeAsync(file.Path, true, token); }
+            try { bitmap = await DecodeAsync(file.Path, token); }
             catch (Exception ex) when (file.Preview && !token.IsCancellationRequested)
             {
                 // Some Windows installations lack a WebP decoder.
                 System.Diagnostics.Trace.TraceWarning("Guide preview decode failed ({0}).", ex.GetType().Name);
-                bitmap = await DecodeAsync(await details.GetPicturePathAsync(url, token), true, token);
+                file = (await details.GetPicturePathAsync(url, token), false);
+                bitmap = await DecodeAsync(file.Path, token);
             }
             if (token.IsCancellationRequested || IsClosed || !ReferenceEquals(detail, currentDetail) || index != pictureIndex) return;
+            showingThumbnail = file.Preview;
             picture.Source = bitmap;
             SetPictureStatus(string.Empty);
             enlarge.IsEnabled = true;
             CancelNext();
-            if (index + 1 < detail.PictureUrls.Length)
+            if (UiLanguage.English && index + 1 < detail.PictureUrls.Length)
             {
                 nextUrl = detail.PictureUrls[index + 1];
                 nextCancellation = new CancellationTokenSource();
@@ -597,8 +603,8 @@ public sealed class MarkerGuideWindow : Window
             }
             if (imageVisible && imageWindow is { } window)
             {
-                window.SetSource(bitmap);
-                _ = LoadOriginalAsync(url);
+                if (showingThumbnail) _ = LoadOriginalAsync(url);
+                else window.SetSource(bitmap);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -620,7 +626,7 @@ public sealed class MarkerGuideWindow : Window
         catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Guide prefetch failed ({0}).", ex.GetType().Name); }
     }
 
-    private static async Task<BitmapImage> DecodeAsync(string path, bool preview, CancellationToken token)
+    private static async Task<BitmapImage> DecodeAsync(string path, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(path).AsTask(token);
@@ -630,7 +636,6 @@ public sealed class MarkerGuideWindow : Window
         if (width is 0 or > 16384 || height is 0 or > 16384 || (long)width * height > 32L * 1024 * 1024)
             throw new InvalidDataException("Invalid guide image dimensions.");
         var bitmap = new BitmapImage();
-        if (preview && width > 640) bitmap.DecodePixelWidth = 640;
         input.Seek(0);
         await bitmap.SetSourceAsync(input).AsTask(token);
         token.ThrowIfCancellationRequested();
@@ -654,7 +659,7 @@ public sealed class MarkerGuideWindow : Window
         try
         {
             string path = await details.GetPicturePathAsync(url, token);
-            var bitmap = await DecodeAsync(path, false, token);
+            var bitmap = await DecodeAsync(path, token);
             if (token.IsCancellationRequested || !imageVisible) return;
             window.SetSource(bitmap);
             window.SetStatus(string.Empty);
@@ -662,20 +667,23 @@ public sealed class MarkerGuideWindow : Window
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception)
         {
-            if (!token.IsCancellationRequested && imageVisible) window.SetStatus(UiText.Get("图片暂时无法加载，可刷新或在库街区查看"));
+            if (token.IsCancellationRequested || !imageVisible) return;
+            // The preview belongs to this page only. A page change cancels the token.
+            window.SetSource(picture.Source as BitmapImage);
+            window.SetStatus(UiText.Get("图片暂时无法加载，可刷新或在库街区查看"));
         }
     }
 
     private async Task ShowEnlargedAsync()
     {
-        if (picture.Source is not BitmapImage preview || currentDetail is null || imageVisible) return;
+        if (picture.Source is not BitmapImage bitmap || currentDetail is null || imageVisible) return;
         imageWindow ??= CreateImageWindow();
         imageVisible = true;
-        imageWindow.ShowImage(preview,
+        imageWindow.ShowImage(bitmap, showingThumbnail,
             UiText.Format($"攻略图片 · {pictureIndex + 1}/{currentDetail.PictureUrls.Length}"),
-            pictureStatus.Text, lastGameBounds, gamepadMode);
+            lastGameBounds, gamepadMode, layoutDpi);
         if (ImageWindowChanged is { } changed) changed(imageWindow, GuideImageStage.Opened);
-        await LoadOriginalAsync(currentDetail.PictureUrls[pictureIndex]);
+        if (showingThumbnail) await LoadOriginalAsync(currentDetail.PictureUrls[pictureIndex]);
     }
 
     private GuideImageWindow CreateImageWindow()

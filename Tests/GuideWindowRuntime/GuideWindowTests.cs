@@ -1,4 +1,5 @@
 using IMao_WinUI.Models;
+using IMao_WinUI.Core.Updates;
 using IMao_WinUI.Services;
 using IMao_WinUI.Views;
 using Microsoft.UI.Windowing;
@@ -63,13 +64,15 @@ internal static class GuideWindowTests
                 var body = Read<TextBlock>(f.Window!, "description")!;
                 var toggle = Read<HyperlinkButton>(f.Window!, "translation")!;
                 Check(title.Text == "Premium Supply Chest" && body.Text == "Collect it directly." &&
-                    toggle.Visibility == Visibility.Visible && toggle.Content.ToString()!.Contains("Machine translation"),
-                    "English shows the translated text and machine translation notice");
+                    toggle.Visibility == Visibility.Visible && toggle.Content.ToString() == "Show Chinese original",
+                    "English offers the Chinese original");
                 var provider = (IInvokeProvider)new HyperlinkButtonAutomationPeer(toggle).GetPattern(PatternInterface.Invoke);
                 provider.Invoke();
                 await UntilAsync(() => title.Text == "精密奇藏箱" && body.Text == "可直接采集", "show original with one click");
+                Check(toggle.Content.ToString() == "Show English", "The original offers English");
                 provider.Invoke();
                 await UntilAsync(() => body.Text == "Collect it directly.", "show English with one click");
+                Check(toggle.Content.ToString() == "Show Chinese original", "Returning to English restores the original action");
                 await Show("此说明已更新", A);
                 Check(toggle.Visibility == Visibility.Collapsed && body.Text == "此说明已更新", "updated text uses the original");
                 await Show("可直接采集", B with { StopKind = "free", LocalName = "精密奇藏箱" });
@@ -78,7 +81,22 @@ internal static class GuideWindowTests
             }
             finally { CultureInfo.CurrentUICulture = culture; }
         }, log);
-        await CaseAsync("preview remains visible while the original loads", async f =>
+        UiLanguage.Apply("zh-CN");
+        await CaseAsync("Chinese opens the original directly without prefetching thumbnails", async f =>
+        {
+            f.Details.Pictures = ["page-a", "page-b"];
+            await f.Coordinator.ShowAsync(A);
+            await UntilAsync(() => f.Window!.IsPictureAvailable, "original ready");
+            Check(f.Details.Originals.SequenceEqual(["page-a"]) && f.Details.Prefetches.Count == 0,
+                "Chinese skips thumbnails and prefetch");
+            f.Window!.PressKey(GuidePictureKeys.Enter);
+            await UntilAsync(() => f.Window.ImageWindow is { IsPictureVisible: true }, "open full image");
+            Check(ReferenceEquals(Read<Image>(f.Window, "picture")!.Source,
+                Read<Image>(f.Window.ImageWindow!, "picture")!.Source) && f.Details.Originals.Count == 1,
+                "Chinese reuses the full image");
+        }, log);
+        UiLanguage.Apply("en-US");
+        await CaseAsync("English enlarges only the original unless it fails", async f =>
         {
             f.Details.Pictures = ["page-a", "page-b"];
             await f.Coordinator.ShowAsync(A);
@@ -88,11 +106,23 @@ internal static class GuideWindowTests
             f.Window!.PressKey(GuidePictureKeys.Enter);
             await UntilAsync(() => f.Details.Originals.Count == 1, "enlargement starts the original");
             var image = f.Window.ImageWindow!;
-            var preview = Read<Image>(image,"picture")!.Source;
-            Check(preview is not null, "a visible preview bridges the download");
+            var preview = Read<Image>(f.Window, "picture")!.Source;
+            var size = image.AppWindow.Size;
+            Check(preview is not null && Read<Image>(image, "picture")!.Source is null && image.StatusText.Length > 0,
+                "the enlarged frame waits for the full image without stretching a thumbnail");
             pending.SetException(new IOException("offline"));
-            await UntilAsync(() => image.StatusText.Contains("暂时无法加载"), "original download failure is visible");
+            await UntilAsync(() => image.StatusText.Contains("Image unavailable"), "original download failure is visible");
             Check(ReferenceEquals(preview,Read<Image>(image,"picture")!.Source), "a failed original preserves the preview");
+            Check(image.AppWindow.Size.Equals(size), "failure leaves the frame unchanged");
+            image.PressKey(GuidePictureKeys.Escape);
+            f.Details.OriginalReply = null;
+            f.Window.PressKey(GuidePictureKeys.Enter);
+            await UntilAsync(() => image.StatusText.Length == 0 && Read<Image>(image, "picture")!.Source is not null,
+                "retry shows the original");
+            await SettleAsync();
+            Check(image.AppWindow.Size.Equals(size) && image.View.ScrollableWidth <= 1 && image.View.ScrollableHeight <= 1 &&
+                image.View.HorizontalScrollBarVisibility == ScrollBarVisibility.Hidden &&
+                image.View.VerticalScrollBarVisibility == ScrollBarVisibility.Hidden, "the image fits the same frame without scrollbars");
         }, log);
         await CaseAsync("an undecodable preview falls back to the original", async f =>
         {
@@ -102,6 +132,7 @@ internal static class GuideWindowTests
             await UntilAsync(() => f.Window!.IsPictureAvailable, "fallback decoded");
             Check(f.Details.Originals.SequenceEqual(["page-a"]), "decode failure loads one original");
         }, log);
+        UiLanguage.Apply("zh-CN");
         await OverlayScaleAsync(log);
         await CaseAsync("map dismissals require matching visible guide identity", async f =>
         {

@@ -9,6 +9,13 @@ internal static class GuidePlacement
     private const int MinimumWindowWidth = 420;
     private const int MinimumImageHeight = 120;
 
+    internal static (double Width, double Height) FitInViewport(double width, double height, int pixelsX, int pixelsY)
+    {
+        if (width <= 0 || height <= 0 || pixelsX <= 0 || pixelsY <= 0) return (0, 0);
+        var scale = Math.Min(width / pixelsX, height / pixelsY);
+        return (Math.Min(width, pixelsX * scale), Math.Min(height, pixelsY * scale));
+    }
+
     /// <summary>The window frame and the picture box inside it, both in physical screen pixels.</summary>
     internal readonly record struct PictureLayout(RectInt32 Window, int ImageWidth, int ImageHeight);
 
