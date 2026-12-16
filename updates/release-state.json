@@ -1,25 +1,7 @@
 {
   "formatVersion": 1,
   "highestAllocatedSequence": 62,
-  "active": {
-    "previousStableSha256": "0f49721a04017425d6d857d58eed45ebc3b800898f4aa131dec72fcdd90d1527",
-    "status": "publishing",
-    "version": "2026.12.17.1",
-    "artifactDigest": "e140767cd43f0d6044a8af2d6aa46b22ef2376dbf7b54c8f7927ccff3cc6c170",
-    "sourceCommit": "6f9143f4ffc409bc81f859f97ea5e1d91253268f",
-    "artifactId": 17032288244,
-    "tag": "v2026.12.17.1",
-    "previousChannelSequence": 61,
-    "id": "2c95937d44e741ba997da734178c56b6",
-    "sequence": 62,
-    "releaseId": 485256405,
-    "buildRunId": 49864115004,
-    "requestId": "a75718baee3e3667b302fddb66ec061f84c4e4caa34e6fcf5ff2cdb03d6cdd9a",
-    "requestArtifactId": 17033761307,
-    "requestArtifactDigest": "f26c43d40c0dbeeca5ba1051da02ea1b0a458b76ecd6686fbc22eaad00cd3f67",
-    "responseSha256": "75f882fe17c0311af0047931cebd8165bdff6e40d8467425d3b43e6cd12a6a46",
-    "response": "{\r\n  \"formatVersion\": 1,\r\n  \"requestId\": \"a75718baee3e3667b302fddb66ec061f84c4e4caa34e6fcf5ff2cdb03d6cdd9a\",\r\n  \"keyId\": \"wwmap-production-2026\",\r\n  \"catalogSha256\": \"5b802b997a0473a54d84a2db76850f8617c78047613cfff9aeca0b2526d5410d\",\r\n  \"approvalSha256\": \"eb7afb46919288bef15d81bf0f9b5ed427d9edf59f167e58fba72a8990ccc90f\",\r\n  \"catalogSignature\": \"FY1nIB1OQK7ljN7kc5PndrPF0Cc5Nh8GPAid6x3MtJJ1GisuaY8RX\\u002BvYjgQ8TsNQzbT4GhUSqCozacjiQLS/VQ==\",\r\n  \"approvalSignature\": \"ye1W8Ny0r0hxqycKDegLLCQoacHkCwMdEOql6hhOsH8XnvXHmGI\\u002B6ObCO7ODqmoXRGkJakwuUOJo0ZzVw0uoqA==\"\r\n}"
-  },
+  "active": null,
   "completed": [
     {
       "id": "bb3478f2435a4ef0a004c7e11e108b11",
@@ -382,6 +364,23 @@
       "manifestSha256": "0f49721a04017425d6d857d58eed45ebc3b800898f4aa131dec72fcdd90d1527",
       "sourceCommit": "eb76048b00f9b812a1e59485d385299a9cae0fbc",
       "buildRunId": 49758514450
+    },
+    {
+      "requestArtifactDigest": "f26c43d40c0dbeeca5ba1051da02ea1b0a458b76ecd6686fbc22eaad00cd3f67",
+      "manifestSha256": "d118dff9824bfed88abaa113730c4aa60e6bf357a6bd2c318ac9f4b4293b59a2",
+      "requestId": "a75718baee3e3667b302fddb66ec061f84c4e4caa34e6fcf5ff2cdb03d6cdd9a",
+      "buildRunId": 49864115004,
+      "id": "2c95937d44e741ba997da734178c56b6",
+      "sourceCommit": "6f9143f4ffc409bc81f859f97ea5e1d91253268f",
+      "version": "2026.12.17.1",
+      "sequence": 62,
+      "tag": "v2026.12.17.1",
+      "artifactId": 17032288244,
+      "releaseId": 485256405,
+      "requestArtifactId": 17033761307,
+      "artifactDigest": "e140767cd43f0d6044a8af2d6aa46b22ef2376dbf7b54c8f7927ccff3cc6c170",
+      "responseSha256": "75f882fe17c0311af0047931cebd8165bdff6e40d8467425d3b43e6cd12a6a46",
+      "status": "completed"
     }
   ]
 }
