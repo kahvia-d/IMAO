@@ -2,6 +2,10 @@ using IMao_WinUI.Services;
 using System.Text.Json;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Globalization;
+
+// The report fixtures below assert Chinese labels and decimal points.
+CultureInfo.CurrentCulture = CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("zh-CN");
 
 static void Check(bool ok, string name)
 {
@@ -98,6 +102,12 @@ if (OperatingSystem.IsWindows() && Environment.Is64BitProcess)
     var peakDetail = File.ReadAllText(Path.Combine(replay, "report.txt"));
     Check(peakDetail.Contains("偏差 +123 ms") && peakDetail.Contains("搜索树估算 13.0") &&
         peakDetail.Contains("默认堆未提供"), "only the nearest sample from the correct process explains the paired peak");
+    CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("en-US");
+    PerformanceMemoryReport.Write(replay, 1);
+    var englishPeak = File.ReadAllText(Path.Combine(replay, "report.txt"));
+    Check(englishPeak.Contains("Difference +123 ms") && englishPeak.Contains("Estimated world map search tree 13.0") &&
+        englishPeak.Contains("Default heap unavailable"), "English peak report identifies the same sample");
+    CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("zh-CN");
     File.WriteAllLines(replayFile, [Core(18, 10000, 11), Core(17, 7000, 12)]);
     PerformanceMemoryReport.Write(replay, 1);
     Check(File.ReadAllText(Path.Combine(replay, "report.txt")).Contains("无可对齐的核心样本"),
