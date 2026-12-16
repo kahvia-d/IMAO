@@ -401,6 +401,13 @@ int main() {
             auto byKey = BuildMarkerLayout(noPriority, 30);
             Require(byKey[0].anchor.key == "8:aaa", "without a priority the key order still decides");
         }
+        for (const auto* key : {"p:42", "g:42", "page:next", "page:previous", "panel"}) {
+            Require(GuideMapHit(key, false, false, false), "a foreground guide must keep visible marker browsing active");
+            Require(!GuideMapHit(key, true, false, false) && !GuideMapHit(key, false, true, false) &&
+                !GuideMapHit(key, false, false, true), "guide focus cannot authorize completion, planning or drawing");
+        }
+        for (const auto* key : {"", "route:stop", "maptools:open", "route:hand:panel"})
+            Require(!GuideMapHit(key, false, false, false), "guide focus must not claim blank map or tool clicks");
         MarkerClickTracker click;
         click.Down("a", 0, 0); Require(click.Up("a", 1, 1) == "a", "single target click failed");
         click.Down("a", 0, 0); click.Move(30, 0); Require(click.Up("a", 0, 0).empty(), "drag selected a marker");

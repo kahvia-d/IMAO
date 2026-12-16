@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Models;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -41,7 +42,7 @@ public sealed partial class SettingsPage
         finally { restoringOverlayScales = false; }
     }
 
-    private static string ScaleLabel(int percent) => percent == 100 ? "100% · 自动适配" : $"{percent}%";
+    private static string ScaleLabel(int percent) => percent == 100 ? UiText.Get("100% · 自动适配") : $"{percent}%";
 
     private async void OverlayScale_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
@@ -76,7 +77,7 @@ public sealed partial class SettingsPage
                     handNodeScalePercent: Pending("HandNode"),
                     statusBallScalePercent: Pending("StatusBall"));
                 OverlayScaleMessage.Severity = InfoBarSeverity.Warning;
-                OverlayScaleMessage.Message = applied ? "" : "设置状态：" + coreHost.LastFault;
+                OverlayScaleMessage.Message = applied ? "" : UiText.Get("设置状态：") + coreHost.LastFault;
                 OverlayScaleMessage.IsOpen = !applied;
             }
         }

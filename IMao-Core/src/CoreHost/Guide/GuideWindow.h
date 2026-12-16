@@ -7,7 +7,7 @@
 #include <shellapi.h>
 
 namespace guide {
-enum class Action { None, Dismiss, Complete, Skip, Back, Forward, Enlarge, Source, Link, Refresh, Retry, Reset };
+enum class Action { None, Dismiss, Complete, Skip, Back, Forward, Enlarge, Source, Link, Refresh, Retry, Reset, Original, Translate };
 
 // Win32 window lives on the tray thread. It owns no account, position, or route state.
 // An input callback can request closing, but destruction happens after message dispatch.
@@ -26,6 +26,9 @@ class Window {
     std::unique_ptr<Loader> loader;
     Pixels thumb, large;
     fs::path current;
+    bool preview=false;
+    bool photoFailed=false;
+    bool showOriginal=false;
     std::wstring photoStatus;
     ULONGLONG holdStart=0;
     int S(int x) const { return int(std::lround(scale*x)); }
@@ -92,7 +95,7 @@ class Window {
             if (enable) {
                 RECT hit=r;
                 if (op==Action::Enlarge || op==Action::Back || op==Action::Forward ||
-                    op==Action::Link || op==Action::Retry) IntersectRect(&hit,&r,&viewport);
+                    op==Action::Link || op==Action::Retry || op==Action::Translate) IntersectRect(&hit,&r,&viewport);
                 if (!IsRectEmpty(&hit)) buttons.emplace_back(hit,op);
             }
             const bool main=op==Action::Complete && !completed;
@@ -117,27 +120,27 @@ class Window {
             }
         };
         auto photo=[&](RECT box) {
-            const auto& image=expanded && large?large:thumb;
+            const auto& image=DisplayedPhoto();
             if (image) c.Photo(box,image,zoom,panX,panY);
             if (!photoStatus.empty()) {
                 if (!image) c.Label(box,photoStatus,S(14),ink,false,true);
-                if (FAILED(thumb.error) || FAILED(large.error))
-                    control({center-S(48),box.bottom-S(36),center+S(48),box.bottom},L"重新加载",Action::Retry);
+                if (photoFailed || FAILED(thumb.error) || FAILED(large.error))
+                    control({center-S(48),box.bottom-S(36),center+S(48),box.bottom},Choose(L"重新加载",L"Retry"),Action::Retry);
             }
         };
         const int count=int(detail.pictures.size());
         const auto num=std::to_wstring(page+1), total=std::to_wstring(count);
         if (expanded) {
             viewport={a,a+S(42),b,h-a-S(52)};
-            c.Label({a,a,b-S(40),a+S(32)},L"攻略图片 · "+num+L"/"+total,S(17),ink);
+            c.Label({a,a,b-S(40),a+S(32)},Choose(L"攻略图片 · ",L"Guide image · ")+num+L"/"+total,S(17),ink);
             photo(viewport);
-            c.Label({a,h-a-S(42),b,h-a-S(21)},pad?padLabels.Format(L"LT 缩小 · RT 放大 · 右摇杆/方向键平移 · B 返回攻略"):
-                L"滚轮或按钮缩放 · 滚动条平移 · Enter / Esc 关闭大图",S(12),muted);
-            c.Label({a,h-a-S(20),b,h-a},photoStatus,S(12),muted);
+            c.Label({a,h-a-S(42),b,h-a-S(21)},pad?padLabels.Format(Choose(L"LT 缩小 · RT 放大 · 右摇杆/方向键平移 · B 返回攻略",L"LT / RT zoom · Right stick or D-pad to pan · B to return")):
+                Choose(L"滚轮缩放 · 拖动平移 · Enter / Esc 关闭大图",L"Scroll to zoom · Drag to pan · Enter or Esc to close"),S(12),muted);
+            c.Label({a,h-a-S(20),b-S(76),h-a},photoStatus,S(12),muted);
             control({b-S(68),h-a-S(32),b,h-a},std::to_wstring(int(zoom*100))+L"%",Action::Reset);
         } else {
             // Same 20 DIP padding, 12 DIP row spacing and order as MarkerGuideWindow.
-            const auto& title=detail.name.empty()?std::wstring(L"收集物攻略"):detail.name;
+            const auto& title=detail.name.empty()?std::wstring(Choose(L"收集物攻略",L"Marker guide")):DisplayedName();
             int nameHeight=std::clamp(Measure(c.dc,title,b-a-S(40),S(23)),S(32),S(64));
             RECT titleRect{a,a+S(2),b-S(40),a+nameHeight+S(2)};
             Measure(c.dc,title,titleRect.right-a,S(23),&titleRect);
@@ -149,32 +152,33 @@ class Window {
             y-=row-S(32);
             if (!free) {
                 const int mid=y+row/2;
-                control({a,mid-S(16),a+S(96),mid+S(16)},L"在库街区查看",Action::Source,!detail.source.empty(),true);
-                control({b-S(52),mid-S(16),b,mid+S(16)},L"刷新",Action::Refresh,!loading);
+                control({a,mid-S(16),a+S(96),mid+S(16)},Choose(L"在库街区查看",L"KuroBBS"),Action::Source,!detail.source.empty(),true);
+                control({b-S(52),mid-S(16),b,mid+S(16)},Choose(L"刷新",L"Reload"),Action::Refresh,!loading);
             }
             RECT statusBox{free?a:b-S(60)-statusWidth,y+(row-statusHeight)/2,free?b:b-S(60),y+row};
             Canvas::DrawLabel(c.dc,statusBox,detail.status,S(12),RGB(145,157,176),false,
                 DT_NOPREFIX|DT_WORDBREAK|(free?DT_LEFT:DT_RIGHT));
             y-=S(50);
             if (skip) {
-                control({a,y,b,y+S(32)},L"跳过",Action::Skip);
+                control({a,y,b,y+S(32)},Choose(L"跳过",L"Skip"),Action::Skip);
                 if (holdStart) c.Box({a,y-S(5),a+int((b-a)*std::min(1.,(GetTickCount64()-holdStart)/600.)),y},accent);
                 y-=S(40);
             }
-            control({a,y,b,y+S(42)},completed?L"已完成 · 撤销标记":L"标记完成",Action::Complete);
+            control({a,y,b,y+S(42)},completed?Choose(L"已完成 · 撤销标记",L"Done · Undo"):Choose(L"标记完成",L"Mark as done"),Action::Complete);
             if (pad) {
                 y-=S(49);
-                c.Label({a,y,b,y+S(20)},padLabels.Format(assistant?L"B 返回点位列表 · X 放大图片 · LB/RB 翻图":L"LS 切换聚焦 · B 回到游戏 · X 放大图片 · LB/RB 翻图"),S(12),muted);
-                std::wstring actions=assistant?L"长按 A 完成／取消完成 · Y 路线":L"LB+X 收起 · 长按 A 完成／取消 · Y 路线";
-                if (skip) actions+=L" · 长按 Y 跳过";
+                c.Label({a,y,b,y+S(20)},padLabels.Format(assistant?Choose(L"B 返回点位列表 · X 放大图片 · LB/RB 翻图",L"B list · X enlarge · LB / RB images"):Choose(L"LS 切换聚焦 · B 回到游戏 · X 放大图片 · LB/RB 翻图",L"LS focus · B game · X enlarge · LB / RB images")),S(12),muted);
+                std::wstring actions=assistant?Choose(L"长按 A 完成／取消完成 · Y 路线",L"Hold A to mark or undo · Y route"):Choose(L"LB+X 收起 · 长按 A 完成／取消 · Y 路线",L"LB+X close · Hold A mark / undo · Y route");
+                if (skip) actions+=Choose(L" · 长按 Y 跳过",L" · Hold Y skip");
                 c.Label({a,y+S(20),b,y+S(40)},padLabels.Format(actions),S(12),muted);
                 if (padProgress>0) c.Box({a,y-S(4),a+int((b-a)*padProgress),y},accent);
             }
             viewport={a,a+nameHeight+S(35),b,y-S(12)};
-            const auto& text=detail.description;
+            const auto& text=DisplayedText();
             int body=Measure(c.dc,text,b-a,S(15));
             line=S(20);
-            const auto extent=body+(count?S(304):0)+(detail.link.empty()?0:S(48));
+            const int translationHeight=detail.translatedText.empty()?0:S(36);
+            const auto extent=translationHeight+body+(count?S(304):0)+(detail.link.empty()?0:S(48));
             const int view=viewport.bottom-viewport.top;
             if (view<line) throw std::runtime_error("guide viewport");
             limit=std::max(0,extent-view);
@@ -182,6 +186,11 @@ class Window {
             int savedDc=SaveDC(c.dc);
             IntersectClipRect(c.dc,a,viewport.top,b,viewport.bottom);
             y=viewport.top-scroll;
+            if (translationHeight) {
+                control({a,y,b,y+S(30)},showOriginal?L"Show English":L"Show Chinese original",
+                    Action::Translate,true,true);
+                y+=translationHeight;
+            }
             RECT paragraph{a,y,b,y+body};
             Measure(c.dc,text,b-a,S(15),&paragraph);
             y+=body+S(16);
@@ -205,10 +214,10 @@ class Window {
                 c.Label({a+S(12),mid-S(18),center-S(76),mid+S(18)},pad?padLabels.Format(L"LB / RB"):
                     Wide(RuntimeHotkeys::Label(keys.guidePreviousImageKey)+" / "+RuntimeHotkeys::Label(keys.guideNextImageKey)),
                     S(11),RGB(151,163,182));
-                control({b-S(76),mid-S(18),b-S(4),mid+S(18)},L"放大图片",Action::Enlarge,!!thumb,true);
+                control({b-S(76),mid-S(18),b-S(4),mid+S(18)},Choose(L"放大图片",L"Enlarge"),Action::Enlarge,!!thumb,true);
                 y=gallery.bottom+S(16);
             }
-            if (!detail.link.empty()) control({a,y,a+S(114),y+S(32)},L"打开攻略链接",Action::Link,true,true);
+            if (!detail.link.empty()) control({a,y,a+S(114),y+S(32)},Choose(L"打开攻略链接",L"Open guide"),Action::Link,true,true);
             RestoreDC(c.dc,savedDc);
             bar={};
             if (limit) {
@@ -249,13 +258,16 @@ class Window {
         case ImageReady:
             if (!loader) return 0;
             if (auto pixels=loader->Take(wp)) {
-                if (bool(lp)!=expanded) return 0;
-                auto& target=expanded ? large : thumb;
+                if (!preview && bool(lp)!=expanded) return 0;
+                auto& target=lp ? large : thumb;
                 target=std::move(*pixels);
-                if (target) {
+                photoFailed=!target && !preview;
+                if (preview && (!target || expanded)) {
+                    if (!target) Note("preview-decode-failed");
+                    action(Action::Original);
+                } else if (target) {
                     photoStatus.clear();
-                    if (expanded) Position(true);
-                } else { Note("photo-decode-failed"); photoStatus=L"图片无法显示，可在库街区查看"; }
+                } else { Note("photo-decode-failed"); photoStatus=Choose(L"图片无法显示，可在库街区查看",L"View this image on KuroBBS."); }
                 Draw();
             }
             return 0;
@@ -332,7 +344,7 @@ public:
         wc.lpfnWndProc=Procedure;
         wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         if (!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) throw std::runtime_error("guide class");
-        hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,L"收集物攻略 · IMao",
+        hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,Choose(L"收集物攻略 · IMao",L"Marker guide · IMao"),
             WS_POPUP,0,0,1,1,nullptr,nullptr,wc.hInstance,nullptr);
         if (!hwnd) throw std::runtime_error("guide window");
         SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(this));
@@ -358,17 +370,35 @@ public:
             if (!SetTimer(hwnd,holdTimer,30,nullptr)) throw std::runtime_error("guide timer");
         } else if (!down && holdStart) { KillTimer(hwnd,holdTimer); holdStart=0; Draw(); }
     }
-    void ClearPhoto() {
-        if (loader) loader->Cancel();
-        current.clear(); large={}; thumb={}; ResetZoom();
-        photoStatus=detail.pictures.empty()?L"":L"正在加载图片…";
+    bool HasPreview() const { return bool(thumb); }
+    // A successful load never flashes the thumbnail in the enlarged frame.
+    const Pixels& DisplayedPhoto() const { return expanded && !photoFailed ? large : thumb; }
+    const std::wstring& DisplayedName() const {
+        return showOriginal || detail.translatedName.empty()?detail.name:detail.translatedName;
+    }
+    const std::wstring& DisplayedText() const {
+        return showOriginal || detail.translatedText.empty()?detail.description:detail.translatedText;
+    }
+    void ToggleTranslation() {
+        if (detail.translatedText.empty() || expanded) return;
+        showOriginal=!showOriginal;
+        scroll=0;
         Draw();
     }
-    void ShowPhoto(fs::path file) {
+    void ClearPhoto() {
+        if (loader) loader->Cancel();
+        current.clear(); preview=false; photoFailed=false; large={}; thumb={}; ResetZoom();
+        photoStatus=detail.pictures.empty()?L"":Choose(L"正在加载图片…",L"Loading image…");
+        Draw();
+    }
+    void ShowPhoto(fs::path file, bool isPreview=false) {
+        photoFailed=file.empty();
+        if (file.empty()) { photoStatus=Choose(L"图片暂时无法加载，可刷新或在库街区查看",L"Image unavailable. Reload or open KuroBBS."); Draw(); return; }
         current=std::move(file);
-        if (current.empty()) { photoStatus=L"图片暂时无法加载，可刷新或在库街区查看"; Draw(); return; }
+        preview=isPreview;
         if (!loader) loader=std::make_unique<Loader>(hwnd);
-        loader->Load(current,expanded?4096:UINT(S(400)),expanded?2880:UINT(S(240)),expanded);
+        const bool full=expanded && !preview;
+        loader->Load(current,full?4096:UINT(S(400)),full?2880:UINT(S(240)),full);
         Draw();
     }
     bool Expand(bool open) {
@@ -376,14 +406,18 @@ public:
         Hold(false);
         if (open) GetWindowRect(hwnd,&saved);
         expanded=open;
+        photoFailed=false;
         ResetZoom();
         large={};
         Position(open);
         if (loader) loader->Cancel();
-        if (open || !thumb) {
-            if (!current.empty()) ShowPhoto(current);
+        if (open) photoStatus=Choose(L"正在加载图片…",L"Loading image…");
+        if (open && preview) {
+            action(Action::Original);
+        } else if (open || !thumb) {
+            if (!current.empty()) ShowPhoto(current,preview);
         } else photoStatus.clear();
-        SetWindowTextW(hwnd,open?L"攻略图片 · IMao":L"收集物攻略 · IMao");
+        SetWindowTextW(hwnd,open?Choose(L"攻略图片 · IMao",L"Guide image · IMao"):Choose(L"收集物攻略 · IMao",L"Marker guide · IMao"));
         Draw();
         return true;
     }

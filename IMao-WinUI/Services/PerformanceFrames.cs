@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using System.Diagnostics;
 using System.Globalization;
@@ -33,12 +34,12 @@ internal sealed class PerformanceFrames(int pid)
         if (string.IsNullOrWhiteSpace(line)) return;
         if (line.Contains("access denied", StringComparison.OrdinalIgnoreCase))
         {
-            Fail("没有权限启动 PresentMon 跟踪会话");
+            Fail(UiText.Get("没有权限启动 PresentMon 跟踪会话"));
             return;
         }
         if (line.StartsWith("error:", StringComparison.OrdinalIgnoreCase))
         {
-            Fail("PresentMon 报告采集错误");
+            Fail(UiText.Get("PresentMon 报告采集错误"));
             return;
         }
         if (!line.Contains(',')) return;
@@ -58,14 +59,14 @@ internal sealed class PerformanceFrames(int pid)
                 if (process < 0 || swap < 0 || dropped < 0 || displayed < 0)
                 {
                     process = -1;
-                    problem = "PresentMon 缺少显示帧间隔列";
+                    problem = UiText.Get("PresentMon 缺少显示帧间隔列");
                 }
                 return;
             }
             if (process < 0 || columns.Length <= last || !int.TryParse(columns[process], out var id) || id != pid ||
                 columns[dropped] != "0" || !double.TryParse(columns[displayed], NumberStyles.Float,
                     CultureInfo.InvariantCulture, out var ms) || !double.IsFinite(ms) || ms <= 0 || ms > 60000) return;
-            if (queued >= 8192) { problem = "帧缓存已满，部分数据缺失"; return; }
+            if (queued >= 8192) { problem = UiText.Get("帧缓存已满，部分数据缺失"); return; }
             if (!chains.TryGetValue(columns[swap], out var intervals)) chains[columns[swap]] = intervals = new();
             // PresentMon can deliver several seconds in one batch. In v1 QPCTime
             // marks Present, so add its own latency to recover the display time.
@@ -159,8 +160,8 @@ internal sealed class PerformanceTrace(TextWriter? raw = null) : IAsyncDisposabl
     private Task? output, errors;
     public int? Pid { get; private set; }
     public PerformanceFrames? Frames { get; private set; }
-    public string Status => Frames is null ? "等待本地游戏" : Frames.Problem.Length > 0 ? Frames.Problem :
-        Frames.Total.Count > 0 ? "已采集显示帧" : "没有前台显示帧";
+    public string Status => Frames is null ? UiText.Get("等待本地游戏") : Frames.Problem.Length > 0 ? Frames.Problem :
+        Frames.Total.Count > 0 ? UiText.Get("已采集显示帧") : UiText.Get("没有前台显示帧");
 
     private ProcessStartInfo Command(params string[] arguments)
     {
@@ -181,11 +182,11 @@ internal sealed class PerformanceTrace(TextWriter? raw = null) : IAsyncDisposabl
         {
             var file = Path.Combine(root, "Components", Tool);
             if (!File.Exists(file)) file = Path.Combine(AppContext.BaseDirectory, Tool);
-            if (!File.Exists(file)) { Frames.Fail("缺少可选的 PresentMon 2.5.1 组件"); return; }
+            if (!File.Exists(file)) { Frames.Fail(UiText.Get("缺少可选的 PresentMon 2.5.1 组件")); return; }
             verified = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (Convert.ToHexString(SHA256.HashData(verified)) != Digest)
             {
-                Frames.Fail("PresentMon 文件校验失败，未启动");
+                Frames.Fail(UiText.Get("PresentMon 文件校验失败，未启动"));
                 return;
             }
             var info = Command("--session_name", name, "--process_id", pid.ToString(CultureInfo.InvariantCulture),
@@ -200,7 +201,7 @@ internal sealed class PerformanceTrace(TextWriter? raw = null) : IAsyncDisposabl
             output = DrainAsync(child.StandardOutput);
             errors = DrainAsync(child.StandardError);
         }
-        catch (Exception e) { Frames.Fail($"帧率组件启动失败（{e.GetType().Name}）"); }
+        catch (Exception e) { Frames.Fail(UiText.Format($"帧率组件启动失败（{e.GetType().Name}）")); }
     }
 
     private async Task DrainAsync(StreamReader reader)
@@ -209,13 +210,13 @@ internal sealed class PerformanceTrace(TextWriter? raw = null) : IAsyncDisposabl
         {
             while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line) Frames!.Read(line);
         }
-        catch (Exception e) { Frames!.Fail($"帧率数据流中断（{e.GetType().Name}）"); }
+        catch (Exception e) { Frames!.Fail(UiText.Format($"帧率数据流中断（{e.GetType().Name}）")); }
     }
 
     public FrameStats Sample(int? pid, bool focused)
     {
-        if (child?.HasExited == true && Frames!.Problem.Length == 0) Frames.Fail("帧率组件已退出，数据可能不完整");
-        if (pid != Pid && Pid.HasValue) Frames!.Fail("游戏已退出或切换，需重新开始帧率采集");
+        if (child?.HasExited == true && Frames!.Problem.Length == 0) Frames.Fail(UiText.Get("帧率组件已退出，数据可能不完整"));
+        if (pid != Pid && Pid.HasValue) Frames!.Fail(UiText.Get("游戏已退出或切换，需重新开始帧率采集"));
         return Frames?.Take(focused && pid == Pid, raw) ?? default;
     }
 
@@ -235,8 +236,8 @@ internal sealed class PerformanceTrace(TextWriter? raw = null) : IAsyncDisposabl
         }
         catch (Exception e)
         {
-            Frames?.Fail($"帧率组件结束异常（{e.GetType().Name}）");
-            try { if (child?.HasExited == false) child.Kill(); } catch (Exception) { Frames?.Fail("帧率组件退出失败"); }
+            Frames?.Fail(UiText.Format($"帧率组件结束异常（{e.GetType().Name}）"));
+            try { if (child?.HasExited == false) child.Kill(); } catch (Exception) { Frames?.Fail(UiText.Get("帧率组件退出失败")); }
         }
         finally
         {

@@ -46,7 +46,7 @@ bool IsGuideRequest(const Json& event) {
 struct Reply {
     std::optional<Detail> detail;
     fs::path file;
-    bool final=true, failed=false;
+    bool final=true, failed=false, preview=false;
 };
 class ContentJobs {
     using Publish=std::function<void(Reply)>;
@@ -111,9 +111,25 @@ public:
             return Reply{content.Resolve(point,refresh,token,[&](const Detail& d) { publish({d,{},false}); })};
         });
     }
-    void Picture(std::string url) {
+    void Picture(std::string url,bool original=false) {
+        Reset([url=std::move(url),original](Content& content,std::stop_token token,const Publish&) {
+            if (original || !DisplayLanguage::English()) return Reply{{},content.Image(url,token)};
+            auto image=content.Preview(url,token);
+            return Reply{{},std::move(image.file),true,false,image.preview};
+        });
+    }
+    void Warm(std::string url) {
         Reset([url=std::move(url)](Content& content,std::stop_token token,const Publish&) {
-            return Reply{{},content.Image(url,token)};
+            content.Prefetch(url,token);
+            return Reply{};
+        });
+    }
+    void WarmTarget(Json target) {
+        Reset([target=std::move(target)](Content& content,std::stop_token token,const Publish&) {
+            auto detail=content.Resolve(target,false,token,[](const Detail&){},true);
+            if (DisplayLanguage::English() && !token.stop_requested() && !detail.pictures.empty())
+                content.Prefetch(detail.pictures.front(),token);
+            return Reply{};
         });
     }
     std::optional<Reply> Take() {
@@ -138,7 +154,11 @@ struct NativeGuide::State {
     std::mutex mutex;
     std::deque<Json> queue;
     bool suspended=false;
-    ContentJobs jobs;
+    ContentJobs jobs, nextPhoto, targetPhoto;
+    std::string nextUrl;
+    uint64_t warmAt=0;
+    std::optional<uint64_t> warmRevision;
+    std::string warmKey;
     std::unique_ptr<Window> card;
     std::unique_ptr<GameChoices> list;
     std::function<Json(const Json&)> targets;
@@ -154,7 +174,7 @@ struct NativeGuide::State {
     DWORD gamePid=0;
     bool closing=false, playStation=false;
     State(HWND owner,Fallback f,std::function<Json()> c):
-        owner(owner),fallback(std::move(f)),context(std::move(c)),jobs(owner) {}
+        owner(owner),fallback(std::move(f)),context(std::move(c)),jobs(owner),nextPhoto(owner),targetPhoto(owner) {}
 
     bool LiveGame() const {
         DWORD pid=0;
@@ -232,7 +252,7 @@ struct NativeGuide::State {
             if (fg==done.source) Focus(card->hwnd,fg);
             DropList();
         }
-        Notification::AddError(NotificationDatas("未能切回游戏，已保留攻略。可按左摇杆重试。",4));
+        Notification::AddError(NotificationDatas(Choose("未能切回游戏，已保留攻略。可按左摇杆重试。","The guide is still open. Press the left stick to return to the game."),4));
     }
     void Close(bool restore=true) {
         if (restore && returning) { returning->action=Return::Close; closing=false; return; }
@@ -245,6 +265,7 @@ struct NativeGuide::State {
         DropList();
         if (!card) return;
         jobs.Reset();
+        nextPhoto.Reset();
         DrawItemBase::SetGuideWindow(nullptr);
         card.reset();
         point=nullptr; route=nullptr; closing=false;
@@ -265,6 +286,7 @@ struct NativeGuide::State {
             detailReturn=point;
         } else detailReturn=nullptr;
         jobs.Reset();
+        nextPhoto.Reset();
         ShowWindow(list->window.hwnd,SW_SHOWNOACTIVATE);
         list->Register();
         Focus(list->window.hwnd,card->hwnd);
@@ -370,8 +392,8 @@ struct NativeGuide::State {
         card->free=Text(point,"stopKind")=="free";
         card->pad=pad;
         card->padLabels.playStation=playStation;
-        card->detail.description=L"正在读取点位说明…";
-        card->detail.status=L"正在加载";
+        card->detail.description=Choose(L"正在读取点位说明…",L"Reading marker details…");
+        card->detail.status=Choose(L"正在加载",L"Loading…");
         card->loading=true;
         card->Show(bounds);
         Register();
@@ -420,7 +442,7 @@ struct NativeGuide::State {
         if (focus.current()!=h) {
             DropList();
             Note("native-choices-focus-denied");
-            Notification::AddError(NotificationDatas("点位列表未能取得焦点，请切回游戏重试。",4));
+            Notification::AddError(NotificationDatas(Choose("点位列表未能取得焦点，请切回游戏重试。","Could not focus the marker list. Return to the game and try again."),4));
             return;
         }
         ++interaction;
@@ -456,7 +478,7 @@ struct NativeGuide::State {
         } catch (...) {
             if (!Listing()) throw;
             list->StopRetry();
-            panel.Notice(L"画面或点位已变化，操作未确认。请返回游戏重新选择。");
+            panel.Notice(Choose(L"画面或点位已变化，操作未确认。请返回游戏重新选择。",L"The view or marker changed. Return to the game and select again."));
             panel.Draw();
             Note("native-choices-command-rejected");
         }
@@ -472,7 +494,7 @@ struct NativeGuide::State {
             auto reply=DrawItemOnMinMap::HandlePlayerNearbyAction(true,false,0,false);
             if (reply.contains("selection") && Text(reply,"profileId")==Text(event,"profileId")) {
                 if (type=="markerCandidates" && !Same(reply.at("selection"),event.at("candidates").front())) {
-                    DrawItemBase::NotifyNearby("附近点位或位置已变化，请重新操作。","guide-single-changed");
+                    DrawItemBase::NotifyNearby(Choose("附近点位或位置已变化，请重新操作。","Nearby markers or your position changed. Please try again."),"guide-single-changed");
                     return;
                 }
                 Open(reply.at("selection"),pad);
@@ -482,17 +504,17 @@ struct NativeGuide::State {
             // teleport. A stale single choice must never reopen in another UI
             // as a different point, nor silently become a route target.
             if (Text(reply,"outcome")=="position-unavailable") {
-                DrawItemBase::NotifyNearby("当前位置暂不可用，请等小地图定位恢复后重试。","position-unavailable");
+                DrawItemBase::NotifyNearby(Choose("当前位置暂不可用，请等小地图定位恢复后重试。","Wait for minimap tracking to resume and try again."),"position-unavailable");
                 return;
             }
             if (reply.empty()) return; // ResolveNearbyGuide already notified a rejected single.
             if (type=="markerCandidates") {
-                DrawItemBase::NotifyNearby("附近点位或位置已变化，请重新操作。","guide-single-changed");
+                DrawItemBase::NotifyNearby(Choose("附近点位或位置已变化，请重新操作。","Nearby markers or your position changed. Please try again."),"guide-single-changed");
                 return;
             }
             if (IsChoice(reply)) { Choices(reply); return; }
             if (Text(reply,"outcome")!="guide-empty") {
-                DrawItemBase::NotifyNearby("附近点位暂不可用，请重新操作。","guide-unavailable");
+                DrawItemBase::NotifyNearby(Choose("附近点位暂不可用，请重新操作。","Nearby markers are unavailable. Please try again."),"guide-unavailable");
                 return;
             }
         }
@@ -503,11 +525,11 @@ struct NativeGuide::State {
                  RuntimeStatus::Snapshot().coreState=="running") {
             // Keyboard: verified guide-empty above. Controller: the foreground
             // shortcut comes from the core's empty-range route fallback.
-            Notification::AddError(NotificationDatas("附近没有未完成点位，也没有正在导航的路线目标。",4));
+            Notification::AddError(NotificationDatas(Choose("附近没有未完成点位，也没有正在导航的路线目标。","No unfinished markers nearby or active route target."),4));
             StructuredLogger::Record("info","guide","native-empty-route",pad?"gamepad":"desktop");
         } else {
             Note("native-route-unavailable");
-            Notification::AddError(NotificationDatas("暂时无法确认路线目标，请稍后重试。",4));
+            Notification::AddError(NotificationDatas(Choose("暂时无法确认路线目标，请稍后重试。","Could not verify the route target. Please try again."),4));
         }
     }
     void Save(bool value) {
@@ -521,36 +543,50 @@ struct NativeGuide::State {
             auto result=DrawItemBase::HandleMarkerCommand(cmd);
             Need(result.value("accepted",false));
             card->completed=value;
-            card->detail.status=value?L"已标记完成":L"已撤销完成";
+            card->detail.status=value?Choose(L"已标记完成",L"Marked as done"):Choose(L"已撤销完成",L"Marked as incomplete");
             if (value) closing=true;
-        } catch (...) { Note("native-completion-rejected"); card->detail.status=L"完成状态未保存，请重试"; }
+        } catch (...) { Note("native-completion-rejected"); card->detail.status=Choose(L"完成状态未保存，请重试",L"Could not save. Please try again."); }
         card->Draw();
     }
     void Skip() {
         if (!Current() || !card->skip || card->expanded || !Focused()) return;
         const auto approved=route;
         UpdateRoute();
-        if (route.is_null() || route!=approved) { card->detail.status=L"目标已变化，请重新操作"; card->Draw(); return; }
+        if (route.is_null() || route!=approved) { card->detail.status=Choose(L"目标已变化，请重新操作",L"The target changed. Try again."); card->Draw(); return; }
         const auto id=Text(point,"stateId")+":"+
             (card->free ? "free-route:"+Text(point,"routeId")+":" : "")+Text(point,"pointId");
         auto result=RoutePlanningService::Command({{"action","skip"},{"profileId",point.at("profileId")},
             {"routeId",route.at("routeId")},{"key",id},{"expectedRevision",route.at("revision")}});
         if (result.value("accepted",false)) closing=true;
-        else { Note("native-skip-rejected"); card->detail.status=L"跳过未成功，请重试"; card->Draw(); }
+        else { Note("native-skip-rejected"); card->detail.status=Choose(L"跳过未成功，请重试",L"Could not skip. Try again."); card->Draw(); }
     }
     void Photo() {
         card->ClearPhoto();
         ++interaction;
-        if (card->page<int(card->detail.pictures.size())) jobs.Picture(card->detail.pictures.at(card->page));
+        const auto& urls=card->detail.pictures;
+        if (card->page>=int(urls.size())) { nextPhoto.Reset(); nextUrl.clear(); return; }
+        // A page turn promotes the prefetch to a foreground request. Leave
+        // that transfer alive until the foreground worker sees its cached file.
+        if (nextUrl!=urls.at(card->page)) nextPhoto.Reset();
+        nextUrl.clear();
+        jobs.Picture(urls.at(card->page),card->expanded);
     }
     void Act(Action op) {
         if (!Current()) return;
         switch (op) {
+        case Action::Translate: card->ToggleTranslation(); break;
         case Action::Dismiss:
-            if (card->expanded) { card->Expand(false); Register(); }
+            if (card->expanded) {
+                if (card->HasPreview() && !card->loading) jobs.Reset();
+                card->Expand(false); Register();
+            }
             else closing=true;
             break;
         case Action::Enlarge: if (card->Expand(true)) Register(); break;
+        case Action::Original:
+            if (!card->loading && card->page<int(card->detail.pictures.size()))
+                jobs.Picture(card->detail.pictures.at(card->page),true);
+            break;
         case Action::Back: case Action::Forward: {
             int n=card->page+(op==Action::Back?-1:1);
             if (n>=0 && n<int(card->detail.pictures.size()) && !card->loading) { card->page=n; Photo(); }
@@ -563,7 +599,7 @@ struct NativeGuide::State {
         case Action::Refresh:
             if (!card->free && !card->loading) {
                 card->loading=true;
-                card->detail.status=L"正在刷新攻略…";
+                card->detail.status=Choose(L"正在刷新攻略…",L"Refreshing guide…");
                 card->Draw();
                 jobs.Load(point,true);
             }
@@ -572,7 +608,7 @@ struct NativeGuide::State {
             const auto url=op==Action::Source?card->detail.source:card->detail.link;
             if (Https(url,false) && reinterpret_cast<INT_PTR>(ShellExecuteW(card->hwnd,L"open",Wide(url).c_str(),
                     nullptr,nullptr,SW_SHOWNORMAL))<=32) {
-                card->detail.status=L"无法打开链接，请稍后重试"; card->Draw();
+                card->detail.status=Choose(L"无法打开链接，请稍后重试",L"Could not open the link. Try again."); card->Draw();
             }
             break;
         }
@@ -629,7 +665,7 @@ struct NativeGuide::State {
             if (!Guiding(target) || Text(target,"profileId")!=Text(event,"profileId") ||
                 Text(target,"routeId")!=Text(event,"routeId") || target.at("revision")!=event.at("revision") ||
                 current.at("gameHwnd")!=event.at("gameHwnd") || Handle(focus.current())!=event.at("gameHwnd")) {
-                Notification::AddError(NotificationDatas("路线目标已变化，请重新选择。",4));
+                Notification::AddError(NotificationDatas(Choose("路线目标已变化，请重新选择。","The route target changed. Select again."),4));
                 return;
             }
             const auto& p=target.at("selection");
@@ -641,7 +677,11 @@ struct NativeGuide::State {
         if (IsChoice(event)) { Choices(event); return; }
         if (list) {
             const auto kind=Text(event,"type");
-            if (kind=="markerProfileChanged" || (kind=="markerSelectionCleared" && !list->assistant && !card)) { Close(false); return; }
+            if (kind=="markerProfileChanged" || (kind=="markerSelectionCleared" && !list->assistant && !card &&
+                Text(event,"reason")=="candidates-invalidated" && Text(event,"profileId")==Text(list->request,"profileId") &&
+                event.contains("selectionRevision") && event.at("selectionRevision")==list->request.at("selectionRevision"))) {
+                Close(false); return;
+            }
             if (kind=="serviceGuide" && Listing()) {
                 if (list->pad && interaction==event.value("token",uint64_t{}) && focus.current()==list->window.hwnd &&
                     Text(event,"profileId")==Text(list->request,"profileId") && Handle(game)==event.at("gameHwnd")) {
@@ -656,7 +696,17 @@ struct NativeGuide::State {
         if (IsGuideRequest(event)) { Request(event); return; }
         if (!card || closing) return;
         const auto type=Text(event,"type");
-        if (type=="markerProfileChanged" || (type=="markerSelectionCleared" && !card->pad)) { Close(); return; }
+        if (type=="markerProfileChanged") { Close(); return; }
+        if (type=="markerSelectionCleared") {
+            const auto reason=Text(event,"reason");
+            if (card->pad || (reason!="map-blank" && reason!="map-wheel" && reason!="map-exit" && reason!="escape")) return;
+            const auto id=event.value("mapSelectionId",uint64_t{});
+            if (id ? id==point.value("mapSelectionId",uint64_t{}) :
+                reason!="map-exit" && Same(event,point) && Text(event,"profileId")==Text(point,"profileId") &&
+                event.value("hwnd",uint64_t{})==Handle(card->hwnd) && event.value("selectionGeneration",uint64_t{})==generation)
+                Close();
+            return;
+        }
         if (!Current() || Text(event,"profileId")!=Text(point,"profileId")) return;
         if (type=="serviceGuide") { Pad(event); return; }
         if (type.ends_with("CompletionChanged")) {
@@ -699,7 +749,38 @@ struct NativeGuide::State {
             else if (event.at("key")==VK_RETURN) Act(Action::Enlarge);
         }
     }
+    void StopPrefetch() {
+        targetPhoto.Reset();
+        warmRevision.reset();
+        warmKey.clear();
+    }
+    void WarmNavigation() {
+        if (GetTickCount64()<warmAt) return;
+        warmAt=GetTickCount64()+500;
+        if (suspended || RuntimeStatus::Snapshot().coreState!="running") {
+            if (warmRevision) StopPrefetch();
+            return;
+        }
+        const auto revision=RoutePlanningService::GuideRevision();
+        if (warmRevision==revision) return;
+        warmRevision=revision;
+        const auto view=RoutePlanningService::View();
+        if (view.active && (view.navigationStatus=="navigating" || view.navigationStatus=="waitingForLocation") &&
+            view.currentTargetIndex>=0 && view.currentTargetIndex<int(view.active->stops.size())) {
+            const auto& item=view.active->stops[view.currentTargetIndex];
+            if (!AutoRoute::IsFreeStop(item) && Digits(item.itemId) && item.layer.stateId>0) {
+                auto key=view.profileId+":"+std::to_string(item.layer.stateId)+":"+item.itemId;
+                if (key!=warmKey) {
+                    warmKey=std::move(key);
+                    targetPhoto.WarmTarget({{"pointId",item.itemId},{"stateId",item.layer.stateId},{"nameId",item.nameId}});
+                }
+                return;
+            }
+        }
+        if (!warmKey.empty()) { targetPhoto.Reset(); warmKey.clear(); }
+    }
     void Tick() {
+        try { WarmNavigation(); } catch (...) { Note("route-preview-unavailable"); }
         if (returning) { PollReturn(); if (returning) return; }
         if (Listing()) { TickList(); return; }
         if (!card) return;
@@ -717,12 +798,22 @@ struct NativeGuide::State {
             if (reply->failed && card->loading) { Recover(point); return; }
             if (reply->detail) {
                 card->detail=std::move(*reply->detail);
-                if (card->detail.description.empty()) card->detail.description=L"该点位暂未提供文字攻略。";
+                if (DisplayLanguage::English() && !card->free && card->detail.translatedText.empty() &&
+                    std::any_of(card->detail.description.begin(),card->detail.description.end(),
+                        [](wchar_t c) {return c>=0x3400 && c<=0x9fff;}))
+                    card->detail.metadata+=L" · Original Chinese";
+                if (card->detail.description.empty()) card->detail.description=Choose(L"该点位暂未提供文字攻略。",L"No written guide is available for this marker.");
                 card->loading=!reply->final;
                 if (card->page>=int(card->detail.pictures.size())) card->page=0;
                 if (reply->final) Photo();
                 card->Draw();
-            } else card->ShowPhoto(std::move(reply->file));
+            } else {
+                card->ShowPhoto(std::move(reply->file),reply->preview);
+                if (DisplayLanguage::English() && !reply->failed && nextUrl.empty() && card->page+1<int(card->detail.pictures.size())) {
+                    nextUrl=card->detail.pictures.at(card->page+1);
+                    nextPhoto.Warm(nextUrl);
+                }
+            }
         }
     }
 };
@@ -748,7 +839,7 @@ void NativeGuide::Pump() {
             if (IsChoice(event)) {
                 state->Close();
                 Note("native-choices-expired");
-                Notification::AddError(NotificationDatas("列表已变化，请在游戏中重新选择。",4));
+                Notification::AddError(NotificationDatas(Choose("列表已变化，请在游戏中重新选择。","The list changed. Return to the game and select again."),4));
             } else state->Recover(IsGuideRequest(event)?event:state->point);
         }
         if (state->closing) state->Finish();
@@ -764,7 +855,7 @@ void NativeGuide::Suspend(bool value) {
         state->suspended=value;
         if (value) pending.swap(state->queue);
     }
-    if (value) state->Close(false);
+    if (value) { state->StopPrefetch(); state->Close(false); }
     for (const auto& event:pending) if (IsGuideRequest(event)) state->fallback(event);
 }
 void NativeGuide::AppendPadContext(Json& data) const {

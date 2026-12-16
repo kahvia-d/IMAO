@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -55,7 +56,7 @@ internal sealed class PerformanceGpu : IDisposable
                 Verify(PdhAddEnglishCounterW(query, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out counter));
             }
             Verify(PdhCollectQueryData(query));
-            if (!primed) { primed = true; Problem = "GPU 计数器预热中"; return result; }
+            if (!primed) { primed = true; Problem = UiText.Get("GPU 计数器预热中"); return result; }
             uint bytes = capacity;
             const uint formatDouble = 0x200, moreData = 0x800007D2;
             var code = PdhGetFormattedCounterArrayW(counter, formatDouble, ref bytes, out var count, buffer);
@@ -78,11 +79,11 @@ internal sealed class PerformanceGpu : IDisposable
                 if (int.TryParse(number[..number.IndexOf('_')], out var pid) && Array.IndexOf(pids, pid) >= 0)
                     result[pid] = Math.Max(result.GetValueOrDefault(pid), Math.Clamp(item.Value, 0, 100));
             }
-            Problem = result.Count == 0 ? "GPU 未返回目标进程计数器" : "";
+            Problem = result.Count == 0 ? UiText.Get("GPU 未返回目标进程计数器") : "";
         }
         catch (Exception e)
         {
-            Problem = "GPU 无法读取（" + (e is InvalidOperationException ? e.Message : e.GetType().Name) + "）";
+            Problem = UiText.Get("GPU 无法读取（") + (e is InvalidOperationException ? e.Message : e.GetType().Name) + "）";
             Dispose();
         }
         return result;
@@ -141,7 +142,7 @@ internal sealed class PerformanceSampler : IDisposable
     {
         GamePid = null;
         Focused = false;
-        if (cloud) { gameIssue = "云游戏不统计本地游戏进程和帧率"; return; }
+        if (cloud) { gameIssue = UiText.Get("云游戏不统计本地游戏进程和帧率"); return; }
         try
         {
             if (client?.HasExited == true) { client.Dispose(); client = null; }
@@ -153,16 +154,16 @@ internal sealed class PerformanceSampler : IDisposable
                 else
                 {
                     foreach (var match in matches) match.Dispose();
-                    gameIssue = matches.Length == 0 ? "未检测到本地游戏" : "检测到多个游戏进程，无法确定目标";
+                    gameIssue = matches.Length == 0 ? UiText.Get("未检测到本地游戏") : UiText.Get("检测到多个游戏进程，无法确定目标");
                 }
             }
             if (client is null) return;
             GamePid = client.Id;
             GetWindowThreadProcessId(GetForegroundWindow(), out var foreground);
             Focused = foreground == GamePid;
-            gameIssue = Focused ? "" : "游戏未处于前台";
+            gameIssue = Focused ? "" : UiText.Get("游戏未处于前台");
         }
-        catch (Exception e) { gameIssue = $"游戏进程无法读取（{e.GetType().Name}）"; }
+        catch (Exception e) { gameIssue = UiText.Format($"游戏进程无法读取（{e.GetType().Name}）"); }
     }
 
     public PerformancePoint Sample(PerformanceTarget target, PerformanceWindow events, DiskUsage? disk,
@@ -177,7 +178,7 @@ internal sealed class PerformanceSampler : IDisposable
             // The initial PDH provider lookup can take several seconds on a cold
             // machine. Keep recording CPU, frames and events while it initializes.
             gpuWarmup ??= Task.Run(() => gpu.Sample());
-            if (!gpuWarmup.IsCompleted) issues.Add("GPU 计数器预热中");
+            if (!gpuWarmup.IsCompleted) issues.Add(UiText.Get("GPU 计数器预热中"));
             else
             {
                 gpuWarmup.GetAwaiter().GetResult();
@@ -196,13 +197,13 @@ internal sealed class PerformanceSampler : IDisposable
                     client.Refresh();
                     if (GetClientRect(client.MainWindowHandle, out var rect) && rect.Right > 0 && rect.Bottom > 0)
                         resolution = $"{rect.Right}×{rect.Bottom}";
-                    else issues.Add("无法获取游戏分辨率");
+                    else issues.Add(UiText.Get("无法获取游戏分辨率"));
                 }
-                catch (Exception e) { issues.Add($"游戏窗口不可用（{e.GetType().Name}）"); }
+                catch (Exception e) { issues.Add(UiText.Format($"游戏窗口不可用（{e.GetType().Name}）")); }
             }
         }
         if (disk?.Incomplete == true)
-            issues.Add("部分存储目录无法读取");
+            issues.Add(UiText.Get("部分存储目录无法读取"));
         ProcessUsage? Read(CpuReader reader, int? pid, string name)
         {
             if (pid is null) return null;
@@ -210,12 +211,12 @@ internal sealed class PerformanceSampler : IDisposable
             {
                 using var process = Process.GetProcessById(pid.Value);
                 var reading = reader.Read(process, values);
-                if (values is not null && reading.Gpu is null && gpu.Problem.Length == 0) issues.Add(name + " 无 GPU 计数器");
+                if (values is not null && reading.Gpu is null && gpu.Problem.Length == 0) issues.Add(name + UiText.Get(" 无 GPU 计数器"));
                 return reading;
             }
-            catch (Exception e) { issues.Add($"{name} 采样失败（{e.GetType().Name}）"); return null; }
+            catch (Exception e) { issues.Add(UiText.Format($"{name} 采样失败（{e.GetType().Name}）")); return null; }
         }
-        if (target.CorePid is null) issues.Add("识别核心未连接");
+        if (target.CorePid is null) issues.Add(UiText.Get("识别核心未连接"));
         var frames = trace?.Sample(GamePid, Focused) ?? default;
         var scene = target.Scene is "gameplay" or "bigMap" or "enteringBigMap" or "leavingBigMap" ? target.Scene : "unknown";
         var state = target.Localization is "waiting" or "recovering" or "tracking" or "stale" or "mapLocating" or "mapTracking"
@@ -226,11 +227,11 @@ internal sealed class PerformanceSampler : IDisposable
             using var self = Process.GetCurrentProcess();
             recording = recorder.Read(self, null);
         }
-        var serviceUsage = Read(services, target.ServicesPid, "后台服务");
+        var serviceUsage = Read(services, target.ServicesPid, UiText.Get("后台服务"));
         return new(DateTimeOffset.Now, seconds, scene, state,
-            target.ShellPid == 0 ? new ProcessUsage(0, 0, 0, 0) : Read(ui, target.ShellPid ?? Environment.ProcessId, "界面"),
-            Read(core, target.CorePid, "识别核心"), Read(game, GamePid, "游戏"),
-            Focused, resolution, frames, events, disk, trace is null ? "" : target.Cloud ? "云游戏无本地显示帧" : trace.Status,
+            target.ShellPid == 0 ? new ProcessUsage(0, 0, 0, 0) : Read(ui, target.ShellPid ?? Environment.ProcessId, UiText.Get("界面")),
+            Read(core, target.CorePid, UiText.Get("识别核心")), Read(game, GamePid, UiText.Get("游戏")),
+            Focused, resolution, frames, events, disk, trace is null ? "" : target.Cloud ? UiText.Get("云游戏无本地显示帧") : trace.Status,
             string.Join(" · ", issues), recording, serviceUsage, target.ServicesPid.HasValue);
     }
 

@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Models;
 using IMao_WinUI.Services;
 using Microsoft.UI.Windowing;
@@ -19,8 +20,8 @@ public sealed class GamepadAssistantWindow : Window
     private readonly TextBlock message = new() { TextWrapping = TextWrapping.Wrap, FontSize = 14, Opacity = 0.8 };
     private readonly TextBlock hint = new() { TextWrapping = TextWrapping.Wrap, FontSize = 13, Opacity = 0.8 };
     private readonly ListView choices = new() { SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = true };
-    private readonly Button route = new() { Content = "Y · 路线操作" };
-    private readonly Button back = new() { Content = "B · 返回" };
+    private readonly Button route = new() { Content = UiText.Get("Y · 路线操作") };
+    private readonly Button back = new() { Content = UiText.Get("B · 返回") };
     private bool rendering;
     private readonly GamepadWindowChrome chrome;
 
@@ -30,7 +31,7 @@ public sealed class GamepadAssistantWindow : Window
     public GamepadAssistantWindow(Func<GamepadAction, Task> dispatch, Func<Task>? close = null)
     {
         this.dispatch = dispatch;
-        Title = "手柄助手 · IMao";
+        Title = UiText.Get("手柄助手 · IMao");
         var root = new Grid { Padding = new Thickness(22), RowSpacing = 15 };
         GamepadWindowChrome.ApplyTheme(root);
         heading.Foreground = choices.Foreground = GamepadWindowChrome.Brush("IMaoTextBrush", 0xE7F0F7);
@@ -40,7 +41,7 @@ public sealed class GamepadAssistantWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.Children.Add(GamepadWindowChrome.Header(this, heading,
-            close ?? (() => DispatchAsync(GamepadAction.Back)), "关闭手柄助手"));
+            close ?? (() => DispatchAsync(GamepadAction.Back)), UiText.Get("关闭手柄助手")));
         Grid.SetRow(message, 1); root.Children.Add(message);
         Grid.SetRow(choices, 2); root.Children.Add(choices);
         var footer = new StackPanel { Spacing = 10 };
@@ -67,7 +68,7 @@ public sealed class GamepadAssistantWindow : Window
     private async Task DispatchAsync(GamepadAction action)
     {
         try { await dispatch(action); }
-        catch (Exception e) { if (!IsClosed) SetMessage("操作未完成：" + e.Message); }
+        catch (Exception e) { if (!IsClosed) SetMessage(UiText.Get("操作未完成：") + e.Message); }
     }
 
     internal Func<string, string> FormatGamepadButtons { get; set; } = text => text;
@@ -77,8 +78,8 @@ public sealed class GamepadAssistantWindow : Window
         var previousPoint = SelectedEntry?.Selection;
         heading.Text = title; message.Text = notice;
         route.Visibility = menu ? Visibility.Collapsed : Visibility.Visible;
-        back.Content = FormatGamepadButtons(menu ? "B · 返回列表" : "B · 退出助手");
-        hint.Text = FormatGamepadButtons(menu ? "方向键 / 左摇杆选择 · A 确认 · B 返回" : "方向键 / 左摇杆选择 · A 查看攻略 · B 退出 · Y 路线操作");
+        back.Content = FormatGamepadButtons(menu ? UiText.Get("B · 返回列表") : UiText.Get("B · 退出助手"));
+        hint.Text = FormatGamepadButtons(menu ? UiText.Get("方向键 / 左摇杆选择 · A 确认 · B 返回") : UiText.Get("方向键 / 左摇杆选择 · A 查看攻略 · B 退出 · Y 路线操作"));
         rendering = true;
         try
         {

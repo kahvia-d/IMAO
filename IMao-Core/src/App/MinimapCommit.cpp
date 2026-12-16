@@ -1,3 +1,4 @@
+#include "../Runtime/UiLanguage.h"
 #include "MinimapPass.h"
 #include "../Runtime/RuntimeStatus.h"
 #include "../Runtime/FrameStorageTrace.h"
@@ -202,5 +203,5 @@ void App::MinimapPass::RecordPosition(
             " jumpUnits=" + std::to_string(commitJumpUnits) + " source=" + fix.Name());
     RuntimeStatus::SetLocalization("tracking",
         fix.Recognition() ? std::string(GlobalVisualLocalizer::QualityName(candidate.quality)) : "local-verified",
-        fix.Relative() ? "小地图地形轮廓短时追踪" : "小地图定位正常");
+        fix.Relative() ? DisplayLanguage::Choose("小地图地形轮廓短时追踪", "Tracking terrain contours") : DisplayLanguage::Choose("小地图定位正常", "Minimap located"));
 }

@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Drawing;
@@ -151,14 +152,14 @@ class GameWindow()
     public static (string Title, string Message) DescribeFailure(GameWindowCheckResult checkResult) => checkResult switch
     {
         GameWindowCheckResult.ProcessNotFound => (
-            "未检测到游戏窗口",
-            "请确认《鸣潮》已启动；若正在使用浏览器游玩云鸣潮，请先点击「选择游戏窗口」。"),
+            UiText.Get("未检测到游戏窗口"),
+            UiText.Get("请确认《鸣潮》已启动；若正在使用浏览器游玩云鸣潮，请先点击「选择游戏窗口」。")),
         GameWindowCheckResult.WindowMinimizedOrHidden => (
-            "游戏窗口未显示",
-            "检测到《鸣潮》正在运行，但窗口处于最小化或隐藏状态，请先恢复游戏窗口后再开始探索。"),
+            UiText.Get("游戏窗口未显示"),
+            UiText.Get("检测到《鸣潮》正在运行，但窗口处于最小化或隐藏状态，请先恢复游戏窗口后再开始探索。")),
         GameWindowCheckResult.WindowTooSmall => (
-            "游戏窗口过小",
-            "当前游戏画面尺寸过小，为保证地图识别精度，请将游戏窗口分辨率调整到至少 1280×720。"),
-        _ => ("无法开始探索", "请确认游戏窗口已正常显示。")
+            UiText.Get("游戏窗口过小"),
+            UiText.Get("当前游戏画面尺寸过小，为保证地图识别精度，请将游戏窗口分辨率调整到至少 1280×720。")),
+        _ => (UiText.Get("无法开始探索"), UiText.Get("请确认游戏窗口已正常显示。"))
     };
 }

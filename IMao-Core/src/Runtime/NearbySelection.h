@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include "../Domain/MapData.h"
 #include "LayeredMapState.h"
 #include <algorithm>
@@ -34,7 +35,7 @@ public:
     static void Validate(int completion, int guide) {
         if (completion < MinimumRangePixels || completion > MaximumRangePixels ||
             guide < MinimumRangePixels || guide > MaximumRangePixels)
-            throw std::invalid_argument("触发范围必须在 5–120 像素之间");
+            throw std::invalid_argument(DisplayLanguage::Choose("触发范围必须在 5–120 像素之间", "Range must be 5–120 pixels"));
     }
     static void Apply(int completion, int guide) {
         Validate(completion, guide);

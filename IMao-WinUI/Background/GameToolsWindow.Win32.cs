@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using IMao_WinUI.Models;
 using System.Runtime.InteropServices;
@@ -43,17 +44,17 @@ internal sealed partial class GameToolsWindow
     private int S(int value) => (int)Math.Round(value*scale);
     private void CreatePanel()
     {
-        if (active != null) throw new InvalidOperationException("已有工具台窗口");
+        if (active != null) throw new InvalidOperationException(UiText.Get("已有工具台窗口"));
         var cls = new Class { Instance = GetModuleHandleW(null), Cursor = LoadCursorW(0,32512),
             Name = WindowClass, Proc = Marshal.GetFunctionPointerForDelegate(procedure) };
-        if (RegisterClassW(ref cls)==0 && Marshal.GetLastWin32Error()!=1410) throw new InvalidOperationException("无法登记工具台");
-        Handle = CreateWindowExW(0x88,WindowClass,"地图工具台 · IMao",0x82000000,0,0,1,1,0,0,cls.Instance,0);
-        if (Handle==0) throw new InvalidOperationException("无法创建工具台");
+        if (RegisterClassW(ref cls)==0 && Marshal.GetLastWin32Error()!=1410) throw new InvalidOperationException(UiText.Get("无法登记工具台"));
+        Handle = CreateWindowExW(0x88,WindowClass,UiText.Get("地图工具台 · IMao"),0x82000000,0,0,1,1,0,0,cls.Instance,0);
+        if (Handle==0) throw new InvalidOperationException(UiText.Get("无法创建工具台"));
         active = this;
         int round = 2;
         DwmSetWindowAttribute(Handle,33,ref round,4);
         edit = CreateWindowExW(0,"EDIT","",0x40000080,0,0,1,1,Handle,101,cls.Instance,0);
-        if (edit==0) { Close(); throw new InvalidOperationException("无法创建输入框"); }
+        if (edit==0) { Close(); throw new InvalidOperationException(UiText.Get("无法创建输入框")); }
         SendMessageW(edit,0xc5,80,0);
         backgroundBrush = CreateSolidBrush(Color(0x181f2c));
     }
@@ -78,7 +79,7 @@ internal sealed partial class GameToolsWindow
     }
     public object PhysicalBounds()
     {
-        if (!GetWindowRect(Handle,out var r)) throw new InvalidOperationException("无法读取工具台位置");
+        if (!GetWindowRect(Handle,out var r)) throw new InvalidOperationException(UiText.Get("无法读取工具台位置"));
         return new { left=r.X, top=r.Y, right=r.Right, bottom=r.Bottom };
     }
     public bool LayoutForGame()
@@ -107,7 +108,7 @@ internal sealed partial class GameToolsWindow
     private void ApplyBounds(Rect bounds)
     {
         if (!SetWindowPos(Handle,-1,bounds.X,bounds.Y,bounds.Right,bounds.Bottom,0x10))
-            throw new InvalidOperationException("无法放置工具台");
+            throw new InvalidOperationException(UiText.Get("无法放置工具台"));
         GeometryChanged?.Invoke();
     }
     public async Task AnimateAsync(bool expanding,CancellationToken token)
@@ -287,7 +288,7 @@ internal sealed partial class GameToolsWindow
         {
             if (dc!=0) DeleteDC(dc);
             if (bitmap!=0) DeleteObject(bitmap);
-            throw new InvalidOperationException("无法创建工具台画布");
+            throw new InvalidOperationException(UiText.Get("无法创建工具台画布"));
         }
         var original=SelectObject(dc,bitmap);
         Dictionary<(int,bool),nint> fonts=[];
@@ -336,7 +337,7 @@ internal sealed partial class GameToolsWindow
         {
             Box(r,0x181f2c,6);
             if (!IsWindowVisible(edit))
-                Text(Filtering?SearchHint:"手绘路线名称",Pad(r,10),14,dim);
+                Text(Filtering?SearchHint:UiText.Get("手绘路线名称"),Pad(r,10),14,dim);
             Box(new(r.X+2,r.Bottom-2,r.W-4,2),focus?gold:0x596372u);
         }
         void Button(int i,Slot r)
@@ -420,12 +421,12 @@ internal sealed partial class GameToolsWindow
                 int track=limit-clipTop, thumb=Math.Max(14,track*track/(track+maxScroll));
                 Box(new(LogicalWidth-11,clipTop+(track-thumb)*scroll/maxScroll,3,thumb),0x627087,2);
             }
-            string hint=notice.Length>0 ? notice : prompt!=null?"左摇杆选择 · A 确认 · B 取消":
+            string hint=notice.Length>0 ? notice : prompt!=null?UiText.Get("左摇杆选择 · A 确认 · B 取消"):
                 Filtering && groupPage.Length>0?filters.L("左摇杆选择 · A 确认 · B 收起","Move · A confirm · B close"):
                 Filtering && usingPad?FilterHint:
                 Filtering && filters.English && !state.GapFillModeEnabled?"Changes save automatically · Move · A confirm · B back":
-                Page!="route"?GameToolPages.Hint(Page):state.Computing?"正在计算路线，请稍候…":
-                !string.IsNullOrWhiteSpace(state.Message)?state.Message:"左摇杆选择 · A 确认 · B 返回上一级";
+                Page!="route"?GameToolPages.Hint(Page):state.Computing?UiText.Get("正在计算路线，请稍候…"):
+                !string.IsNullOrWhiteSpace(state.Message)?state.Message:UiText.Get("左摇杆选择 · A 确认 · B 返回上一级");
             bool authored=notice.Length==0 && !(Page=="route" && prompt==null && !string.IsNullOrWhiteSpace(state.Message));
             var footer=authored?ButtonsForDevice(hint):hint;
             bool wrapped=Units(footer,14)>LogicalWidth-38;

@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using System.Net;
 using System.Net.Http.Headers;
@@ -26,9 +27,9 @@ public sealed class KuroWebDavClient : IDisposable
         baseUri = KuroWebDavCrypto.ValidateBaseUrl(baseUrl);
         syncDirUri = new Uri(baseUri, KuroWebDavCrypto.SyncDirectoryRelativePath);
         if (string.IsNullOrWhiteSpace(username))
-            throw new ArgumentException("请输入 WebDAV 用户名。", nameof(username));
+            throw new ArgumentException(UiText.Get("请输入 WebDAV 用户名。"), nameof(username));
         if (string.IsNullOrEmpty(password))
-            throw new ArgumentException("请输入 WebDAV 密码（坚果云请使用应用专用密码）。", nameof(password));
+            throw new ArgumentException(UiText.Get("请输入 WebDAV 密码（坚果云请使用应用专用密码）。"), nameof(password));
 
         string credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username.Trim()}:{password}"));
         authHeader = new AuthenticationHeaderValue("Basic", credentials);
@@ -65,7 +66,7 @@ public sealed class KuroWebDavClient : IDisposable
         using var response = await http.SendAsync(request, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
             return [];
-        EnsureWebDavSuccess(response, "读取 WebDAV 目录列表失败");
+        EnsureWebDavSuccess(response, UiText.Get("读取 WebDAV 目录列表失败"));
 
         string xml = await response.Content.ReadAsStringAsync(cancellationToken);
         var accountIds = ParseAccountIdsFromPropfind(xml);
@@ -92,7 +93,7 @@ public sealed class KuroWebDavClient : IDisposable
         using var request = CreateRequest(HttpMethod.Get, fileUri);
         using var response = await http.SendAsync(request, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
-        EnsureWebDavSuccess(response, $"读取账号 {accountId} 的云端凭证失败");
+        EnsureWebDavSuccess(response, UiText.Format($"读取账号 {accountId} 的云端凭证失败"));
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
         return KuroWebDavCrypto.ParseEnvelope(json);
     }
@@ -139,7 +140,7 @@ public sealed class KuroWebDavClient : IDisposable
         using var request = CreateRequest(HttpMethod.Put, AccountFileUri(accountId));
         request.Content = new StringContent(json, new UTF8Encoding(false), "application/json");
         using var response = await http.SendAsync(request, cancellationToken);
-        EnsureWebDavSuccess(response, $"上传账号 {accountId} 的云端凭证失败");
+        EnsureWebDavSuccess(response, UiText.Format($"上传账号 {accountId} 的云端凭证失败"));
         return envelope;
     }
 
@@ -149,7 +150,7 @@ public sealed class KuroWebDavClient : IDisposable
         using var request = CreateRequest(HttpMethod.Delete, AccountFileUri(accountId));
         using var response = await http.SendAsync(request, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound) return;
-        EnsureWebDavSuccess(response, $"删除账号 {accountId} 的云端凭证失败");
+        EnsureWebDavSuccess(response, UiText.Format($"删除账号 {accountId} 的云端凭证失败"));
     }
 
     /// <summary>从 WebDAV PROPFIND XML 响应中提取所有符合 kuro_&lt;accountId&gt;.json 命名的账号 ID。</summary>
@@ -190,7 +191,7 @@ public sealed class KuroWebDavClient : IDisposable
         if (response.StatusCode is HttpStatusCode.Created or HttpStatusCode.OK or HttpStatusCode.NoContent
             or HttpStatusCode.MethodNotAllowed or HttpStatusCode.MovedPermanently or HttpStatusCode.Conflict)
             return;
-        EnsureWebDavSuccess(response, "创建 WebDAV 同步目录失败");
+        EnsureWebDavSuccess(response, UiText.Get("创建 WebDAV 同步目录失败"));
     }
 
     private static void EnsureWebDavSuccess(HttpResponseMessage response, string action)
@@ -199,9 +200,9 @@ public sealed class KuroWebDavClient : IDisposable
         if (code >= 200 && code < 300) return;
         string hint = response.StatusCode switch
         {
-            HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "认证失败，请检查 WebDAV 用户名和应用专用密码。",
-            HttpStatusCode.TooManyRequests => "请求过于频繁（429），请稍后再试。",
-            HttpStatusCode.NotFound => "目标路径不存在，请检查 WebDAV 地址是否完整。",
+            HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => UiText.Get("认证失败，请检查 WebDAV 用户名和应用专用密码。"),
+            HttpStatusCode.TooManyRequests => UiText.Get("请求过于频繁（429），请稍后再试。"),
+            HttpStatusCode.NotFound => UiText.Get("目标路径不存在，请检查 WebDAV 地址是否完整。"),
             _ => $"HTTP {code} {response.ReasonPhrase}"
         };
         throw new KuroWebDavException($"{action}：{hint}", response.StatusCode);

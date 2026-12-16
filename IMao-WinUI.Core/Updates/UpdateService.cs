@@ -186,14 +186,14 @@ public sealed class UpdateService : IDisposable
         MirrorChyanPackage? mirror = null, Func<string, Task<bool>>? confirmWholePackage = null)
     {
         EnsureAvailable();
-        if (_checkedEnvelope is null) throw new InvalidOperationException("请先检查更新。");
+        if (_checkedEnvelope is null) throw new InvalidOperationException(UiLanguage.English ? "Check for updates first." : "请先检查更新。");
         await using var gate = await UpdateStorage.LockAsync(_snapshots.Root, ct).ConfigureAwait(false);
         _state = LoadState();
         var envelope = _checkedEnvelope.ToArray();
         var catalog = UpdateSignature.Verify(envelope, _keys, _allowTestKeys);
         AcceptCatalog(catalog, envelope);
         if (UpdateSignature.RequireVersion(catalog.App.Version) <= UpdateSignature.RequireVersion(_build.AppVersion))
-            throw new InvalidOperationException("没有比当前程序更新的版本。");
+            throw new InvalidOperationException(UiLanguage.English ? "No newer version of IMao is available." : "没有比当前程序更新的版本。");
         // Enforced here rather than trusted from the caller: however this is invoked, the mirror carries a
         // preparation only on the mirror source and the signed shards only on GitHub. A mode that produced both
         // in one transfer is the thing the setting exists to remove.
@@ -219,10 +219,10 @@ public sealed class UpdateService : IDisposable
         async Task FetchAsync(ProgramDownloadTarget target, Stream output, CancellationToken token)
         {
             using var response = await GetResponseAsync(new Uri(target.Url), token).ConfigureAwait(false);
-            if (response.Content.Headers.ContentLength is long size && size != target.Size) throw new InvalidDataException("程序包下载大小与签名清单不符。");
+            if (response.Content.Headers.ContentLength is long size && size != target.Size) throw new InvalidDataException(UiLanguage.English ? "The downloaded app size differs from the signed manifest." : "程序包下载大小与签名清单不符。");
             await using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
             await CopyVerifiedAsync(input, output, target.Size, target.Sha256,
-                n => progress?.Report(new UpdateProgress("从 GitHub 下载 " + Path.GetFileNameWithoutExtension(target.Name), n, target.Size, target.Source)), token).ConfigureAwait(false);
+                n => progress?.Report(new UpdateProgress((UiLanguage.English ? "Downloading from GitHub — " : "从 GitHub 下载 ") + Path.GetFileNameWithoutExtension(target.Name), n, target.Size, target.Source)), token).ConfigureAwait(false);
         }
         try
         {
@@ -233,14 +233,15 @@ public sealed class UpdateService : IDisposable
             // The difference package plus what this machine already had did not cover every file. The whole
             // archive is still Mirror酱, so it is the only other place this selection may look - and it costs
             // about a gigabyte, so the player is asked before it is paid for.
-            differenceFailure = difference?.LastRefusal is { Length: > 0 } refusal ? failure.Message + "（" + refusal + "）" : failure.Message;
-            progress?.Report(new UpdateProgress("Mirror酱 的文件不完整，正在改用完整程序包", 0, 0, "Mirror酱（完整程序包）"));
+            differenceFailure = difference?.LastRefusal is { Length: > 0 } refusal
+                ? failure.Message + (UiLanguage.English ? $" ({refusal})" : $"（{refusal}）") : failure.Message;
+            progress?.Report(new UpdateProgress(UiLanguage.English ? "MirrorChyan supplied incomplete files. Switching to the full package" : "Mirror酱 的文件不完整，正在改用完整程序包", 0, 0, (UiLanguage.English ? "MirrorChyan (full app)" : "Mirror酱（完整程序包）")));
             var complete = await ResolveMirrorChyanWholePackageAsync(catalog.App, ct).ConfigureAwait(false);
-            if (complete is null) throw new InvalidDataException(differenceFailure + " Mirror酱 的完整程序包也用不了：" + WholePackageRefusal);
+            if (complete is null) throw new InvalidDataException(differenceFailure + (UiLanguage.English ? " The full MirrorChyan package is also unavailable. " : " Mirror酱 的完整程序包也用不了：") + WholePackageRefusal);
             if (confirmWholePackage is not null &&
-                !await confirmWholePackage($"Mirror酱 这次只能给出完整程序包（约 {PackageSize(complete)}）。"
-                    + "下载它会用掉接近 1 GB 的流量，确定继续吗？").ConfigureAwait(false))
-                throw new InvalidOperationException("已取消，没有下载任何内容。可以过一会儿再试，或把下载源改成 GitHub。");
+                !await confirmWholePackage((UiLanguage.English ? $"MirrorChyan only offers the full package this time (about {PackageSize(complete)}). " : $"Mirror酱 这次只能给出完整程序包（约 {PackageSize(complete)}）。")
+                    + (UiLanguage.English ? "Downloading it uses nearly 1 GB of data. Continue?" : "下载它会用掉接近 1 GB 的流量，确定继续吗？")).ConfigureAwait(false))
+                throw new InvalidOperationException(UiLanguage.English ? "Canceled. Nothing was downloaded. Try again later or switch the download source to GitHub." : "已取消，没有下载任何内容。可以过一会儿再试，或把下载源改成 GitHub。");
             PurgeMirrorScratch(scratch);
             // The difference attempt's files went away with its staging directory, so it is dropped from the
             // accounting too: the label afterwards has to describe the transfer that actually produced the tree.
@@ -255,19 +256,19 @@ public sealed class UpdateService : IDisposable
         var fromMirror = (difference?.SuppliedCount ?? 0) + (whole?.SuppliedCount ?? 0);
         var declared = catalog.App.Package?.Files.Count ?? 0;
         LastProgramSource = !mirrorOnly
-            ? fetched > 0 ? "GitHub" : "本机已有文件"
-            : whole?.SuppliedCount > 0 ? "Mirror酱（完整程序包）"
-            : fromMirror == 0 ? "本机已有文件"
-            : declared > 0 && fromMirror < declared ? "Mirror酱 + 本机已有文件"
-            : "Mirror酱";
+            ? fetched > 0 ? "GitHub" : (UiLanguage.English ? "Local files" : "本机已有文件")
+            : whole?.SuppliedCount > 0 ? (UiLanguage.English ? "MirrorChyan (full app)" : "Mirror酱（完整程序包）")
+            : fromMirror == 0 ? (UiLanguage.English ? "Local files" : "本机已有文件")
+            : declared > 0 && fromMirror < declared ? (UiLanguage.English ? "MirrorChyan + local files" : "Mirror酱 + 本机已有文件")
+            : (UiLanguage.English ? "MirrorChyan" : "Mirror酱");
         LastProgramMirrorRefusal = Refusals(difference, whole, differenceFailure);
     }
 
     /// <summary>What a mirror-selected installation is told when the mirror has nothing to carry the update with.</summary>
-    private const string MirrorWithoutPackage = "Mirror酱 没有提供这次更新需要的文件。可以过一会儿再试，或把下载源改成 GitHub。";
+    private static string MirrorWithoutPackage => UiLanguage.English ? "MirrorChyan did not supply all required files. Try again later or switch the download source to GitHub." : "Mirror酱 没有提供这次更新需要的文件。可以过一会儿再试，或把下载源改成 GitHub。";
 
     /// <summary>The last reason the whole archive was refused, or the reason a successful resolution cleared it.</summary>
-    private string WholePackageRefusal => LastWholePackageRefusal.Length > 0 ? LastWholePackageRefusal : "没有给出原因";
+    private string WholePackageRefusal => LastWholePackageRefusal.Length > 0 ? LastWholePackageRefusal : (UiLanguage.English ? "No reason given" : "没有给出原因");
 
     /// <summary>
     /// Why the last request for a MirrorChyan package produced nothing, in one line. Unlike the shard transport
@@ -277,7 +278,7 @@ public sealed class UpdateService : IDisposable
     public string LastPackageRefusal { get; private set; } = "";
 
     private static string PackageSize(MirrorChyanPackage package) =>
-        package.Size is long bytes and > 0 ? (bytes / 1048576.0).ToString("F0") + " MB" : "未知大小";
+        package.Size is long bytes and > 0 ? (bytes / 1048576.0).ToString("F0") + " MB" : (UiLanguage.English ? "Unknown size" : "未知大小");
 
     /// <summary>
     /// One line naming everything the mirror refused to do, in the order it was asked. Empty when it delivered.
@@ -289,9 +290,9 @@ public sealed class UpdateService : IDisposable
         var parts = new List<string>(3);
         if (difference?.LastRefusal is { Length: > 0 } first) parts.Add(first);
         else if (differenceFailure.Length > 0) parts.Add(differenceFailure);
-        if (LastWholePackageRefusal.Length > 0) parts.Add("完整程序包：" + LastWholePackageRefusal);
-        if (whole?.LastRefusal is { Length: > 0 } second) parts.Add("完整程序包：" + second);
-        return string.Join("；", parts);
+        if (LastWholePackageRefusal.Length > 0) parts.Add((UiLanguage.English ? "Full package — " : "完整程序包：") + LastWholePackageRefusal);
+        if (whole?.LastRefusal is { Length: > 0 } second) parts.Add((UiLanguage.English ? "Full package — " : "完整程序包：") + second);
+        return string.Join(UiLanguage.English ? " " : "；", parts);
     }
 
     /// <summary>
@@ -364,16 +365,16 @@ public sealed class UpdateService : IDisposable
     public async Task<MirrorChyanPackage?> ResolveMirrorChyanPackageAsync(ProgramRelease release, CancellationToken ct = default)
     {
         var cdk = _cdkProvider?.Invoke();
-        if (string.IsNullOrWhiteSpace(cdk)) { LastPackageRefusal = "没有配置 Mirror酱 CDK。"; return null; }
+        if (string.IsNullOrWhiteSpace(cdk)) { LastPackageRefusal = UiLanguage.English ? "No MirrorChyan CDK is configured." : "没有配置 Mirror酱 CDK。"; return null; }
         // The publishing side uploads the git tag as version_name, so the same spelling is what matches an
         // incremental package to the version this installation is running.
         var request = MirrorChyanChannel.BuildRequestUri(cdk, "v" + _build.AppVersion);
         var result = await QueryMirrorChyanAsync(request, ct).ConfigureAwait(false);
         if (result.Error != MirrorChyanError.None) { LastPackageRefusal = result.Message; return null; }
-        if (string.IsNullOrEmpty(result.DownloadUrl)) { LastPackageRefusal = "Mirror酱 没有给出下载地址。"; return null; }
+        if (string.IsNullOrEmpty(result.DownloadUrl)) { LastPackageRefusal = UiLanguage.English ? "MirrorChyan did not provide a download URL." : "Mirror酱 没有给出下载地址。"; return null; }
         if (!string.Equals(result.Version, release.Version, StringComparison.Ordinal))
         {
-            LastPackageRefusal = $"Mirror酱 提供的是 {result.Version}，与签名清单的 {release.Version} 不一致。";
+            LastPackageRefusal = UiLanguage.English ? $"MirrorChyan offers {result.Version}, but the signed manifest lists {release.Version}." : $"Mirror酱 提供的是 {result.Version}，与签名清单的 {release.Version} 不一致。";
             return null;
         }
         if (result.ShouldAskAgainForIncremental)
@@ -385,7 +386,7 @@ public sealed class UpdateService : IDisposable
             var retried = await QueryMirrorChyanAsync(request, ct).ConfigureAwait(false);
             if (retried.Error == MirrorChyanError.None && !string.IsNullOrEmpty(retried.DownloadUrl) &&
                 string.Equals(retried.Version, release.Version, StringComparison.Ordinal)) result = retried;
-            else if (result.DownloadUrl is null) { LastPackageRefusal = "Mirror酱 没有给出下载地址。"; return null; }
+            else if (result.DownloadUrl is null) { LastPackageRefusal = UiLanguage.English ? "MirrorChyan did not provide a download URL." : "Mirror酱 没有给出下载地址。"; return null; }
         }
         LastPackageRefusal = "";
         return new MirrorChyanPackage(result.DownloadUrl!, result.Version, result.UpdateType, result.Size, result.Sha256);
@@ -404,20 +405,20 @@ public sealed class UpdateService : IDisposable
     public async Task<MirrorChyanPackage?> ResolveMirrorChyanWholePackageAsync(ProgramRelease release, CancellationToken ct = default)
     {
         var cdk = _cdkProvider?.Invoke();
-        if (string.IsNullOrWhiteSpace(cdk)) { LastWholePackageRefusal = "没有配置 Mirror酱 CDK。"; return null; }
+        if (string.IsNullOrWhiteSpace(cdk)) { LastWholePackageRefusal = UiLanguage.English ? "No MirrorChyan CDK is configured." : "没有配置 Mirror酱 CDK。"; return null; }
         var result = await QueryMirrorChyanAsync(MirrorChyanChannel.BuildRequestUri(cdk, null), ct).ConfigureAwait(false);
         if (result.Error != MirrorChyanError.None) { LastWholePackageRefusal = result.Message; return null; }
-        if (string.IsNullOrEmpty(result.DownloadUrl)) { LastWholePackageRefusal = "Mirror酱 没有给出下载地址。"; return null; }
+        if (string.IsNullOrEmpty(result.DownloadUrl)) { LastWholePackageRefusal = UiLanguage.English ? "MirrorChyan did not provide a download URL." : "Mirror酱 没有给出下载地址。"; return null; }
         if (!string.Equals(result.Version, release.Version, StringComparison.Ordinal))
         {
-            LastWholePackageRefusal = $"Mirror酱 提供的是 {result.Version}，与清单版本 {release.Version} 不一致。";
+            LastWholePackageRefusal = UiLanguage.English ? $"MirrorChyan offers {result.Version}, but the manifest lists {release.Version}." : $"Mirror酱 提供的是 {result.Version}，与清单版本 {release.Version} 不一致。";
             return null;
         }
         // Only a whole archive can stand in for a shard. An incremental answer is still a perfectly good
         // difference package, but it is not what was asked for here.
         if (result.UpdateType != MirrorChyanChannel.FullPackage)
         {
-            LastWholePackageRefusal = $"Mirror酱 只提供了{result.UpdateType}包，不能用它补齐整个程序。";
+            LastWholePackageRefusal = UiLanguage.English ? $"MirrorChyan only offers a {result.UpdateType} package. It cannot provide the entire app." : $"Mirror酱 只提供了{result.UpdateType}包，不能用它补齐整个程序。";
             return null;
         }
         LastWholePackageRefusal = "";
@@ -477,7 +478,7 @@ public sealed class UpdateService : IDisposable
         _state = LoadState();
         var now = _clock();
         if (automatic && (!_state.AutoCheckEnabled || (_state.LastAttempt is not null && now - _state.LastAttempt.Value < TimeSpan.FromHours(24))))
-            return new UpdateCheckResult { Skipped = true, LastChecked = _state.LastAttempt, Message = "尚未到自动检查时间。" };
+            return new UpdateCheckResult { Skipped = true, LastChecked = _state.LastAttempt, Message = (UiLanguage.English ? "The next automatic check is not due yet." : "尚未到自动检查时间。") };
         _state.LastAttempt = now;
         _state.LastError = "";
         _checkedEnvelope = null;
@@ -499,7 +500,7 @@ public sealed class UpdateService : IDisposable
         }
         catch (Exception ex)
         {
-            _state.LastError = ex is OperationCanceledException ? "更新检查已取消。" : ex.Message;
+            _state.LastError = ex is OperationCanceledException ? (UiLanguage.English ? "Update check canceled." : "更新检查已取消。") : ex.Message;
             await UpdateStorage.WriteAsync(_statePath, _state, CancellationToken.None).ConfigureAwait(false);
             throw;
         }
@@ -549,18 +550,18 @@ public sealed class UpdateService : IDisposable
                 AppUpdate = null,
                 MirrorBehind = true,
                 Message = (mirror < catalogVersion
-                        ? $"Mirror酱 还没有 {catalog.App.Version} 这一版（它现在最新是 {answer.Version}）。"
-                        : $"Mirror酱 给出的版本 {answer.Version} 比官方发布的 {catalog.App.Version} 还新，这次先忽略。")
-                    + (mirror < catalogVersion ? "想马上更新，把下载源改成 GitHub 再检查一次。" : "")
-                    + (result.RequiresAppUpgrade ? "新地图资源需要新版程序。" : "")
-                    + (result.Resource is not null ? "地图资源更新照常可以安装。" : "")
+                        ? (UiLanguage.English ? $"MirrorChyan does not have {catalog.App.Version} yet. Its latest version is {answer.Version}. " : $"Mirror酱 还没有 {catalog.App.Version} 这一版（它现在最新是 {answer.Version}）。")
+                        : (UiLanguage.English ? $"MirrorChyan offers {answer.Version}, which is newer than the official release {catalog.App.Version}. IMao will skip it for now. " : $"Mirror酱 给出的版本 {answer.Version} 比官方发布的 {catalog.App.Version} 还新，这次先忽略。"))
+                    + (mirror < catalogVersion ? (UiLanguage.English ? "Switch to GitHub and check again to update now. " : "想马上更新，把下载源改成 GitHub 再检查一次。") : "")
+                    + (result.RequiresAppUpgrade ? (UiLanguage.English ? "The new map resources require a newer app version." : "新地图资源需要新版程序。") : "")
+                    + (result.Resource is not null ? (UiLanguage.English ? " Map resource updates can still be installed." : "地图资源更新照常可以安装。") : "")
             };
         }
         else if (result.AppUpdate is not null && string.IsNullOrWhiteSpace(cdk))
         {
             // The mirror can serve this version, but only to a CDK: the free answer says what exists, not where
             // to get it. Saying so here is what keeps the download button from looking broken.
-            result = result with { Message = $"发现新版程序 {catalog.App.Version}。填好 Mirror酱 CDK 就能从这里下载。" };
+            result = result with { Message = (UiLanguage.English ? $"IMao {catalog.App.Version} is available. Enter a MirrorChyan CDK to download it here." : $"发现新版程序 {catalog.App.Version}。填好 Mirror酱 CDK 就能从这里下载。") };
         }
         await UpdateStorage.WriteAsync(_statePath, _state, ct).ConfigureAwait(false);
         return result;
@@ -600,14 +601,14 @@ public sealed class UpdateService : IDisposable
     public async Task InstallAsync(IProgress<UpdateProgress>? progress = null, CancellationToken ct = default)
     {
         EnsureAvailable();
-        if (_checkedEnvelope is null) throw new InvalidOperationException("请先检查更新。");
+        if (_checkedEnvelope is null) throw new InvalidOperationException(UiLanguage.English ? "Check for updates first." : "请先检查更新。");
         await using var gate = await UpdateStorage.LockAsync(_snapshots.Root, ct).ConfigureAwait(false);
         _state = LoadState();
         var catalog = UpdateSignature.Verify(_checkedEnvelope, _keys, _allowTestKeys);
         AcceptCatalog(catalog, _checkedEnvelope);
-        var release = SelectCompatible(catalog) ?? throw new InvalidOperationException("没有与当前程序兼容的资源更新。");
+        var release = SelectCompatible(catalog) ?? throw new InvalidOperationException(UiLanguage.English ? "No compatible resource update is available for this app." : "没有与当前程序兼容的资源更新。");
         if (release.SnapshotId == _snapshots.Current.SnapshotId || release.Sequence <= _snapshots.Current.Sequence)
-            throw new InvalidOperationException("当前资源已经是此清单中的最新兼容版本。");
+            throw new InvalidOperationException(UiLanguage.English ? "These resources are already the latest compatible version in this manifest." : "当前资源已经是此清单中的最新兼容版本。");
         await InstallReleaseAsync(release, null, progress, ct).ConfigureAwait(false);
     }
 
@@ -643,7 +644,7 @@ public sealed class UpdateService : IDisposable
         if (_checkedEnvelope is null) await CheckAsync(automatic: false, ct).ConfigureAwait(false);
         await using var gate = await UpdateStorage.LockAsync(_snapshots.Root, ct).ConfigureAwait(false);
         _state = LoadState();
-        if (_checkedEnvelope is null) throw new InvalidOperationException("无法取得资源发布清单。");
+        if (_checkedEnvelope is null) throw new InvalidOperationException(UiLanguage.English ? "Could not retrieve the resource manifest." : "无法取得资源发布清单。");
         var catalog = UpdateSignature.Verify(_checkedEnvelope, _keys, _allowTestKeys);
         AcceptCatalog(catalog, _checkedEnvelope);
         // The publication is what a download would come from, and it is deliberately optional here. The release
@@ -664,7 +665,7 @@ public sealed class UpdateService : IDisposable
             if (offered is not null)
             {
                 if (!ResourceSnapshotService.IsSelectable(new SnapshotPackage { Id = offered.Id, Version = offered.Version, Kind = offered.Kind }))
-                    throw new InvalidDataException("该资源包为必需资源，不能单独安装：" + id);
+                    throw new InvalidDataException((UiLanguage.English ? "This required resource cannot be installed separately. " : "该资源包为必需资源，不能单独安装：") + id);
                 plan.Add(new PlannedPackage(id, offered, null));
                 continue;
             }
@@ -674,7 +675,7 @@ public sealed class UpdateService : IDisposable
             var local = _snapshots.Current.Packages.FirstOrDefault(p =>
                 string.Equals(p.Id, id, StringComparison.Ordinal) && Directory.Exists(p.Directory));
             if (local is null || damaged.Contains(id)) throw new InvalidDataException(MissingRegionMessage(id, release));
-            if (!ResourceSnapshotService.IsSelectable(local)) throw new InvalidDataException("该资源包为必需资源，不能单独安装：" + id);
+            if (!ResourceSnapshotService.IsSelectable(local)) throw new InvalidDataException((UiLanguage.English ? "This required resource cannot be installed separately. " : "该资源包为必需资源，不能单独安装：") + id);
             plan.Add(new PlannedPackage(id, null, local));
         }
         // Required packages are never asked for by name, but a layout can still lack them locally; the
@@ -701,7 +702,7 @@ public sealed class UpdateService : IDisposable
         }
         // Ask before downloading: a player who selects a whole region wants to know it will not fit first.
         var requiredBytes = checked(needed.Sum(p => checked(p.Size + p.Files.Sum(f => f.Size))) + 64L * 1024 * 1024);
-        if (needed.Count > 0 && _freeSpace() < requiredBytes) throw new IOException("磁盘空间不足，无法安装所选区域。");
+        if (needed.Count > 0 && _freeSpace() < requiredBytes) throw new IOException(UiLanguage.English ? "There is not enough disk space for the selected regions." : "磁盘空间不足，无法安装所选区域。");
         // Everything this request prepares, plus the required packages: an install rewrites the descriptor
         // for the release it stages, so the packages that make the snapshot loadable travel with it.
         var installSet = new HashSet<string>(plan.Where(item => item.Release is not null).Select(item => item.Id), StringComparer.Ordinal);
@@ -719,7 +720,7 @@ public sealed class UpdateService : IDisposable
         await _snapshots.AttachPackagesAsync(activating, ct).ConfigureAwait(false);
         // The install changed what is on disk, so the host view is recomputed from the expanded snapshot.
         await _snapshots.RefreshRuntimeViewAsync(ct).ConfigureAwait(false);
-        progress?.Report(new UpdateProgress("区域已就绪，重启软件后生效", 0, 0));
+        progress?.Report(new UpdateProgress(UiLanguage.English ? "Regions ready. Restart IMao to apply the changes" : "区域已就绪，重启软件后生效", 0, 0));
     }
 
     /// <summary>
@@ -747,7 +748,7 @@ public sealed class UpdateService : IDisposable
     /// different resource version on its own.
     /// </summary>
     private ResourceRelease InstalledRelease(UpdateCatalog catalog) =>
-        CompatibleRelease(catalog) ?? throw new InvalidOperationException("没有与当前程序兼容的资源更新。");
+        CompatibleRelease(catalog) ?? throw new InvalidOperationException(UiLanguage.English ? "No compatible resource update is available for this app." : "没有与当前程序兼容的资源更新。");
 
     /// <summary>
     /// The newest published release this program may run, or null when the channel offers none for it.
@@ -765,7 +766,7 @@ public sealed class UpdateService : IDisposable
         // A bundled snapshot is the program's own resource set; the published release is the only
         // descriptor that carries per-region packages for it.
         if (_snapshots.Current.Bundled) return compatible;
-        throw new InvalidOperationException("当前资源版本不在更新清单中，请先检查更新。");
+        throw new InvalidOperationException(UiLanguage.English ? "The manifest does not list the current resource version. Check for updates first." : "当前资源版本不在更新清单中，请先检查更新。");
     }
 
     /// <summary>
@@ -778,8 +779,8 @@ public sealed class UpdateService : IDisposable
     /// client is simply too old to be handed them.
     /// </summary>
     private static string MissingRegionMessage(string packageId, ResourceRelease? release) => release is null
-        ? "当前程序版本过旧，更新渠道里没有它可用的资源发布，无法下载这个区域。请先把程序更新到最新版本再试：" + packageId
-        : "这个区域本机没有副本，更新渠道也不提供，暂时无法启用：" + packageId;
+        ? (UiLanguage.English ? "This app is too old to download this region. Update IMao first. " : "当前程序版本过旧，更新渠道里没有它可用的资源发布，无法下载这个区域。请先把程序更新到最新版本再试：") + packageId
+        : (UiLanguage.English ? "This region is unavailable locally and from the update channel. " : "这个区域本机没有副本，更新渠道也不提供，暂时无法启用：") + packageId;
 
     /// <summary>
     /// One package an install request has to account for: either a publication offers it, or the copy that is
@@ -795,21 +796,21 @@ public sealed class UpdateService : IDisposable
         await using var input = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read, 131072, FileOptions.Asynchronous | FileOptions.SequentialScan);
         using var zip = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true);
         var entries = ReadArchiveEntries(zip);
-        if (!entries.TryGetValue("update.json", out var manifest) || manifest.Length > UpdateSignature.MaxManifestBytes) throw new InvalidDataException("离线包缺少有效的签名清单。");
+        if (!entries.TryGetValue("update.json", out var manifest) || manifest.Length > UpdateSignature.MaxManifestBytes) throw new InvalidDataException(UiLanguage.English ? "The offline package has no valid signed manifest." : "离线包缺少有效的签名清单。");
         byte[] envelope;
         await using (var manifestInput = manifest.Open()) envelope = await ReadBoundedAsync(manifestInput, UpdateSignature.MaxManifestBytes, ct).ConfigureAwait(false);
         var catalog = UpdateSignature.Verify(envelope, _keys, _allowTestKeys);
         AcceptCatalog(catalog, envelope);
-        var release = SelectCompatible(catalog) ?? throw new InvalidOperationException("离线包与当前程序不兼容，请先升级程序。");
-        if (release.Sequence <= _snapshots.Current.Sequence && release.SnapshotId != _snapshots.Current.SnapshotId) throw new InvalidDataException("离线包版本早于当前资源，请使用本地回退功能。");
+        var release = SelectCompatible(catalog) ?? throw new InvalidOperationException(UiLanguage.English ? "The offline package is incompatible with this app. Update IMao first." : "离线包与当前程序不兼容，请先升级程序。");
+        if (release.Sequence <= _snapshots.Current.Sequence && release.SnapshotId != _snapshots.Current.SnapshotId) throw new InvalidDataException(UiLanguage.English ? "This offline package is older than the installed resources. Use local rollback instead." : "离线包版本早于当前资源，请使用本地回退功能。");
         var expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "update.json" };
         foreach (var package in release.Packages)
         {
             var name = "packages/" + package.Id + "-" + package.Version + ".zip";
             expected.Add(name);
-            if (!entries.TryGetValue(name, out var packageEntry) || packageEntry.Length != package.Size) throw new InvalidDataException("离线资源包不完整或文件大小不符。");
+            if (!entries.TryGetValue(name, out var packageEntry) || packageEntry.Length != package.Size) throw new InvalidDataException(UiLanguage.English ? "The offline package is incomplete or has an incorrect size." : "离线资源包不完整或文件大小不符。");
         }
-        if (entries.Keys.Any(p => !expected.Contains(p))) throw new InvalidDataException("离线资源包包含清单之外的文件。");
+        if (entries.Keys.Any(p => !expected.Contains(p))) throw new InvalidDataException(UiLanguage.English ? "The offline package contains undeclared files." : "离线资源包包含清单之外的文件。");
         // A complete offline set must validate in full, even when identical payloads can be reused locally.
         long verified = 0;
         var offlineTotal = release.Packages.Sum(p => p.Size);
@@ -817,7 +818,7 @@ public sealed class UpdateService : IDisposable
         {
             await using var packageInput = entries["packages/" + package.Id + "-" + package.Version + ".zip"].Open();
             await CopyVerifiedAsync(packageInput, Stream.Null, package.Size, package.Sha256,
-                n => progress?.Report(new UpdateProgress("验证离线资源包", verified + n, offlineTotal)), ct).ConfigureAwait(false);
+                n => progress?.Report(new UpdateProgress(UiLanguage.English ? "Verifying offline resources" : "验证离线资源包", verified + n, offlineTotal)), ct).ConfigureAwait(false);
             verified += package.Size;
         }
         await UpdateStorage.WriteAsync(_statePath, _state, ct).ConfigureAwait(false);
@@ -837,7 +838,7 @@ public sealed class UpdateService : IDisposable
         return new UpdateCheckResult
         {
             Catalog = catalog, Resource = newer, AppUpdate = app, RequiresAppUpgrade = upgradeRequired, LastChecked = _state.LastAttempt,
-            Message = upgradeRequired ? "新地图资源需要新版程序。" : newer is not null ? "发现可安装的地图资源更新。" : app is not null ? "发现程序新版本。" : "当前程序与兼容地图资源已是最新版本。"
+            Message = upgradeRequired ? (UiLanguage.English ? "The new map resources require a newer app version." : "新地图资源需要新版程序。") : newer is not null ? (UiLanguage.English ? "A map resource update is available." : "发现可安装的地图资源更新。") : app is not null ? (UiLanguage.English ? "An app update is available." : "发现程序新版本。") : (UiLanguage.English ? "IMao and all compatible map resources are up to date." : "当前程序与兼容地图资源已是最新版本。")
         };
     }
 
@@ -885,16 +886,16 @@ public sealed class UpdateService : IDisposable
             if (UpdateSignature.RequireVersion(catalog.App.Version) < UpdateSignature.RequireVersion(_build.AppVersion))
             {
                 StateConflictDetected = true;
-                throw new InvalidDataException("拒绝旧清单：本机记录的最高清单序号高于该清单，且该清单早于当前程序版本。若维护者重置了渠道序号，请使用“修复更新状态”。");
+                throw new InvalidDataException(UiLanguage.English ? "This manifest predates the current app and has a lower sequence number than the local record. If the maintainer reset the channel sequence, use Repair update state." : "拒绝旧清单：本机记录的最高清单序号高于该清单，且该清单早于当前程序版本。若维护者重置了渠道序号，请使用“修复更新状态”。");
             }
-            notice = $"更新渠道序号已从 {record.Sequence} 重新同步为 {catalog.Sequence}。";
+            notice = UiLanguage.English ? $"The update channel sequence was resynchronized from {record.Sequence} to {catalog.Sequence}." : $"更新渠道序号已从 {record.Sequence} 重新同步为 {catalog.Sequence}。";
         }
         else if (record.Sequence == catalog.Sequence && record.PayloadHash.Length > 0 && !hash.Equals(record.PayloadHash, StringComparison.Ordinal))
         {
             // Same sequence, different signed bytes: the channel republished that sequence. Both
             // payloads are authentic, and refusing here used to brick every client that had seen the
             // first bytes until a higher sequence appeared.
-            notice = $"同一清单序号 {catalog.Sequence} 下的内容已重新同步。";
+            notice = UiLanguage.English ? $"The contents of manifest sequence {catalog.Sequence} were resynchronized." : $"同一清单序号 {catalog.Sequence} 下的内容已重新同步。";
         }
         record.Sequence = catalog.Sequence;
         record.PayloadHash = hash;
@@ -939,7 +940,7 @@ public sealed class UpdateService : IDisposable
         if (regions is null)
         {
             var requiredBytes = checked(needed.Sum(p => checked(p.Size + p.Files.Sum(f => f.Size))) + 64L * 1024 * 1024);
-            if (_freeSpace() < requiredBytes) throw new IOException("磁盘空间不足，无法安全安装资源更新。");
+            if (_freeSpace() < requiredBytes) throw new IOException(UiLanguage.English ? "There is not enough disk space to install the resource update safely." : "磁盘空间不足，无法安全安装资源更新。");
         }
         var work = Path.Combine(_snapshots.Root, "staging", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);
@@ -956,18 +957,18 @@ public sealed class UpdateService : IDisposable
                     if (offline is not null)
                     {
                         await using var source = offline["packages/" + package.Id + "-" + package.Version + ".zip"].Open();
-                        await CopyVerifiedAsync(source, output, package.Size, package.Sha256, n => progress?.Report(new UpdateProgress("导入资源", completed + n, total)), ct).ConfigureAwait(false);
+                        await CopyVerifiedAsync(source, output, package.Size, package.Sha256, n => progress?.Report(new UpdateProgress(UiLanguage.English ? "Importing resources" : "导入资源", completed + n, total)), ct).ConfigureAwait(false);
                     }
                     else
                     {
                         using var response = await GetResponseAsync(new Uri(package.Url), ct).ConfigureAwait(false);
-                        if (response.Content.Headers.ContentLength is long actualLength && actualLength != package.Size) throw new InvalidDataException("下载文件长度与发布清单不符。");
+                        if (response.Content.Headers.ContentLength is long actualLength && actualLength != package.Size) throw new InvalidDataException(UiLanguage.English ? "The download size differs from the release manifest." : "下载文件长度与发布清单不符。");
                         await using var source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                        await CopyVerifiedAsync(source, output, package.Size, package.Sha256, n => progress?.Report(new UpdateProgress("下载资源", completed + n, total)), ct).ConfigureAwait(false);
+                        await CopyVerifiedAsync(source, output, package.Size, package.Sha256, n => progress?.Report(new UpdateProgress(UiLanguage.English ? "Downloading resources" : "下载资源", completed + n, total)), ct).ConfigureAwait(false);
                     }
                 }
                 completed += package.Size;
-                progress?.Report(new UpdateProgress("验证并解压资源", completed, total));
+                progress?.Report(new UpdateProgress(UiLanguage.English ? "Verifying and extracting resources" : "验证并解压资源", completed, total));
                 var unpacked = Path.Combine(work, package.Id);
                 await ExtractPackageAsync(zipPath, unpacked, package, ct).ConfigureAwait(false);
                 var target = PackageDirectory(package, damaged);
@@ -1000,7 +1001,7 @@ public sealed class UpdateService : IDisposable
                     Id = p.Id, Version = p.Version, Kind = p.Kind, Directory = target, Sha256 = p.Sha256, Files = p.Files
                 });
             }
-            if (available.Count(p => p.Kind == "map-data") != 1) throw new InvalidDataException("资源快照地图数据包无效。");
+            if (available.Count(p => p.Kind == "map-data") != 1) throw new InvalidDataException(UiLanguage.English ? "The resource set has an invalid map data package." : "资源快照地图数据包无效。");
             var candidate = new ResourceSnapshot
             {
                 FormatVersion = 2, MinAppVersion = release.MinAppVersion, MaxAppVersion = release.MaxAppVersion,
@@ -1009,9 +1010,9 @@ public sealed class UpdateService : IDisposable
                 MapIconRoot = available.SingleOrDefault(p => p.Kind == "map-icons")?.Directory ?? "", Packages = available,
                 MapFeatureRoot = available.SingleOrDefault(p => p.Kind == "map-features")?.Directory ?? ""
             };
-            progress?.Report(new UpdateProgress("检查资源兼容性", total, total));
+            progress?.Report(new UpdateProgress(UiLanguage.English ? "Checking resource compatibility" : "检查资源兼容性", total, total));
             await _snapshots.StageAsync(candidate, ct, regions?.Activating.Select(p => p.Id)).ConfigureAwait(false);
-            progress?.Report(new UpdateProgress("安装完成，重启软件后生效", total, total));
+            progress?.Report(new UpdateProgress(UiLanguage.English ? "Installation complete. Restart IMao to apply it" : "安装完成，重启软件后生效", total, total));
         }
         finally
         {
@@ -1054,19 +1055,19 @@ public sealed class UpdateService : IDisposable
         var existing = UpdateStorage.Read<ResourcePackage>(manifestPath);
         if (existing.Id != package.Id || existing.Version != package.Version || existing.Kind != package.Kind || existing.Size != package.Size || !existing.Sha256.Equals(package.Sha256, StringComparison.OrdinalIgnoreCase) ||
             !JsonSerializer.SerializeToUtf8Bytes(existing.Files, UpdateJson.Options).AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(package.Files, UpdateJson.Options)))
-            throw new InvalidDataException("同一资源包版本已存在不同内容，请由维护者发布新版本。");
+            throw new InvalidDataException(UiLanguage.English ? "The same package version already exists with different contents. The maintainer must publish a new version." : "同一资源包版本已存在不同内容，请由维护者发布新版本。");
     }
 
     private static async Task ExtractPackageAsync(string zipPath, string directory, ResourcePackage package, CancellationToken ct)
     {
         using var zip = ZipFile.OpenRead(zipPath);
         var entries = ReadArchiveEntries(zip);
-        if (entries.Count != package.Files.Count) throw new InvalidDataException("资源包文件数与清单不一致。");
+        if (entries.Count != package.Files.Count) throw new InvalidDataException(UiLanguage.English ? "The number of resource files differs from the manifest." : "资源包文件数与清单不一致。");
         Directory.CreateDirectory(directory);
         foreach (var file in package.Files)
         {
             ct.ThrowIfCancellationRequested();
-            if (!entries.TryGetValue(file.Path, out var entry) || entry.Length != file.Size) throw new InvalidDataException("资源包缺少文件或展开长度不符。");
+            if (!entries.TryGetValue(file.Path, out var entry) || entry.Length != file.Size) throw new InvalidDataException(UiLanguage.English ? "A resource file is missing or has the wrong extracted size." : "资源包缺少文件或展开长度不符。");
             var path = UpdateStorage.SafeChild(directory, file.Path);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             await using var source = entry.Open();
@@ -1077,7 +1078,7 @@ public sealed class UpdateService : IDisposable
 
     private static Dictionary<string, ZipArchiveEntry> ReadArchiveEntries(ZipArchive zip)
     {
-        if (zip.Entries.Count > 100001) throw new InvalidDataException("资源压缩包条目过多。");
+        if (zip.Entries.Count > 100001) throw new InvalidDataException(UiLanguage.English ? "The resource archive contains too many entries." : "资源压缩包条目过多。");
         var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
         var allNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in zip.Entries)
@@ -1085,16 +1086,16 @@ public sealed class UpdateService : IDisposable
             var isDirectory = entry.FullName.EndsWith('/');
             var name = isDirectory ? entry.FullName[..^1] : entry.FullName;
             UpdateStorage.ValidateRelativePath(name);
-            if (!allNames.Add(name)) throw new InvalidDataException("资源压缩包包含重复路径。");
+            if (!allNames.Add(name)) throw new InvalidDataException(UiLanguage.English ? "The resource archive contains duplicate paths." : "资源压缩包包含重复路径。");
             var unixType = (entry.ExternalAttributes >> 16) & 0xF000;
             if (unixType != 0 && unixType != 0x8000 && unixType != 0x4000 || (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException("资源压缩包不能包含链接或特殊文件。");
+                throw new InvalidDataException(UiLanguage.English ? "The resource archive cannot contain links or special files." : "资源压缩包不能包含链接或特殊文件。");
             if (isDirectory)
             {
-                if (entry.Length != 0) throw new InvalidDataException("资源压缩包目录条目无效。");
+                if (entry.Length != 0) throw new InvalidDataException(UiLanguage.English ? "The resource archive contains an invalid folder entry." : "资源压缩包目录条目无效。");
                 continue;
             }
-            if (unixType == 0x4000) throw new InvalidDataException("资源压缩包目录类型无效。");
+            if (unixType == 0x4000) throw new InvalidDataException(UiLanguage.English ? "The resource archive contains an invalid folder type." : "资源压缩包目录类型无效。");
             entries.Add(name, entry);
         }
         return entries;
@@ -1121,7 +1122,7 @@ public sealed class UpdateService : IDisposable
             UpdateSignature.Verify(bytes, _keys, _allowTestKeys);
             return new ManifestRead(bytes, Sources[index]);
         }
-        throw new InvalidDataException("没有配置可用的更新清单来源。");
+        throw new InvalidDataException(UiLanguage.English ? "No usable update manifest source is configured." : "没有配置可用的更新清单来源。");
     }
 
     /// <summary>The envelope and the source that served it, so the interface can name where an answer came from.</summary>
@@ -1180,14 +1181,14 @@ public sealed class UpdateService : IDisposable
             using var response = await GetResponseAsync(target, UpdateSignature.ValidateResponseUri, SourceProbeTimeout, ct).ConfigureAwait(false);
             clock.Stop();
             var detail = target == StableUri
-                ? "可以连上 GitHub（还没检查更新，检查后才测得到这一版的地址）。"
-                : "可以连上，能下载这一版的更新。";
-            return new SourceProbe("GitHub", "程序下载", true, detail, clock.ElapsedMilliseconds);
+                ? (UiLanguage.English ? "GitHub is reachable. Check for updates to test the download link for this release." : "可以连上 GitHub（还没检查更新，检查后才测得到这一版的地址）。")
+                : (UiLanguage.English ? "Connected. This release is available to download." : "可以连上，能下载这一版的更新。");
+            return new SourceProbe("GitHub", (UiLanguage.English ? "App downloads" : "程序下载"), true, detail, clock.ElapsedMilliseconds);
         }
         catch (Exception ex) when (ex is HttpRequestException or TimeoutException or IOException or InvalidDataException or OperationCanceledException)
         {
             clock.Stop();
-            return new SourceProbe("GitHub", "程序下载", false, ex.Message, clock.ElapsedMilliseconds);
+            return new SourceProbe("GitHub", (UiLanguage.English ? "App downloads" : "程序下载"), false, ex.Message, clock.ElapsedMilliseconds);
         }
     }
 
@@ -1200,13 +1201,14 @@ public sealed class UpdateService : IDisposable
         clock.Stop();
         if (result.Error == MirrorChyanError.None)
         {
-            if (!configured) return new SourceProbe("Mirror酱", "程序下载", null, "可以连上，但还没有 CDK，不能从这里下载。", clock.ElapsedMilliseconds);
-            var expiry = result.CdkExpiresAt is { } until ? $"，到期 {until.ToLocalTime():yyyy-MM-dd}" : "";
-            return new SourceProbe("Mirror酱", "程序下载", true, "可以连上，CDK 有效" + expiry + "。", clock.ElapsedMilliseconds);
+            if (!configured) return new SourceProbe(UiLanguage.English ? "MirrorChyan" : "Mirror酱", (UiLanguage.English ? "App downloads" : "程序下载"), null, (UiLanguage.English ? "Connected. Enter a CDK to download from this source." : "可以连上，但还没有 CDK，不能从这里下载。"), clock.ElapsedMilliseconds);
+            var expiry = result.CdkExpiresAt is { } until ? (UiLanguage.English ? $", expires {until.ToLocalTime():yyyy-MM-dd}" : $"，到期 {until.ToLocalTime():yyyy-MM-dd}") : "";
+            var detail = UiLanguage.English ? $"Connected. The CDK is valid{expiry}." : $"可以连上，CDK 有效{expiry}。";
+            return new SourceProbe(UpdateDownloadSourceText.Name(UpdateDownloadSource.MirrorChyan), UiLanguage.English ? "App downloads" : "程序下载", true, detail, clock.ElapsedMilliseconds);
         }
         // A CDK the service rejected is an answer from a reachable service, but it still cannot serve this
         // installation, which is what the row is about.
-        return new SourceProbe("Mirror酱", "程序下载", false, result.Message, clock.ElapsedMilliseconds);
+        return new SourceProbe(UiLanguage.English ? "MirrorChyan" : "Mirror酱", (UiLanguage.English ? "App downloads" : "程序下载"), false, result.Message, clock.ElapsedMilliseconds);
     }
 
     /// <summary>A source that could not be reached or refused to serve, which is the only reason to try another one.</summary>
@@ -1219,7 +1221,7 @@ public sealed class UpdateService : IDisposable
         // a failure. With a single source configured this is exactly the previous 30 second timeout.
         var responseTimeout = TimeSpan.FromSeconds(isLast ? 30 : 12);
         using var response = await GetResponseAsync(source, UpdateSignature.ValidateManifestHost, responseTimeout, ct).ConfigureAwait(false);
-        if (response.Content.Headers.ContentLength > UpdateSignature.MaxManifestBytes) throw new InvalidDataException("更新清单过大。");
+        if (response.Content.Headers.ContentLength > UpdateSignature.MaxManifestBytes) throw new InvalidDataException(UiLanguage.English ? "The update manifest is too large." : "更新清单过大。");
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         return await ReadBoundedAsync(stream, UpdateSignature.MaxManifestBytes, ct).ConfigureAwait(false);
     }
@@ -1238,13 +1240,13 @@ public sealed class UpdateService : IDisposable
             timeout.CancelAfter(responseTimeout);
             HttpResponseMessage response;
             try { response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) { throw new TimeoutException("连接或等待下载响应超时，请重试。", ex); }
+            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) { throw new TimeoutException(UiLanguage.English ? "The connection or download request timed out. Try again." : "连接或等待下载响应超时，请重试。", ex); }
             try
             {
                 allow(response.RequestMessage?.RequestUri);
                 if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Redirect or HttpStatusCode.RedirectMethod or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
                 {
-                    var location = response.Headers.Location ?? throw new InvalidDataException("下载重定向缺少地址。");
+                    var location = response.Headers.Location ?? throw new InvalidDataException(UiLanguage.English ? "The download redirect has no destination." : "下载重定向缺少地址。");
                     uri = location.IsAbsoluteUri ? location : new Uri(uri, location);
                     response.Dispose();
                     continue;
@@ -1254,7 +1256,7 @@ public sealed class UpdateService : IDisposable
             }
             catch { response.Dispose(); throw; }
         }
-        throw new InvalidDataException("下载重定向次数过多。");
+        throw new InvalidDataException(UiLanguage.English ? "Too many download redirects." : "下载重定向次数过多。");
     }
 
     private static async Task<byte[]> ReadBoundedAsync(Stream input, int limit, CancellationToken ct)
@@ -1265,7 +1267,7 @@ public sealed class UpdateService : IDisposable
         {
             var count = await ReadWithTimeoutAsync(input, buffer, ct).ConfigureAwait(false);
             if (count == 0) break;
-            if (output.Length + count > limit) throw new InvalidDataException("更新清单超过大小限制。");
+            if (output.Length + count > limit) throw new InvalidDataException(UiLanguage.English ? "The update manifest exceeds the size limit." : "更新清单超过大小限制。");
             output.Write(buffer, 0, count);
         }
         return output.ToArray();
@@ -1281,12 +1283,12 @@ public sealed class UpdateService : IDisposable
             var count = await ReadWithTimeoutAsync(input, buffer, ct).ConfigureAwait(false);
             if (count == 0) break;
             copied = checked(copied + count);
-            if (copied > length) throw new InvalidDataException("资源流长度超过清单限制。");
+            if (copied > length) throw new InvalidDataException(UiLanguage.English ? "The resource transfer exceeds the size in the manifest." : "资源流长度超过清单限制。");
             digest.AppendData(buffer, 0, count);
             await output.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
             progress?.Invoke(copied);
         }
-        if (copied != length || !Convert.ToHexString(digest.GetHashAndReset()).Equals(hash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("资源文件下载不完整或哈希校验失败。");
+        if (copied != length || !Convert.ToHexString(digest.GetHashAndReset()).Equals(hash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(UiLanguage.English ? "The resource download is incomplete or its hash does not match." : "资源文件下载不完整或哈希校验失败。");
     }
 
     private static async ValueTask<int> ReadWithTimeoutAsync(Stream input, byte[] buffer, CancellationToken ct)
@@ -1294,7 +1296,7 @@ public sealed class UpdateService : IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(60));
         try { return await input.ReadAsync(buffer.AsMemory(), timeout.Token).ConfigureAwait(false); }
-        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) { throw new TimeoutException("资源传输长时间没有响应，请重试。", ex); }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) { throw new TimeoutException(UiLanguage.English ? "The resource transfer timed out. Try again." : "资源传输长时间没有响应，请重试。", ex); }
     }
 
     public void Dispose() { if (_ownsHttp) _http.Dispose(); }
@@ -1310,18 +1312,18 @@ public sealed class UpdateService : IDisposable
         {
             var state = UpdateStorage.Read<UpdaterState>(_statePath);
             state.EnsureChannels();
-            if (state.HighestSequence < 0 || (state.HighestSequence > 0 && !UpdateSignature.IsHash(state.HighestPayloadHash))) throw new InvalidDataException("清单序号状态无效。");
+            if (state.HighestSequence < 0 || (state.HighestSequence > 0 && !UpdateSignature.IsHash(state.HighestPayloadHash))) throw new InvalidDataException(UiLanguage.English ? "Invalid manifest sequence state." : "清单序号状态无效。");
             foreach (var (keyId, record) in state.Channels)
             {
                 if (string.IsNullOrEmpty(keyId) || keyId.Length > 100 || record is null || record.Sequence < 0 ||
                     (record.Sequence > 0 && !UpdateSignature.IsHash(record.PayloadHash)))
-                    throw new InvalidDataException("清单序号状态无效。");
+                    throw new InvalidDataException(UiLanguage.English ? "Invalid manifest sequence state." : "清单序号状态无效。");
             }
             return state;
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
         {
-            throw new InvalidDataException("更新状态无法读取，已停用在线更新以保留清单防回退记录。请保留 update-state.json 并联系维护者修复。", ex);
+            throw new InvalidDataException(UiLanguage.English ? "IMao cannot read the update state. Online updates are disabled to preserve rollback protection. Keep update-state.json and contact support." : "更新状态无法读取，已停用在线更新以保留清单防回退记录。请保留 update-state.json 并联系维护者修复。", ex);
         }
     }
 

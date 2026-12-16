@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include <Windows.h>
 #include <algorithm>
 #include <chrono>
@@ -36,7 +37,7 @@ public:
         std::scoped_lock lock(mutex_);
         if (!frameReady_ || now < frameAt_ || now - frameAt_ >= std::chrono::milliseconds(150) ||
             profile != frameProfile_ || generation != frameGeneration_)
-            throw std::invalid_argument("当前路线工具栏或地图画面尚未就绪");
+            throw std::invalid_argument(DisplayLanguage::Choose("当前路线工具栏或地图画面尚未就绪", "Route toolbar or map not ready"));
         state_ = {}; state_.sessionId = ++nextSession_; state_.phase = "awaitingFocus";
         state_.hostHwnd = host; state_.hostProcess = hostProcess; state_.gameHwnd = game;
         state_.profileId = profile; state_.contextGeneration = generation;
@@ -53,15 +54,15 @@ public:
         std::scoped_lock lock(mutex_);
         frameReady_ = ready; frameAt_ = now; frameProfile_ = profile; frameGeneration_ = generation;
         if (state_.phase != "ended" && (!ready || profile != state_.profileId || generation != state_.contextGeneration))
-            EndLocked("地图画面或上下文已变化，已取消本次操作", now);
+            EndLocked(DisplayLanguage::Choose("地图画面或上下文已变化，已取消本次操作", "Map or context changed. Action canceled."), now);
     }
     State Push(std::uint64_t session, Sample sample, bool focused, Clock::time_point now = Clock::now()) {
         std::scoped_lock lock(mutex_);
         CheckTimeLocked(now);
         if (session != state_.sessionId || state_.phase == "ended") return state_;
-        if (!sample.connected || !focused) { EndLocked("手柄断开或输入窗口失焦，已取消本次操作", now); return state_; }
-        if (sample.sequence <= lastSequence_) { EndLocked("输入序列已失效，已取消本次操作", now); return state_; }
-        if (samples_.size() >= 32) { EndLocked("输入积压，已取消本次操作", now); return state_; }
+        if (!sample.connected || !focused) { EndLocked(DisplayLanguage::Choose("手柄断开或输入窗口失焦，已取消本次操作", "Controller disconnected or focus lost. Action canceled."), now); return state_; }
+        if (sample.sequence <= lastSequence_) { EndLocked(DisplayLanguage::Choose("输入序列已失效，已取消本次操作", "Input expired. Action canceled."), now); return state_; }
+        if (samples_.size() >= 32) { EndLocked(DisplayLanguage::Choose("输入积压，已取消本次操作", "Input backlog. Action canceled."), now); return state_; }
         lastSequence_ = sample.sequence; lastInputAt_ = now; sample.receivedAt = now;
         state_.active = true; if (state_.phase == "awaitingFocus") state_.phase = "toolbar";
         samples_.push_back(sample); return state_;
@@ -134,7 +135,7 @@ private:
     void CheckTimeLocked(Clock::time_point now) {
         if (state_.phase == "ended") return;
         const auto maximum = state_.active ? std::chrono::milliseconds(350) : std::chrono::milliseconds(1000);
-        if (now < lastInputAt_ || now - lastInputAt_ >= maximum) EndLocked("输入超时，已取消本次操作", now);
+        if (now < lastInputAt_ || now - lastInputAt_ >= maximum) EndLocked(DisplayLanguage::Choose("输入超时，已取消本次操作", "Input timed out. Action canceled."), now);
     }
     void EndLocked(const std::string& message, Clock::time_point now = Clock::now()) {
         if (state_.phase == "ended") return;

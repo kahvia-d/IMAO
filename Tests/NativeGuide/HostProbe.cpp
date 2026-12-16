@@ -7,11 +7,15 @@
 #include "../../IMao-Core/src/ImguiDraw/Items/DrawItemBase.h"
 #include "../../IMao-Core/src/Runtime/RuntimeStatus.h"
 #include "../../IMao-Core/src/Runtime/GamepadContext.h"
+#include "../../IMao-Core/src/Runtime/DisplayLanguage.h"
 #include <iostream>
 #include <psapi.h>
+#include <imm.h>
+#pragma comment(lib,"imm32.lib")
 #include "../../IMao-Core/src/CoreHost/Guide/GameChoices.h"
 
 using Json = nlohmann::json;
+void CheckMapInput(HWND reader);
 static void Check(bool valid, const char* reason) {
     if (!valid) throw std::runtime_error(reason);
 }
@@ -43,6 +47,9 @@ int wmain(int argc, wchar_t** argv) try {
     auto desk=CreateDesktopW((L"IMao-Guide-"+std::to_wstring(GetCurrentProcessId())).c_str(),
         nullptr,nullptr,0,GENERIC_ALL,nullptr);
     Check(desk && SetThreadDesktop(desk),"private desktop");
+    // This private desktop has no input-method service. Do not start its text
+    // monitor on the probe thread when a gallery window receives focus.
+    ImmDisableIME(0);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     ResourceSnapshotContext::Initialize({{"bundled",true},{"baselineRoot",assets.string()},
         {"mapDataRoot",(assets/"KuroMap").string()},{"mapIconRoot",(assets/"KuroMapIcons").string()}});
@@ -71,6 +78,52 @@ int wmain(int argc, wchar_t** argv) try {
     Json point={{"type","markerSelected"},{"profileId",DrawItemBase::MarkerProfile()},
         {"sceneName","MengshuTianluo"},{"pointId","1554458354592505856"},{"stateId",912},
         {"countryId",1},{"floorId",""},{"level","0"},{"nameId","qzx_03"},{"completed",false}};
+    if (DisplayLanguage::English()) {
+        Check(ResourceSnapshotContext::ExecutableDirectory()==out && out.filename()=="english","isolated English fixture");
+        auto pack=out/"Languages"/"en-US";
+        guide::WriteFileAtomic(pack/"terms.json",Json{{"精密奇藏箱","Premium Supply Chest"}}.dump());
+        guide::WriteFileAtomic(pack/"guides.json",Json{{guide::HashName("可直接采集").substr(0,64),"Collect it directly."}}.dump());
+        Json response={{"data",{{"id",point["pointId"]},{"stateId",912},{"name","精密奇藏箱"},
+            {"content",{{"description","可直接采集"}}}}}};
+        auto cache=out/"IMao-WinUI"/"GuideCache"/"details"/"912-1554458354592505856.json";
+        auto openEnglish=[&] {
+            guide::WriteFileAtomic(cache,Json{{"savedAt",guide::NowUtc()},{"response",response}}.dump());
+            native.Enqueue(point); pump(250);
+            auto h=reinterpret_cast<HWND>(DrawItemBase::VisibleGuideWindow().value("hwnd",uint64_t{}));
+            auto card=reinterpret_cast<guide::Window*>(GetWindowLongPtrW(h,GWLP_USERDATA));
+            Check(card && !card->loading,"English card ready");
+            return card;
+        };
+        auto card=openEnglish();
+        Check(card->DisplayedName()==L"Premium Supply Chest" && card->DisplayedText()==L"Collect it directly.",
+            "display translated official text");
+        Capture(card->hwnd,out/"translated.bmp");
+        Click(card->hwnd,160,103); pump(50);
+        Check(card->DisplayedName()==L"精密奇藏箱" && card->DisplayedText()==L"可直接采集",
+            "one click restores the original text");
+        Click(card->hwnd,160,103); pump(50);
+        Check(card->DisplayedText()==L"Collect it directly.","one click returns to English");
+        response["data"]["content"]["description"]="攻略已更新";
+        card=openEnglish();
+        Check(card->DisplayedText()==L"攻略已更新" && card->detail.metadata.find(L"Original Chinese")!=std::wstring::npos,
+            "a changed source can never inherit a stale translation");
+        auto custom=point;
+        custom["stopKind"]="free"; custom["localName"]="精密奇藏箱";
+        guide::Content content(assets/"KuroMap",out/"local");
+        auto free=content.Resolve(custom,false,{},[](const guide::Detail&){});
+        Check(free.name==L"精密奇藏箱" && free.status==L"Custom point","custom point names remain verbatim");
+        guide::GameChoices choices({{"action","OpenAssistant"},{"profileId","local"}},71,{},GetActiveWindow);
+        Json route={{"accepted",true},{"data",{{"profileId","local"},{"active",{{"name","精密奇藏箱"}}},
+            {"navigationStatus","paused"},{"currentTarget",{{"name","精密奇藏箱"}}}}}};
+        Check(choices.BeginMenu(route) && choices.window.title==L"Route actions" &&
+            choices.window.notice.starts_with(L"精密奇藏箱") && choices.window.rows[1].meta==L"Premium Supply Chest",
+            "English route actions preserve custom names and localize official targets");
+        native.Suspend(true);
+        DrawItemBase::Shutdown();
+        DestroyWindow(owner);
+        std::cout<<"PASS English guide, original toggle, changed source, custom names and route menu"<<std::endl;
+        return 0;
+    }
     // With the network cancelled, a missing cache must still resolve the same local entry.
     guide::Content uncached(assets/"KuroMap",out/"empty");
     std::stop_source stopped;
@@ -79,6 +132,67 @@ int wmain(int argc, wchar_t** argv) try {
     Check(text.name==L"精密奇藏箱" && !text.description.empty(),"local point lookup");
     Check(!guide::Https("https://kurobbs.com.example.org/image.png",true) &&
           !guide::Https("file:///image.png",false),"image origin");
+    const std::string image="https://prod-alicdn-community.kurobbs.com/forum/test.JPEG";
+    const std::string transform="?x-oss-process=image/resize,w_640/quality,q_80/format,webp";
+    Check(guide::PreviewUrl(image)==image+transform && guide::PreviewUrl(image+"?sig=123").empty() &&
+        guide::PreviewUrl(image+"#x").empty() && guide::PreviewUrl(image+".gif").empty() &&
+        guide::PreviewUrl("https://static.kurobbs.com/file.jpg").empty(),"public CDN transform eligibility");
+    static std::vector<std::string> requestsMade;
+    guide::Content thumbnails(assets/"KuroMap",out/"preview",[](const guide::Address& address,std::stop_token,
+        const std::string&,int) {
+        requestsMade.push_back(address.path);
+        if (address.preview && address.path.starts_with("/offline")) throw std::runtime_error("offline");
+        if (address.preview && !address.path.starts_with("/wrong")) return std::string("RIFF....WEBP....");
+        return std::string("\xff\xd8\xff............");
+    });
+    const auto thumb=thumbnails.Preview(image,{});
+    Check(thumb.preview && requestsMade==std::vector<std::string>{"/forum/test.JPEG"+transform},
+        "no eager original on a preview hit");
+    const auto original=thumbnails.Image(image,{});
+    Check(original!=thumb.file && thumbnails.Preview(image,{}).file==original && requestsMade.size()==2,
+        "preview and full resolution have separate cache entries and prefer an existing original");
+    for (const std::string file:{"offline","wrong"}) {
+        const auto url="https://prod-alicdn-community.kurobbs.com/"+file+".png";
+        const auto recovered=thumbnails.Preview(url,{});
+        Check(!recovered.preview && requestsMade.back()=="/"+file+".png","network and format fallback");
+    }
+    requestsMade.clear();
+    thumbnails.Prefetch(image+"?signed",{});
+    thumbnails.Prefetch(image+".jpg",{});
+    Check(requestsMade.size()==1 && requestsMade[0].ends_with(transform),"only preview URLs are prefetched");
+    {
+        // An incomplete RIFF file passes the signature check but cannot decode.
+        // Use the fixture's local PNG/JPEG in place of a network full-resolution response.
+        guide::Window viewer;
+        int originals=0;
+        const auto first=std::filesystem::directory_iterator(out/"IMao-WinUI"/"GuideCache"/"images")->path();
+        viewer.action=[&](guide::Action action) {
+            if (action==guide::Action::Original) { ++originals; viewer.ShowPhoto(first); }
+        };
+        auto waitForDecode=[&] {
+            const auto until=GetTickCount64()+5000;
+            while (!viewer.HasPreview() && !viewer.failed && GetTickCount64()<until) pump(15);
+            if (!viewer.HasPreview()) std::cerr<<"WIC original requests="<<originals<<" window error="<<viewer.failed<<std::endl;
+        };
+        viewer.ShowPhoto(thumb.file,true);
+        waitForDecode();
+        Check(viewer.HasPreview() && originals==1,"failed WIC preview decode retries the original exactly once");
+        viewer.ClearPhoto();
+        viewer.ShowPhoto(first,true);
+        waitForDecode();
+        Check(viewer.HasPreview() && originals==1,"a decoded preview never eagerly loads the original");
+        viewer.action=[&](guide::Action action) {
+            if (action==guide::Action::Original) {
+                Check(!viewer.DisplayedPhoto(),"no blurry placeholder while waiting for the original");
+                ++originals;
+                viewer.ShowPhoto({});
+            }
+        };
+        Check(viewer.Expand(true) && originals==2 && viewer.HasPreview(),"failed enlargement retains the preview");
+        Check(bool(viewer.DisplayedPhoto()),"failed enlargement displays the retained preview");
+        viewer.ClearPhoto();
+        Check(!viewer.DisplayedPhoto(),"a different page never inherits a failed page's preview");
+    }
     ItemDatas chest;
     chest.nameId="qzx_03"; chest.itemId="1554458354592505856"; chest.layer={912,1,"","0"};
     auto open=[&] {
@@ -94,6 +208,9 @@ int wmain(int argc, wchar_t** argv) try {
     pump(350);
     auto card=window(h);
     Check(card && card->detail.name==L"精密奇藏箱" && card->detail.pictures.size()==2,"cached gallery");
+    CheckMapInput(h);
+    pump(60);
+    Check(IsWindowVisible(h),"temporary map loss leaves the guide readable");
     std::cout<<"private KiB before="<<warm<<" open="<<Memory()<<std::endl;
     Capture(h,out/"native.bmp");
     Click(h,220,310);
@@ -109,6 +226,13 @@ int wmain(int argc, wchar_t** argv) try {
     auto delayed=DrawItemBase::VisibleGuideWindow();
     delayed["type"]="markerGuideCompleteRequested";
     h=open();
+    auto staleClear=delayed;
+    staleClear["type"]="markerSelectionCleared";
+    staleClear["reason"]="map-blank";
+    native.Enqueue(staleClear);
+    native.Enqueue({{"type","markerSelectionCleared"}});
+    pump(60);
+    Check(IsWindowVisible(h),"an unbound or late clear cannot close a reopened guide");
     native.Enqueue(delayed); pump(80);
     Check(updates==0 && IsWindow(h),"stale event");
     Click(h,210,560); pump(120);
@@ -117,6 +241,12 @@ int wmain(int argc, wchar_t** argv) try {
     Check(window(h)->completed,"reopening reads the saved completion from the ledger");
     Click(h,210,560); pump(120);
     Check(updates==2 && IsWindow(h) && !window(h)->completed,"undo completion");
+    auto explicitClear=DrawItemBase::VisibleGuideWindow();
+    explicitClear["type"]="markerSelectionCleared";
+    explicitClear["reason"]="map-blank";
+    native.Enqueue(explicitClear); pump(80);
+    Check(!IsWindow(h),"current map dismissal still closes the guide");
+    h=open();
     SendMessageW(h,WM_CLOSE,0,0); pump(100);
     const auto gdi=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
     const auto user=GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS);

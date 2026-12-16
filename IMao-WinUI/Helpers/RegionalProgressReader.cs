@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using System.Text.Json;
 
 namespace IMao_WinUI.Helpers;
@@ -39,7 +40,7 @@ internal sealed class RegionalProgressReader
             using var doc = JsonDocument.Parse(stream);
             if (doc.RootElement.ValueKind != JsonValueKind.Object ||
                 !doc.RootElement.TryGetProperty("points", out var points) || points.ValueKind != JsonValueKind.Object)
-                throw new JsonException("进度文件缺少有效的点位数据。");
+                throw new JsonException(UiText.Get("进度文件缺少有效的点位数据。"));
             foreach (var point in points.EnumerateObject())
                 if (point.Value.ValueKind == JsonValueKind.Object &&
                     point.Value.TryGetProperty("completed", out var flag) && flag.ValueKind == JsonValueKind.True)

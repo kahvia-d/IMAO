@@ -40,4 +40,5 @@
          Exclude="../../IMao-WinUI/Services/CoreHostService.cs;../../IMao-WinUI/Services/GamepadInputService.cs;../../IMao-WinUI/Services/LocalSettingsService.cs;../../IMao-WinUI/Services/AppNotificationService.cs" />
 <PRIResource Include="../../IMao-WinUI/Strings/zh-CN/Resources.resw" Link="Strings/zh-CN/Resources.resw" />
 <Content Include="../../IMao-WinUI/Assets/WindowIcon.ico" Link="Assets/WindowIcon.ico" CopyToOutputDirectory="PreserveNewest" />
+<Content Include="../../IMao-WinUI/Languages/en-US/terms.json" Link="Languages/en-US/terms.json" CopyToOutputDirectory="PreserveNewest" />
 </ItemGroup></Project>

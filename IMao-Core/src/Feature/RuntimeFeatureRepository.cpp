@@ -1,4 +1,5 @@
-﻿#include "LegacyFeatureExclusions.h"
+﻿#include "../Runtime/UiLanguage.h"
+#include "LegacyFeatureExclusions.h"
 #include "RuntimeFeatureRepository.h"
 #include "Match/AppendFeatureBatch.h"
 #include "Match/MappedDescriptorStorage.h"
@@ -230,7 +231,7 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
         Diagnostics::Record("resource-load", "stage=map-features durationMs=" +
             std::to_string(ElapsedMilliseconds(mapStart)) + " keypoints=" +
             std::to_string(loaded->map.imgKeypoints.size()));
-        RuntimeStatus::SetMessage("基础地图特征已就绪，正在读取地图索引与图标资源");
+        RuntimeStatus::SetMessage(DisplayLanguage::Choose("基础地图特征已就绪，正在读取地图索引与图标资源", "Base map ready. Loading index and icons"));
         if (stopToken.stop_requested()) throw std::runtime_error("feature preload cancelled");
 
         const auto visualStart = std::chrono::steady_clock::now();
@@ -280,7 +281,7 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
             throw std::runtime_error("icon feature resources failed to load");
         }
 
-        RuntimeStatus::SetMessage("正在加载扩展地图特征包，请稍候");
+        RuntimeStatus::SetMessage(DisplayLanguage::Choose("正在加载扩展地图特征包，请稍候", "Loading regional map features"));
         const auto kuroLoadStart = std::chrono::steady_clock::now();
         wchar_t mappingFlag[4]{};
         const bool mappingDisabled = GetEnvironmentVariableW(L"IMAO_DESCRIPTOR_MAPPING", mappingFlag, 4) == 1 && mappingFlag[0] == L'0';
@@ -301,8 +302,8 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
                 throw std::runtime_error("selected tile package failed: " + Utf8Text(kuro.directoryPath) + " " + kuro.error);
             if (kuro.loaded && kuro.runtimeApproved) {
                 ++loadedKuroPack;
-                RuntimeStatus::SetMessage("正在整合扩展地图索引：" + kuro.directoryName + "（" +
-                    std::to_string(loadedKuroPack) + "/" + std::to_string(approvedKuroPackCount) + "）");
+                RuntimeStatus::SetMessage(DisplayLanguage::Choose("正在整合扩展地图索引：", "Merging regional index · ") + kuro.directoryName + DisplayLanguage::Choose("（", " (") +
+                    std::to_string(loadedKuroPack) + "/" + std::to_string(approvedKuroPackCount) + DisplayLanguage::Choose("）", ")"));
                 const auto packRows = static_cast<std::uint32_t>(kuro.keypointCount);
                 const auto kuroMergeStart = std::chrono::steady_clock::now();
                 const auto rowBase = mergedFeatureRows;
@@ -349,7 +350,7 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
                 " error=" + kuro.error);
         }
 
-        RuntimeStatus::SetMessage("正在加载候选地图定位资源");
+        RuntimeStatus::SetMessage(DisplayLanguage::Choose("正在加载候选地图定位资源", "Loading candidate regions"));
         if (streamReady) {
             if (streamed.imgKeypoints.size() != mergedFeatureRows ||
                 streamed.imgDescriptors.rows != static_cast<int>(mergedFeatureRows))
@@ -366,8 +367,8 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
                 throw std::runtime_error("selected candidate package failed: " + Utf8Text(candidate.directoryPath) + " " + candidate.error);
             if (candidate.loaded) {
                 ++loadedCandidatePack;
-                RuntimeStatus::SetMessage("正在整合候选地图索引：" + candidate.directoryName + "（" +
-                    std::to_string(loadedCandidatePack) + "/" + std::to_string(candidates.size()) + "）");
+                RuntimeStatus::SetMessage(DisplayLanguage::Choose("正在整合候选地图索引：", "Merging candidate index · ") + candidate.directoryName + DisplayLanguage::Choose("（", " (") +
+                    std::to_string(loadedCandidatePack) + "/" + std::to_string(candidates.size()) + DisplayLanguage::Choose("）", ")"));
                 const auto candidateMergeStart = std::chrono::steady_clock::now();
                 const auto rowBase = mergedFeatureRows;
                 MapVisualIndex shard;
@@ -407,7 +408,7 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
         }
 
         if (!mapFeatureAdditions.empty()) {
-            RuntimeStatus::SetMessage("正在一次性合并全部地图特征");
+            RuntimeStatus::SetMessage(DisplayLanguage::Choose("正在一次性合并全部地图特征", "Combining all map features"));
             const auto mergeStart = std::chrono::steady_clock::now();
             std::string mergeError;
             if (!AppendFeatureBatch(loaded->map, mapFeatureAdditions, mergeError)) {
@@ -420,7 +421,7 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
         }
 
         if (loaded->visualIndexReady) {
-            RuntimeStatus::SetMessage("正在整理地图定位索引");
+            RuntimeStatus::SetMessage(DisplayLanguage::Choose("正在整理地图定位索引", "Organizing location index"));
             const auto finalizeStart = std::chrono::steady_clock::now();
             std::string finalizeError;
             if (!FinalizeMergedVisualIndex(loaded->visualIndex, finalizeError)) {
@@ -457,7 +458,7 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
             std::to_string(loaded->visualIndexReady) + " tiles=" +
             std::to_string(loaded->visualIndex.tiles.size()) + " error=" + visualError);
         if (!loaded->visualIndexReady) {
-            throw std::runtime_error("地图视觉索引不可用：" + visualError);
+            throw std::runtime_error(DisplayLanguage::Choose("地图视觉索引不可用：", "Visual index unavailable. ") + visualError);
         }
         // All on-disk checks and shard merges are complete. Runtime scoring
         // uses postings; release the build histogram copy before any reader sees it.
@@ -500,7 +501,7 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
         if (!mappingDisabled && !mapped) Diagnostics::Record("descriptor-storage-error", "point=preload fallback=heap error=" + storageError);
         if (mapped && !residentKnown) Diagnostics::Record("descriptor-storage-error", "point=preload residencyUnknown=1 error=" + residentError);
         if (stopToken.stop_requested()) throw std::runtime_error("feature preload cancelled");
-        RuntimeStatus::SetMessage("地图识别资源已就绪");
+        RuntimeStatus::SetMessage(DisplayLanguage::Choose("地图识别资源已就绪", "Map recognition ready"));
         // Includes temporary source pack arrays until this scope exits. Keep the
         // load peak separate from the retained shared resources below.
         Diagnostics::RecordMemory("resource-load-complete");
@@ -508,7 +509,7 @@ void RuntimeFeatureRepository::Load(std::stop_token stopToken, std::filesystem::
     catch (const std::exception& exception) {
         failure = exception.what();
         Diagnostics::Record("resource-load-failed", "stage=preload error=" + failure);
-        RuntimeStatus::SetCoreState("faulted", "地图资源加载失败：" + failure);
+        RuntimeStatus::SetCoreState("faulted", DisplayLanguage::Choose("地图资源加载失败：", "Map resources failed to load. ") + failure);
         loaded.reset();
     }
 

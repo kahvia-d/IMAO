@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include "HandRouteEditor.h"
 #include <deque>
 
@@ -32,22 +33,22 @@ public:
     void SelectIcon(FreePointIcon value) {
         RequireActive();
         if(category==FreePointCategory::Collectible&&value!=FreePointIcon::Number)
-            throw std::invalid_argument("收集物路线只能使用数字图标");
+            throw std::invalid_argument(DisplayLanguage::Choose("收集物路线只能使用数字图标", "Collectible routes require number icons"));
         icon=value;
     }
     void Start(int sceneId,int stateId,FreePointCategory value=FreePointCategory::Daily,std::string id={},bool farming=false) {
-        if(!Scene::IsKnown(sceneId))throw std::invalid_argument("请先在游戏大地图上打开要绘制的区域");
-        if(stateId<=0)throw std::invalid_argument("当前地图没有点位数据，无法手绘");
+        if(!Scene::IsKnown(sceneId))throw std::invalid_argument(DisplayLanguage::Choose("请先在游戏大地图上打开要绘制的区域", "Open the region you want to draw in"));
+        if(stateId<=0)throw std::invalid_argument(DisplayLanguage::Choose("当前地图没有点位数据，无法手绘", "No marker data for this map"));
         if((active||Pending())&&scene!=sceneId)
-            throw std::invalid_argument("请先保存或放弃另一张地图的手绘路线");
-        if(active&&categoryLocked){if(value!=category)throw std::invalid_argument("已经开始加点，路线类型不能更改");return;}
+            throw std::invalid_argument(DisplayLanguage::Choose("请先保存或放弃另一张地图的手绘路线", "Save or discard the drawing on the other map first"));
+        if(active&&categoryLocked){if(value!=category)throw std::invalid_argument(DisplayLanguage::Choose("已经开始加点，路线类型不能更改", "Cannot change type after adding points"));return;}
         if(Pending()){active=true;return;}
         Cancel();active=true;scene=sceneId;state=stateId;category=value;routeId=std::move(id);
         farmMode=value==FreePointCategory::Daily&&farming;
     }
     void Edit(const Plan& plan) {
-        if(active||Pending())throw std::invalid_argument("请先保存或放弃当前手绘草稿");
-        if(!plan.handDrawn)throw std::invalid_argument("只能修改手绘路线");
+        if(active||Pending())throw std::invalid_argument(DisplayLanguage::Choose("请先保存或放弃当前手绘草稿", "Save or discard your current sketch first"));
+        if(!plan.handDrawn)throw std::invalid_argument(DisplayLanguage::Choose("只能修改手绘路线", "Only drawn routes can be edited"));
         auto next=EditorFromPlan(plan);HandRouteOrder(next);
         Cancel();editor=std::move(next);original=plan;scene=plan.sceneId;
         state=Scene::Find(scene)->kuroStateId;routeId=plan.id;category=plan.routeCategory;
@@ -55,11 +56,11 @@ public:
     }
     ItemDatas Add(const ItemDatas& point) {
         RequireActive();
-        if(point.layer.stateId!=state)throw std::invalid_argument("手绘路线只能在同一张地图上");
+        if(point.layer.stateId!=state)throw std::invalid_argument(DisplayLanguage::Choose("手绘路线只能在同一张地图上", "Draw the entire route on one map"));
         if(!IsFreeStop(point)&&!point.itemId.empty())
             for(const auto& node:editor.nodes)if(Key(node.point)==Key(point))return node.point;
-        if(Size()>=MaxTargets)throw std::invalid_argument("单条路线最多 500 点");
-        if(!std::isfinite(point.itemMapROC.x)||!std::isfinite(point.itemMapROC.y))throw std::invalid_argument("手绘点位坐标无效");
+        if(Size()>=MaxTargets)throw std::invalid_argument(DisplayLanguage::Choose("单条路线最多 500 点", "Up to 500 markers per route"));
+        if(!std::isfinite(point.itemMapROC.x)||!std::isfinite(point.itemMapROC.y))throw std::invalid_argument(DisplayLanguage::Choose("手绘点位坐标无效", "Invalid marker coordinates"));
         auto stop=point;
         if(IsFreeStop(point)||point.itemId.empty()) {
             stop=ItemDatas{};stop.itemId="free:"+std::to_string(editor.nextFreeId++);
@@ -71,7 +72,7 @@ public:
     }
     void Connect(const std::string& from,const std::string& to) {
         RequireActive();
-        if(from==to||!FindHandNode(editor,from)||!FindHandNode(editor,to))throw std::invalid_argument("请选择两个不同的路线点位");
+        if(from==to||!FindHandNode(editor,from)||!FindHandNode(editor,to))throw std::invalid_argument(DisplayLanguage::Choose("请选择两个不同的路线点位", "Choose two different route markers"));
         auto next=editor;
         std::erase_if(next.edges,[&](const auto& edge){return edge.from==from||edge.to==to||(edge.from==to&&edge.to==from);});
         next.edges.push_back({from,to});HandRouteOrder(next);
@@ -79,7 +80,7 @@ public:
         Remember();editor=std::move(next);
     }
     void Remove(const std::string& id) {
-        RequireActive();if(!FindHandNode(editor,id))throw std::invalid_argument("点位已不在编辑路线中");
+        RequireActive();if(!FindHandNode(editor,id))throw std::invalid_argument(DisplayLanguage::Choose("点位已不在编辑路线中", "Marker no longer in the route"));
         auto next=editor;std::string before,after;
         for(const auto& edge:next.edges){if(edge.to==id)before=edge.from;if(edge.from==id)after=edge.to;}
         std::erase_if(next.edges,[&](const auto& e){return e.from==id||e.to==id;});
@@ -106,7 +107,7 @@ public:
     }
     Plan Commit(const std::string& id,const std::string& name,const std::string& profile) const {
         const auto ordered=OrderedPoints();
-        if(ordered.size()<2)throw std::runtime_error("请连接成唯一一条至少两个点的路线后再保存");
+        if(ordered.size()<2)throw std::runtime_error(DisplayLanguage::Choose("请连接成唯一一条至少两个点的路线后再保存", "Connect at least two markers into a single path before saving"));
         Plan plan=original.value_or(Plan{});
         plan.id=id;plan.name=EditingSaved()?original->name:name;plan.profileId=profile;plan.sceneId=scene;
         plan.handDrawn=true;plan.routeCategory=category;
@@ -127,7 +128,7 @@ private:
     std::vector<ItemDatas> points;
     std::deque<HandRouteEditor> history;
     std::optional<Plan> original;
-    void RequireActive() const { if(!active)throw std::runtime_error("请先开始手绘路线"); }
+    void RequireActive() const { if(!active)throw std::runtime_error(DisplayLanguage::Choose("请先开始手绘路线", "Start drawing a route first")); }
     void Remember(){if(history.size()==100)history.pop_front();history.push_back(editor);}
     void RefreshPoints(){points.clear();for(const auto& node:editor.nodes)points.push_back(node.point);}
 };

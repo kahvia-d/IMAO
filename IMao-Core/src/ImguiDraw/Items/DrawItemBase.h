@@ -77,6 +77,8 @@ public:
     static void UpdateMarkerContext(const std::string& sceneName);
     static void ClearMarkerCandidates(bool force = false);
     static void SelectMarker(const std::string& scene, const ItemDatas& item, POINT desktopPosition, const std::string& profileId = "");
+    static void SelectMarker(const std::string& scene, const ItemDatas& item, POINT desktopPosition,
+        const std::string& profileId, std::uint64_t mapSelectionId);
     static void SetGuideWindow(HWND window, const json& registration = json::object());
     static json FocusedGuideWindow();
     static json VisibleGuideWindow();

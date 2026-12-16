@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -33,8 +34,8 @@ public sealed class LocalAccountCatalog
     internal const int MaximumIdLength = 96;
     /// <summary>The id the application starts on when nothing else is recorded.</summary>
     public const string DefaultId = "local";
-    private const string ReadWarning = "记录本目录无法读取，当前使用默认记录本；原文件已保留，未做任何改动。";
-    private const string WriteWarning = "记录本目录无法保存，本次选择只在这次运行内有效。";
+    private static string ReadWarning => UiText.Get("记录本目录无法读取，当前使用默认记录本；原文件已保留，未做任何改动。");
+    private static string WriteWarning => UiText.Get("记录本目录无法保存，本次选择只在这次运行内有效。");
 
     private readonly string legacySelectionPath;
     private readonly string credentialsDirectory;
@@ -186,7 +187,7 @@ public sealed class LocalAccountCatalog
     public bool TrySetActive(string id, out string error)
     {
         error = "";
-        if (!IsValidId(id)) { error = "记录本 id 不合法。"; return false; }
+        if (!IsValidId(id)) { error = UiText.Get("记录本 id 不合法。"); return false; }
         int index = accounts.FindIndex(account => account.Id == id);
         if (index < 0)
         {
@@ -220,9 +221,9 @@ public sealed class LocalAccountCatalog
         adopted = null;
         error = "";
         if (!persistable) { error = ReadWarning; return false; }
-        if (!IsValidId(id)) { error = "记录本 id 不合法。"; return false; }
-        if (accounts.Any(account => account.Id == id)) { error = $"记录本 {id} 已经在列表里。"; return false; }
-        if (accounts.Count >= MaximumAccounts) { error = $"最多只能有 {MaximumAccounts} 个记录本。"; return false; }
+        if (!IsValidId(id)) { error = UiText.Get("记录本 id 不合法。"); return false; }
+        if (accounts.Any(account => account.Id == id)) { error = UiText.Format($"记录本 {id} 已经在列表里。"); return false; }
+        if (accounts.Count >= MaximumAccounts) { error = UiText.Format($"最多只能有 {MaximumAccounts} 个记录本。"); return false; }
         // An id that names its own account keeps that binding, exactly as seeding would have set it.
         string binding = IsValidKuroAccount(kuroAccountId) ? kuroAccountId : SeedBinding(id);
         if (binding.Length > 0 && accounts.Any(account => account.KuroAccountId == binding)) binding = "";
@@ -236,11 +237,11 @@ public sealed class LocalAccountCatalog
     {
         created = null;
         error = "";
-        if (!IsValidName(name)) { error = $"记录本名字需要 1~{MaximumNameLength} 个字符，且不能包含控制字符。"; return false; }
-        if (kuroAccountId.Length > 0 && !IsValidKuroAccount(kuroAccountId)) { error = "库街区账号只能填数字，或留空表示不绑定。"; return false; }
-        if (accounts.Count >= MaximumAccounts) { error = $"最多只能有 {MaximumAccounts} 个记录本。"; return false; }
+        if (!IsValidName(name)) { error = UiText.Format($"记录本名字需要 1~{MaximumNameLength} 个字符，且不能包含控制字符。"); return false; }
+        if (kuroAccountId.Length > 0 && !IsValidKuroAccount(kuroAccountId)) { error = UiText.Get("库街区账号只能填数字，或留空表示不绑定。"); return false; }
+        if (accounts.Count >= MaximumAccounts) { error = UiText.Format($"最多只能有 {MaximumAccounts} 个记录本。"); return false; }
         if (kuroAccountId.Length > 0 && accounts.Any(account => account.KuroAccountId == kuroAccountId))
-        { error = $"库街区账号 {kuroAccountId} 已经绑定在另一个记录本上；一个账号只能绑定一个记录本。"; return false; }
+        { error = UiText.Format($"库街区账号 {kuroAccountId} 已经绑定在另一个记录本上；一个账号只能绑定一个记录本。"); return false; }
         string id = NewId();
         created = new LocalAccount(id, name.Trim(), kuroAccountId, DateTimeOffset.UtcNow, null);
         accounts.Add(created);
@@ -251,9 +252,9 @@ public sealed class LocalAccountCatalog
     public bool TryRename(string id, string name, out string error)
     {
         error = "";
-        if (!IsValidName(name)) { error = $"记录本名字需要 1~{MaximumNameLength} 个字符，且不能包含控制字符。"; return false; }
+        if (!IsValidName(name)) { error = UiText.Format($"记录本名字需要 1~{MaximumNameLength} 个字符，且不能包含控制字符。"); return false; }
         int index = accounts.FindIndex(account => account.Id == id);
-        if (index < 0) { error = $"没有名为 {id} 的记录本。"; return false; }
+        if (index < 0) { error = UiText.Format($"没有名为 {id} 的记录本。"); return false; }
         accounts[index] = accounts[index] with { Name = name.Trim() };
         Save();
         return true;
@@ -266,11 +267,11 @@ public sealed class LocalAccountCatalog
     public bool TryBind(string id, string kuroAccountId, out string error)
     {
         error = "";
-        if (kuroAccountId.Length > 0 && !IsValidKuroAccount(kuroAccountId)) { error = "库街区账号只能填数字，或留空表示不绑定。"; return false; }
+        if (kuroAccountId.Length > 0 && !IsValidKuroAccount(kuroAccountId)) { error = UiText.Get("库街区账号只能填数字，或留空表示不绑定。"); return false; }
         int index = accounts.FindIndex(account => account.Id == id);
-        if (index < 0) { error = $"没有名为 {id} 的记录本。"; return false; }
+        if (index < 0) { error = UiText.Format($"没有名为 {id} 的记录本。"); return false; }
         if (kuroAccountId.Length > 0 && accounts.Any(account => account.Id != id && account.KuroAccountId == kuroAccountId))
-        { error = $"库街区账号 {kuroAccountId} 已经绑定在另一个记录本上；一个账号只能绑定一个记录本。"; return false; }
+        { error = UiText.Format($"库街区账号 {kuroAccountId} 已经绑定在另一个记录本上；一个账号只能绑定一个记录本。"); return false; }
         accounts[index] = accounts[index] with { KuroAccountId = kuroAccountId };
         Save();
         return true;
@@ -305,8 +306,8 @@ public sealed class LocalAccountCatalog
         note = "";
         if (!persistable) { error = ReadWarning; return false; }
         int index = accounts.FindIndex(account => account.Id == id);
-        if (index < 0) { error = $"没有名为 {id} 的记录本。"; return false; }
-        if (accounts.Count <= 1) { error = "至少要保留一个记录本。"; return false; }
+        if (index < 0) { error = UiText.Format($"没有名为 {id} 的记录本。"); return false; }
+        if (accounts.Count <= 1) { error = UiText.Get("至少要保留一个记录本。"); return false; }
         var account = accounts[index];
         string progress = ProgressPath(id);
         string? routes = RoutesPath(id);
@@ -315,7 +316,7 @@ public sealed class LocalAccountCatalog
         {
             if (live.IsEmpty)
             {
-                note = "这本记录本还没有进度文件，没有需要归档的内容。";
+                note = UiText.Get("这本记录本还没有进度文件，没有需要归档的内容。");
             }
             else if (FindIdenticalArchive(account, live) is { } duplicate)
             {
@@ -323,7 +324,7 @@ public sealed class LocalAccountCatalog
                 // second time — the bytes that stay are the bytes it had.
                 DeleteIfPresent(progress, directory: false);
                 if (routes is not null) DeleteIfPresent(routes, directory: true);
-                note = $"deleted 里已经有一份完全相同的副本（{System.IO.Path.GetFileName(duplicate)}），没有重复归档。";
+                note = UiText.Format($"deleted 里已经有一份完全相同的副本（{System.IO.Path.GetFileName(duplicate)}），没有重复归档。");
             }
             else
             {
@@ -342,7 +343,7 @@ public sealed class LocalAccountCatalog
         }
         catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
         {
-            error = "无法移动记录本文件：" + moveError.Message;
+            error = UiText.Get("无法移动记录本文件：") + moveError.Message;
             return false;
         }
         accounts.RemoveAt(index);
@@ -595,7 +596,7 @@ public sealed class LocalAccountCatalog
                     string id = System.IO.Path.GetFileNameWithoutExtension(file);
                     if (!IsValidId(id))
                     {
-                        Warning = Append(Warning, $"忽略了一个名字不能作为记录本的文件：{System.IO.Path.GetFileName(file)}");
+                        Warning = Append(Warning, UiText.Format($"忽略了一个名字不能作为记录本的文件：{System.IO.Path.GetFileName(file)}"));
                         continue;
                     }
                     Consider(id);

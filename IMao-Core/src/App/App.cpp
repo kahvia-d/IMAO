@@ -1,3 +1,4 @@
+#include "../Runtime/UiLanguage.h"
 #include "../Runtime/CaptureContinuity.h"
 #include "../Runtime/GameCaptureTarget.h"
 #include "../Diagnostics/ThreadRole.h"
@@ -120,7 +121,7 @@ void App::StartCoordinateReader(const char* trigger) {
 
 bool App::Init() {
 	Diagnostics::Initialize();
-	RuntimeStatus::SetCoreState("loading", "正在加载地图特征与识别资源");
+	RuntimeStatus::SetCoreState("loading", DisplayLanguage::Choose("正在加载地图特征与识别资源", "Loading map features and recognition data"));
 	// MainThread captured this client rectangle immediately after selecting the
 	// game window. Keep that verified startup snapshot: creating the overlay can
 	// transiently make a second Win32 query report a zero-size client area.
@@ -133,7 +134,7 @@ bool App::Init() {
 	imguiWindowsHeight = rect.bottom * 0.15;
 	imguiWindowsWidth = rect.right * 0.3;
 
-	Notification::AddInfo(NotificationDatas("这是一款免费使用的软件，如果你是付钱买来的，你已经被骗了。", 20));
+	Notification::AddInfo(NotificationDatas(DisplayLanguage::Choose("这是一款免费使用的软件，如果你是付钱买来的，你已经被骗了。", "IMao is free. If you paid for it, you were scammed."), 20));
 	Notification::AddInfo(NotificationDatas("The resource is loading, please be patient.", 40));
 
 	const auto assetRoot = ResourceSnapshotContext::BaselineRoot();
@@ -148,14 +149,14 @@ bool App::Init() {
 	if (!featureResources) {
 		Notification::AddError(NotificationDatas("Resource loading failed.", 30));
 		Diagnostics::Record("resource-load-error", resourceError);
-		RuntimeStatus::SetCoreState("faulted", "资源加载失败：" + resourceError);
+		RuntimeStatus::SetCoreState("faulted", DisplayLanguage::Choose("资源加载失败：", "Could not load resources. ") + resourceError);
 		return false;
 	}
     // Start only in an exploration session with a validated game and loaded
     // map. Model initialization overlaps the scene detector and never blocks SURF.
     if (!Isolation::Enabled(Isolation::kLocalization) && !Isolation::Enabled(Isolation::kGameStateDetection) &&
         !Isolation::Enabled(Isolation::kCapture)) StartCoordinateReader("exploration-init");
-	RuntimeStatus::SetMessage("正在初始化全局地图定位器");
+	RuntimeStatus::SetMessage(DisplayLanguage::Choose("正在初始化全局地图定位器", "Preparing world locator"));
 	const auto visualLocalizerStart = std::chrono::steady_clock::now();
 	std::string visualError;
 	const bool visualReady = GlobalVisualLocalizer::Initialize(featureResources, visualError,
@@ -164,10 +165,10 @@ bool App::Init() {
 		" durationMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
 			std::chrono::steady_clock::now() - visualLocalizerStart).count()) + " error=" + visualError);
 	if (!visualReady) {
-		RuntimeStatus::SetCoreState("faulted", "小地图定位器初始化失败：" + visualError);
+		RuntimeStatus::SetCoreState("faulted", DisplayLanguage::Choose("小地图定位器初始化失败：", "Minimap initialization failed. ") + visualError);
 		return false;
 	}
-	RuntimeStatus::SetMessage("正在初始化大地图定位器");
+	RuntimeStatus::SetMessage(DisplayLanguage::Choose("正在初始化大地图定位器", "Preparing map locator"));
 	const auto viewportLocalizerStart = std::chrono::steady_clock::now();
 	std::string viewportError;
 	const bool viewportReady = MapViewportLocalizer::Initialize(featureResources, viewportError);
@@ -176,7 +177,7 @@ bool App::Init() {
 			std::chrono::steady_clock::now() - viewportLocalizerStart).count()) + " error=" + viewportError);
 	if (!viewportReady) {
 		GlobalVisualLocalizer::Shutdown();
-		RuntimeStatus::SetCoreState("faulted", "大地图定位器初始化失败：" + viewportError);
+		RuntimeStatus::SetCoreState("faulted", DisplayLanguage::Choose("大地图定位器初始化失败：", "World map initialization failed. ") + viewportError);
 		return false;
 	}
 	// The World search prior itself is derived exclusively from the verified
@@ -207,7 +208,7 @@ bool App::Init() {
 		" visualPublishes=true ocrRole=search-prior-only legacyPublishes=false");
 
 
-	RuntimeStatus::SetMessage("正在验证游戏画面捕获");
+	RuntimeStatus::SetMessage(DisplayLanguage::Choose("正在验证游戏画面捕获", "Checking capture"));
 	const auto initialCaptureStart = std::chrono::steady_clock::now();
 	// Verification only reads the first capture. Release both aliases before
 	// the next capture so the pool can reuse the backing immediately.
@@ -224,7 +225,7 @@ bool App::Init() {
 	// already in place here, and nothing downstream of it is yet.
 	Diagnostics::RecordMemory("app-ready");
 	RuntimeStatus::SetLocalization(isReady ? "waiting" : "recovering", {},
-		isReady ? "等待游戏界面确认" : "未能获取游戏画面");
+		isReady ? DisplayLanguage::Choose("等待游戏界面确认", "Waiting for the game screen") : DisplayLanguage::Choose("未能获取游戏画面", "Could not capture the game"));
 	if (Diagnostics::Enabled()) {
 		Notification::AddInfo(NotificationDatas("Diagnostics ready. Map detection is active; press M now.", 30));
 	}
@@ -284,7 +285,7 @@ void App::Thread_Capture() {
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));continue;
                 }
                 allThreadStopFlag=true;
-                RuntimeStatus::SetCoreState("faulted", "游戏窗口已关闭或不可用");break;
+                RuntimeStatus::SetCoreState("faulted", DisplayLanguage::Choose("游戏窗口已关闭或不可用", "Game window closed or unavailable"));break;
             }
             const auto geometryRevision=GameCaptureTarget::Revision();
             CapturePixels image;
@@ -533,7 +534,7 @@ winrt::IAsyncAction App::Start() {
             LocalizationLatencyTrace::Scope phase(localizationLatency, "bigmap-work", captured.frameId);
             measuredMapCycle = true;
             const auto predictStarted = std::chrono::steady_clock::now();
-			RuntimeStatus::SetLocalization("mapLocating", {}, "正在识别大地图视口");
+			RuntimeStatus::SetLocalization("mapLocating", {}, DisplayLanguage::Choose("正在识别大地图视口", "Reading map viewport"));
 			imguiWindowsHeight = rect.bottom;
 			imguiWindowsWidth = rect.right;
 
@@ -1650,7 +1651,7 @@ void App::BeginMinimapReacquisition() {
     lastVisualSubmitAt = {};
 	PrepareMinimapResumeHints(now);
 	DrawItemOnMinMap::ClearNearItemsData();
-	RuntimeStatus::SetLocalization("recovering", {}, "小地图正在重新定位");
+	RuntimeStatus::SetLocalization("recovering", {}, DisplayLanguage::Choose("小地图正在重新定位", "Relocating on the minimap"));
 }
 
 void App::BeginMapViewportSession() {
@@ -1770,7 +1771,7 @@ void App::CommitMapViewportResult(const MapViewportLocalizationResult& result,
 		!std::isfinite(CaptureWidth(result.captureCorners)) || !std::isfinite(CaptureHeight(result.captureCorners)) ||
 		CaptureWidth(result.captureCorners) < 1.0 || CaptureHeight(result.captureCorners) < 1.0) {
 		Diagnostics::Record("map-viewport-result", "accepted=false reason=scene-unresolved");
-		RuntimeStatus::SetLocalization("mapLocating", {}, "大地图场景未识别");
+		RuntimeStatus::SetLocalization("mapLocating", {}, DisplayLanguage::Choose("大地图场景未识别", "Map scene unknown"));
 		return;
 	}
 	{
@@ -1848,7 +1849,7 @@ void App::CommitMapViewportResult(const MapViewportLocalizationResult& result,
 			Diagnostics::RecordMemory("viewport-result-" + std::to_string(viewportResultNumber) +
 				" atMs" + std::to_string(static_cast<long long>(result.durationMilliseconds)));
 	}
-	RuntimeStatus::SetLocalization("mapTracking", {}, "大地图定位正常");
+	RuntimeStatus::SetLocalization("mapTracking", {}, DisplayLanguage::Choose("大地图定位正常", "World map located"));
 }
 
 void App::ProcessMapViewportResult(const CapturePixels& currentSnapshot, const MapViewportFrame& frame) {
@@ -1995,7 +1996,7 @@ void App::ProcessMapViewportResult(const CapturePixels& currentSnapshot, const M
 		std::to_string(result.inlierRatio) + " quadrants=" + std::to_string(result.coveredQuadrants) +
 		" reprojectionMedian=" + std::to_string(result.medianReprojectionError) +
 		" durationMs=" + std::to_string(result.durationMilliseconds) + MapViewportRetrievalFields(result));
-	RuntimeStatus::SetLocalization("mapLocating", {}, "大地图匹配不足，正在重试");
+	RuntimeStatus::SetLocalization("mapLocating", {}, DisplayLanguage::Choose("大地图匹配不足，正在重试", "Map match uncertain. Retrying"));
 	// A local search that missed goes straight to the global one.
 	//
 	// It used to widen the window around the centre that had just failed first, on the theory that
@@ -2087,7 +2088,7 @@ void App::PollHandDrawnRoute() {
         const auto entered = RoutePlanningService::Command({{"action", "handStart"}, {"profileId", view.profileId},
             {"sceneId", scene}});
         if (!entered.value("accepted", false))
-            Notification::AddError(NotificationDatas(entered.value("message", "无法进入手绘模式"), 5));
+            Notification::AddError(NotificationDatas(entered.value("message", DisplayLanguage::Choose("无法进入手绘模式", "Could not start drawing")), 5));
         return;
     }
     if (scene != view.sceneId || scene != view.handDrawnSceneId) return;
@@ -2129,7 +2130,7 @@ void App::Thread_KeyMonitoring_SavePlayerNearItemPoint() {
             if (gamepadWorldVisible)
                 DrawItemOnMinMap::HandlePlayerNearbyAction(request->action == GamepadWorldActions::Action::ToggleGuide,
                     true, request->gameHwnd);
-            else DrawItemBase::NotifyNearby("当前位置暂不可用，请等小地图定位恢复后重试。", "world-context-unavailable");
+            else DrawItemBase::NotifyNearby(DisplayLanguage::Choose("当前位置暂不可用，请等小地图定位恢复后重试。", "Wait for minimap tracking to resume and try again."), "world-context-unavailable");
         }
 		if (keyIsPressed && !keyWasPressed && !RuntimeHotkeyPressOwnership::BlocksPolling(configuredKey) &&
             plainKey && presented->Fresh() && presented->minimapVisible &&
@@ -2286,7 +2287,7 @@ void App::PublishOverlayFrame(const CapturedFrame& requestedCapture, const MapVi
         RetainAcceptedMinimapAnchor(frame, *overlayFrames.Read());
     if (frame.minimapReadout.active) {
         if (frame.minimapMotion.reliable)
-            RuntimeStatus::SetLocalization("tracking", "readout-verified", "小地图定位正常");
+            RuntimeStatus::SetLocalization("tracking", "readout-verified", DisplayLanguage::Choose("小地图定位正常", "Minimap located"));
         static auto lastReadoutPublicationReport = std::chrono::steady_clock::time_point{};
         if (readoutPublicationAt - lastReadoutPublicationReport >= std::chrono::seconds(1)) {
             lastReadoutPublicationReport = readoutPublicationAt;

@@ -166,13 +166,13 @@ public static class MirrorChyanChannel
         try
         {
             var response = JsonSerializer.Deserialize<Response>(json, UpdateJson.Options);
-            if (response?.Code is not int code) return Malformed("Mirror酱 的响应缺少状态码。");
+            if (response?.Code is not int code) return Malformed(UiLanguage.English ? "The MirrorChyan response has no status code." : "Mirror酱 的响应缺少状态码。");
             error = ToError(code);
             message = response.Msg ?? "";
             payload = response.Data;
-            if (error == MirrorChyanError.None && payload is null) return Malformed("Mirror酱 的响应缺少内容。");
+            if (error == MirrorChyanError.None && payload is null) return Malformed(UiLanguage.English ? "The MirrorChyan response has no content." : "Mirror酱 的响应缺少内容。");
         }
-        catch (JsonException) { return Malformed("Mirror酱 的响应不是有效的 JSON。"); }
+        catch (JsonException) { return Malformed(UiLanguage.English ? "MirrorChyan returned invalid JSON." : "Mirror酱 的响应不是有效的 JSON。"); }
 
         var version = NormalizeVersion(payload?.VersionName);
         var result = new MirrorChyanResult
@@ -188,7 +188,7 @@ public static class MirrorChyanChannel
             CdkExpiresAt = payload?.CdkExpiredTime is long seconds and > 0 ? DateTimeOffset.FromUnixTimeSeconds(seconds) : null,
         };
         if (error != MirrorChyanError.None) return result;
-        if (version.Length == 0) return result with { Error = MirrorChyanError.Malformed, Message = "Mirror酱 返回的版本号无法与本地比较。" };
+        if (version.Length == 0) return result with { Error = MirrorChyanError.Malformed, Message = (UiLanguage.English ? "The MirrorChyan version cannot be compared with the installed version." : "Mirror酱 返回的版本号无法与本地比较。") };
         return result with { HasUpdate = Compare(version, programVersion) > 0 };
     }
 
@@ -196,7 +196,7 @@ public static class MirrorChyanChannel
     public static MirrorChyanResult Unreachable(string reason) => new()
     {
         Error = MirrorChyanError.Unreachable,
-        Message = "Mirror酱 暂时无法访问：" + reason,
+        Message = (UiLanguage.English ? "MirrorChyan is temporarily unavailable. " : "Mirror酱 暂时无法访问：") + reason,
     };
 
     /// <summary>
@@ -249,19 +249,20 @@ public static class MirrorChyanChannel
     /// </summary>
     private static string Describe(MirrorChyanError error, string serverMessage) => error switch
     {
-        MirrorChyanError.KeyExpired => "Mirror酱 CDK 已过期，请在设置中更换或前往续费。",
-        MirrorChyanError.KeyInvalid => "Mirror酱 CDK 不正确，请在设置中检查。",
-        MirrorChyanError.QuotaExhausted => "Mirror酱 CDK 今日下载次数已达上限，请明日再试。",
-        MirrorChyanError.KeyMismatched => "这个 Mirror酱 CDK 不适用于本应用。",
-        MirrorChyanError.KeyBlocked => "Mirror酱 CDK 已被封禁，请联系 Mirror酱 售后。",
-        MirrorChyanError.ResourceNotFound => "Mirror酱 上暂时没有适用于当前平台的版本。",
+        MirrorChyanError.KeyExpired => UiLanguage.English ? "The MirrorChyan CDK has expired. Renew it or enter a new one in Settings." : "Mirror酱 CDK 已过期，请在设置中更换或前往续费。",
+        MirrorChyanError.KeyInvalid => UiLanguage.English ? "The MirrorChyan CDK is invalid. Check it in Settings." : "Mirror酱 CDK 不正确，请在设置中检查。",
+        MirrorChyanError.QuotaExhausted => UiLanguage.English ? "The MirrorChyan CDK has reached its daily download limit. Try again tomorrow." : "Mirror酱 CDK 今日下载次数已达上限，请明日再试。",
+        MirrorChyanError.KeyMismatched => UiLanguage.English ? "This MirrorChyan CDK is for another application." : "这个 Mirror酱 CDK 不适用于本应用。",
+        MirrorChyanError.KeyBlocked => UiLanguage.English ? "The MirrorChyan CDK is blocked. Contact MirrorChyan support." : "Mirror酱 CDK 已被封禁，请联系 Mirror酱 售后。",
+        MirrorChyanError.ResourceNotFound => UiLanguage.English ? "MirrorChyan has no release for this platform yet." : "Mirror酱 上暂时没有适用于当前平台的版本。",
         MirrorChyanError.InvalidParams or MirrorChyanError.InvalidOs or MirrorChyanError.InvalidArch or MirrorChyanError.InvalidChannel =>
-            "Mirror酱 不接受这次请求的参数，这属于程序问题，请反馈给维护者。",
-        MirrorChyanError.Unexpected => "Mirror酱 报告了一个严重错误，请联系 Mirror酱 技术支持。" + Suffix(serverMessage),
-        _ => serverMessage.Length > 0 ? serverMessage : "Mirror酱 返回了未知错误。",
+            (UiLanguage.English ? "MirrorChyan rejected the request parameters. Report this issue to the app maintainer." : "Mirror酱 不接受这次请求的参数，这属于程序问题，请反馈给维护者。"),
+        MirrorChyanError.Unexpected => (UiLanguage.English ? "MirrorChyan reported a serious error. Contact MirrorChyan support." : "Mirror酱 报告了一个严重错误，请联系 Mirror酱 技术支持。") + Suffix(serverMessage),
+        _ => serverMessage.Length > 0 ? serverMessage : (UiLanguage.English ? "MirrorChyan returned an unknown error." : "Mirror酱 返回了未知错误。"),
     };
 
-    private static string Suffix(string serverMessage) => serverMessage.Length > 0 ? "（" + serverMessage + "）" : "";
+    private static string Suffix(string serverMessage) =>
+        serverMessage.Length == 0 ? "" : UiLanguage.English ? $" ({serverMessage})" : $"（{serverMessage}）";
 
     // MirrorChyan answers in snake_case while UpdateJson.Options is configured for camelCase, so every
     // field is named explicitly. Leaving one to convention silently binds it to null, and a check that

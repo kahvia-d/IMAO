@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -22,7 +23,7 @@ public:
     struct View {
         bool visible = false, failed = false;
         std::string Message() const {
-            return failed ? "未能返回游戏。松开全部按键后按 B 重试，或点击游戏窗口" : "正在返回游戏，请稍候…";
+            return failed ? DisplayLanguage::Choose("未能返回游戏。松开全部按键后按 B 重试，或点击游戏窗口", "Release all buttons and press B again, or click the game window") : DisplayLanguage::Choose("正在返回游戏，请稍候…", "Returning to the game…");
         }
     };
     void Begin(std::uint64_t session, std::string profile, Identity host, Identity game) {

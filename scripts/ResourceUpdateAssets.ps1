@@ -1,3 +1,28 @@
+# The public ZIP wraps the same flat tree the GitHub shards and the mirror transport use.
+# Both entry points are the exact same verified self-contained launcher.
+function New-ManualInstallArchive([string]$PackageRoot, [string]$Destination) {
+    $paths = [Collections.Generic.List[string]]::new()
+    foreach ($source in Get-ChildItem -LiteralPath $PackageRoot -Recurse -File) {
+        $paths.Add([IO.Path]::GetRelativePath($PackageRoot, $source.FullName).Replace('\','/'))
+    }
+    $paths.Sort([StringComparer]::Ordinal)
+    if (-not $paths.Contains('IMao-Launcher.exe')) { throw 'The tested app tree has no launcher.' }
+    $zip = [IO.Compression.ZipFile]::Open($Destination, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        function Add-ProgramEntry([string]$Source, [string]$Name) {
+            $entry = $zip.CreateEntry($Name, [IO.Compression.CompressionLevel]::Optimal)
+            $entry.LastWriteTime = [DateTimeOffset]::new(2020,1,1,0,0,0,[TimeSpan]::Zero)
+            $inputStream = [IO.File]::OpenRead((Join-Path $PackageRoot $Source))
+            try {
+                $outputStream = $entry.Open()
+                try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
+            } finally { $inputStream.Dispose() }
+        }
+        Add-ProgramEntry 'IMao-Launcher.exe' 'IMao.exe'
+        foreach ($relative in $paths) { Add-ProgramEntry $relative "App/$relative" }
+    } finally { $zip.Dispose() }
+}
+
 # Program archives of a shard release. The signed catalog is the only source of truth: every archive this
 # release uploads has to be named there with the size and SHA-256 of the local file, and a shard whose URL
 # points at an older tag keeps that release's copy instead of being uploaded into the new one.

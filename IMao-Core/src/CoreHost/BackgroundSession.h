@@ -1,4 +1,5 @@
 #pragma once
+#include "../Runtime/UiLanguage.h"
 #include "../DLL_API.h"
 #include "../Runtime/BrowserCapture.h"
 #include "../Runtime/ResourceSnapshotContext.h"
@@ -145,8 +146,8 @@ class Tray {
     void Menu(POINT point) {
         const auto menu = CreatePopupMenu();
         if (!menu) { restore = true; return; }
-        AppendMenuW(menu, MF_STRING, 1, L"打开 IMao");
-        AppendMenuW(menu, MF_STRING, 2, L"完全退出");
+        AppendMenuW(menu, MF_STRING, 1, DisplayLanguage::Choose(L"打开 IMao", L"Open IMao"));
+        AppendMenuW(menu, MF_STRING, 2, DisplayLanguage::Choose(L"完全退出", L"Quit IMao"));
         SetForegroundWindow(icon.hWnd);
         const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, icon.hWnd, nullptr);
         DestroyMenu(menu);
@@ -183,7 +184,7 @@ class Tray {
             if (!capture.is_null() ? StartWithCaptureTarget(BrowserCapture::Parse(capture)) :
                 (fresh || controller == 1) && Start()) return;
         } catch (const std::exception&) {}
-        Notify(L"无法启动探索，请检查游戏窗口，或打开 IMao 重新选择窗口。");
+        Notify(DisplayLanguage::Choose(L"无法启动探索，请检查游戏窗口，或打开 IMao 重新选择窗口。", L"Exploration could not start. Check the game or choose a new window in IMao."));
     }
 public:
     ~Tray() {
@@ -215,7 +216,7 @@ public:
         icon.uID = 1;
         icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
         icon.uCallbackMessage = callback;
-        wcscpy_s(icon.szTip, L"IMao · 轻量后台");
+        wcscpy_s(icon.szTip, DisplayLanguage::Choose(L"IMao · 轻量后台", L"IMao · Lightweight mode"));
         icon.hIcon = static_cast<HICON>(LoadImageW(nullptr, (root / L"Assets" / L"WindowIcon.ico").c_str(),
             IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE));
         return icon.hIcon && AddIcon();
@@ -258,7 +259,7 @@ public:
                 child.reset();
                 shellChanged(0);
                 requests.Take();
-                Notify(L"界面启动失败或已取消。核心仍在运行，可以从托盘重试。");
+                Notify(DisplayLanguage::Choose(L"界面启动失败或已取消。核心仍在运行，可以从托盘重试。", L"IMao could not open or was canceled. The core is running. Retry from the tray."));
                 StructuredLogger::Record("warning", "host", "background-restore-failed");
                 continue;
             }
@@ -269,7 +270,7 @@ public:
             GUID guid{};
             wchar_t id[40]{};
             if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, id, 40)) {
-                requests.Take(); Notify(L"无法创建会话，请重试。"); continue;
+                requests.Take(); Notify(DisplayLanguage::Choose(L"无法创建会话，请重试。", L"Could not create a session. Try again.")); continue;
             }
             const auto owner = std::to_wstring(GetCurrentProcessId());
             listener = std::make_unique<Listener>(L"IMao.Resume." + owner + L"." + id);
@@ -282,7 +283,7 @@ public:
             if (!listener->Begin() || !CreateProcessW(exe.c_str(), args.data(), nullptr, nullptr, FALSE,
                 0, nullptr, root.c_str(), &si, &info)) {
                 StructuredLogger::Record("error", "host", "background-launch-failed", std::to_string(GetLastError()));
-                requests.Take(); Notify(L"无法打开 IMao，请检查安装文件后重试。"); continue;
+                requests.Take(); Notify(DisplayLanguage::Choose(L"无法打开 IMao，请检查安装文件后重试。", L"Check the installation and try opening IMao again.")); continue;
             }
             CloseHandle(info.hThread);
             child.reset(info.hProcess);

@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace IMao_WinUI.Core.Updates;
 
@@ -13,7 +14,25 @@ public sealed record ProgramUpdateState
     public string? Pending { get; set; }
     public string? Trial { get; set; }
     public bool Restart { get; set; }
-    public string Notice { get; set; } = "";
+    // The installed protocol-1 launcher persists these exact notices in state.json.
+    // Render them for this session even when an older launcher committed the state.
+    internal const string Prepared = "新版程序已准备完成，退出并重新打开后启用。";
+    internal const string Recovered = "上次新版程序未完成启动确认，已恢复上一成功版本。";
+    internal const string Rejected = "候选程序验证失败，继续使用上一成功版本：";
+    internal const string Damaged = "当前程序文件损坏，已恢复保留版本：";
+    internal const string Confirmed = "程序更新已完成，启动与地图资源检查通过。";
+    internal const string Rollback = "已准备回退程序，重新启动后生效。";
+    [JsonPropertyName("notice")] public string StoredNotice { get; set; } = "";
+    [JsonIgnore] public string Notice => !UiLanguage.English ? StoredNotice : StoredNotice switch
+    {
+        Prepared => "Update ready. Restart IMao to apply it.",
+        Recovered => "The update did not finish starting. IMao restored the last working version.",
+        Confirmed => "Update complete. Startup and map resources passed verification.",
+        Rollback => "Rollback ready. Restart IMao to apply it.",
+        string s when s.StartsWith(Rejected, StringComparison.Ordinal) => "Update verification failed. IMao kept the last working version. " + s[Rejected.Length..],
+        string s when s.StartsWith(Damaged, StringComparison.Ordinal) => "App files were damaged. IMao restored a previous version. " + s[Damaged.Length..],
+        _ => StoredNotice
+    };
     public long HighestSequence { get; set; }
     public string HighestPayloadHash { get; set; } = "";
     public Dictionary<string, string> Versions { get; init; } = new();
@@ -57,7 +76,7 @@ public sealed class ProgramUpdateStore
         UpdateStorage.RejectLink(StatePath);
         var state = UpdateStorage.Read<ProgramUpdateState>(StatePath);
         if (state.FormatVersion != 1 || state.Current is null || state.HighestSequence < 0 || state.Versions is null ||
-            (state.HighestSequence > 0 && !UpdateSignature.IsHash(state.HighestPayloadHash))) throw new InvalidDataException("程序更新状态损坏，请保留安装目录并联系维护者。");
+            (state.HighestSequence > 0 && !UpdateSignature.IsHash(state.HighestPayloadHash))) throw new InvalidDataException(UiLanguage.English ? "The update state is damaged. Keep the installation folder and contact support." : "程序更新状态损坏，请保留安装目录并联系维护者。");
         foreach (var id in new[] { state.Current, state.Previous, state.Pending, state.Trial }) if (!string.IsNullOrEmpty(id)) ValidateVersionId(id);
         return state;
     }
@@ -65,7 +84,7 @@ public sealed class ProgramUpdateStore
     private static void ValidateVersionId(string id)
     {
         UpdateStorage.ValidateId(id);
-        if (id.Contains("..") || id.Length > 100) throw new InvalidDataException("程序目录标识无效。");
+        if (id.Contains("..") || id.Length > 100) throw new InvalidDataException(UiLanguage.English ? "Invalid app folder ID." : "程序目录标识无效。");
     }
     private string VersionRoot(string id) { ValidateVersionId(id); return UpdateStorage.SafeChild(Root, "versions/" + id); }
     public string AppDirectory(string id) => id.Length == 0 ? InstallRoot : Path.Combine(VersionRoot(id), "app");
@@ -98,12 +117,12 @@ public sealed class ProgramUpdateStore
     {
         LastCatalogDownloadCount = 0;
         var catalog = UpdateSignature.Verify(envelope, keys, testKeys);
-        var package = catalog.App.Package ?? throw new InvalidOperationException("此版本需要从发行页手动安装完整程序包。");
-        if (package.LauncherProtocol != ProgramPackageValidation.LauncherProtocol) throw new InvalidOperationException("新版程序需要升级启动器，请手动安装完整程序包。");
+        var package = catalog.App.Package ?? throw new InvalidOperationException(UiLanguage.English ? "Install the full package from the release page for this version." : "此版本需要从发行页手动安装完整程序包。");
+        if (package.LauncherProtocol != ProgramPackageValidation.LauncherProtocol) throw new InvalidOperationException(UiLanguage.English ? "The update needs a newer launcher. Install the full package." : "新版程序需要升级启动器，请手动安装完整程序包。");
         UpdateStorage.RejectLink(Root);
         await using var gate = await UpdateStorage.LockAsync(Root, ct);
         var state = ReadState();
-        if (state.Trial is not null) throw new InvalidOperationException("当前程序尚未完成启动确认。");
+        if (state.Trial is not null) throw new InvalidOperationException(UiLanguage.English ? "IMao has not confirmed startup yet." : "当前程序尚未完成启动确认。");
         var payloadHash = Convert.ToHexString(SHA256.HashData(Convert.FromBase64String(JsonSerializer.Deserialize<SignedUpdateEnvelope>(envelope, UpdateJson.Options)!.Payload)));
         if (catalog.Sequence < state.HighestSequence || (catalog.Sequence == state.HighestSequence && payloadHash != state.HighestPayloadHash))
         {
@@ -113,9 +132,9 @@ public sealed class ProgramUpdateStore
             var resync = runningAppVersion.Length > 0 &&
                 UpdateSignature.RequireVersion(catalog.App.Version) > UpdateSignature.RequireVersion(runningAppVersion) &&
                 !state.Versions.ContainsKey(catalog.App.Version);
-            if (!resync) throw new InvalidDataException("拒绝过期或被改写的程序清单。");
+            if (!resync) throw new InvalidDataException(UiLanguage.English ? "Rejected an outdated or modified app manifest." : "拒绝过期或被改写的程序清单。");
         }
-        if (state.Versions.TryGetValue(catalog.App.Version, out var prior) && !prior.Equals(package.Sha256, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("同一程序版本不能对应不同内容。");
+        if (state.Versions.TryGetValue(catalog.App.Version, out var prior) && !prior.Equals(package.Sha256, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(UiLanguage.English ? "An app version cannot have different contents." : "同一程序版本不能对应不同内容。");
         state.HighestSequence = catalog.Sequence; state.HighestPayloadHash = payloadHash; state.Versions[catalog.App.Version] = package.Sha256;
         await SaveAsync(state, ct); // Keep replay protection even if a transfer subsequently fails.
         var id = catalog.App.Version + "-" + package.Sha256.ToLowerInvariant()[..16];
@@ -130,7 +149,7 @@ public sealed class ProgramUpdateStore
             var reuseRoot = state.Current.Length > 0 ? AppDirectory(state.Current) : InstallRoot;
             var installed = InstalledFiles(state);
             long required = checked(PlannedDownload(package, installed) + package.Files.Sum(f => f.Size) + 128L * 1024 * 1024);
-            if (freeBytes() < required) throw new IOException("安装目录所在磁盘空间不足，当前程序未改变。");
+            if (freeBytes() < required) throw new IOException(UiLanguage.English ? "The installation drive is low on space. IMao has not changed." : "安装目录所在磁盘空间不足，当前程序未改变。");
             var transaction = UpdateStorage.SafeChild(Root, "staging/" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(transaction);
             try
@@ -139,7 +158,7 @@ public sealed class ProgramUpdateStore
             await AssembleAsync(package, app, transaction, reuseRoot, installed, download, progress, ct, supplier, fallbackSupplier, catalogDownloadsAllowed);
             // Every file in the tree is hashed here, so this stage reports its own bytes rather than a static line.
             await ProgramPackageValidation.VerifyDirectoryAsync(app, catalog.App, ct, progress);
-            progress?.Report(new UpdateProgress("检查新版程序的地图资源", 0, 0));
+            progress?.Report(new UpdateProgress(UiLanguage.English ? "Checking the updated app's map resources" : "检查新版程序的地图资源", 0, 0));
             await preflight(app, ct);
             await File.WriteAllBytesAsync(Path.Combine(transaction, "update.json"), envelope, ct);
             Directory.CreateDirectory(Path.GetDirectoryName(final)!);
@@ -148,20 +167,27 @@ public sealed class ProgramUpdateStore
             finally { RemoveScratch(transaction); }
         }
         await ValidateInstalledAsync(id, ct);
-        state.Pending = id; state.Restart = false; state.Notice = "新版程序已准备完成，退出并重新打开后启用。";
+        state.Pending = id; state.Restart = false; state.StoredNotice = ProgramUpdateState.Prepared;
         await SaveAsync(state, ct);
     }
 
     public async Task<ProgramRelease?> ValidateInstalledAsync(string id, CancellationToken ct = default)
     {
         if (id.Length == 0) return null;
+        var release = await ReadSignedReleaseAsync(id, ct);
+        await ProgramPackageValidation.VerifyDirectoryAsync(AppDirectory(id), release, ct);
+        return release;
+    }
+
+    internal async Task<ProgramRelease> ReadSignedReleaseAsync(string id, CancellationToken ct)
+    {
         var root = VersionRoot(id); UpdateStorage.RejectLink(root);
         var manifest = Path.Combine(root, "update.json");
-        if (new FileInfo(manifest).Length > UpdateSignature.MaxManifestBytes) throw new InvalidDataException("程序清单过大。");
+        UpdateStorage.RejectLink(manifest);
+        if (new FileInfo(manifest).Length > UpdateSignature.MaxManifestBytes) throw new InvalidDataException(UiLanguage.English ? "The app manifest is too large." : "程序清单过大。");
         var release = UpdateSignature.Verify(await File.ReadAllBytesAsync(manifest, ct), keys, testKeys).App;
-        var package = release.Package ?? throw new InvalidDataException("缺少程序包签名信息。");
-        if (package.LauncherProtocol != ProgramPackageValidation.LauncherProtocol || id != release.Version + "-" + package.Sha256.ToLowerInvariant()[..16]) throw new InvalidDataException("程序版本目录与签名不匹配。");
-        await ProgramPackageValidation.VerifyDirectoryAsync(AppDirectory(id), release, ct);
+        var package = release.Package ?? throw new InvalidDataException(UiLanguage.English ? "The app package signature information is missing." : "缺少程序包签名信息。");
+        if (package.LauncherProtocol != ProgramPackageValidation.LauncherProtocol || id != release.Version + "-" + package.Sha256.ToLowerInvariant()[..16]) throw new InvalidDataException(UiLanguage.English ? "The version folder does not match the signed manifest." : "程序版本目录与签名不匹配。");
         return release;
     }
 
@@ -241,11 +267,11 @@ public sealed class ProgramUpdateStore
         {
             // A release with no shards is a single archive at an address the catalog names, so a source that
             // forbids those addresses has nothing to install it from.
-            if (!catalogDownloadsAllowed) throw new ProgramFilesUnavailableException(CoverageRefusal("完整程序包"));
+            if (!catalogDownloadsAllowed) throw new ProgramFilesUnavailableException(CoverageRefusal(UiLanguage.English ? "Full app package" : "完整程序包"));
             var archive = Path.Combine(transaction, "program.zip");
-            await DownloadAsync(download, new ProgramDownloadTarget("完整程序包", package.Url, package.Size, package.Sha256, CatalogSource), archive, ct);
+            await DownloadAsync(download, new ProgramDownloadTarget(UiLanguage.English ? "Full app package" : "完整程序包", package.Url, package.Size, package.Sha256, CatalogSource), archive, ct);
             LastCatalogDownloadCount++;
-            progress?.Report(new UpdateProgress("校验并解压新版程序", 0, 0, CatalogSource));
+            progress?.Report(new UpdateProgress(UiLanguage.English ? "Verifying and extracting the update" : "校验并解压新版程序", 0, 0, CatalogSource));
             await ProgramPackageValidation.ExtractAsync(archive, app, package, ct);
             TryDelete(archive);
             return;
@@ -271,10 +297,10 @@ public sealed class ProgramUpdateStore
                 // With an explicit mirror source the signed addresses are not an option, so a shard neither the
                 // supplier nor this machine covered ends the attempt here instead of becoming a download. The
                 // caller's next move - the mirror's own whole archive - depends on knowing this.
-                if (!catalogDownloadsAllowed) throw new ProgramFilesUnavailableException(CoverageRefusal(shard.Id + " 分片"));
+                if (!catalogDownloadsAllowed) throw new ProgramFilesUnavailableException(CoverageRefusal(shard.Id + (UiLanguage.English ? " part" : " 分片")));
                 var archive = Path.Combine(transaction, "shards", shard.Id + ".zip");
                 Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
-                var target = new ProgramDownloadTarget($"{shard.Id} 分片 ({index}/{package.Shards.Count})",
+                var target = new ProgramDownloadTarget(UiLanguage.English ? $"{shard.Id} part ({index}/{package.Shards.Count})" : $"{shard.Id} 分片 ({index}/{package.Shards.Count})",
                     shard.Url, shard.Size, shard.Sha256, CatalogSource);
                 try
                 {
@@ -284,7 +310,7 @@ public sealed class ProgramUpdateStore
                 catch (Exception failure) when (pass == 0 && fallbackSupplier is not null && IsTransportFailure(failure))
                 {
                     TryDelete(archive);
-                    progress?.Report(new UpdateProgress("分片地址无法下载，改用 Mirror酱 完整程序包", 0, 0, MirrorWholeSource));
+                    progress?.Report(new UpdateProgress(UiLanguage.English ? "A download part is unavailable. Switching to the full MirrorChyan package" : "分片地址无法下载，改用 Mirror酱 完整程序包", 0, 0, MirrorWholeSource));
                     var alternative = await fallbackSupplier(ct).ConfigureAwait(false);
                     if (alternative is null) throw;
                     supplied.UnionWith(await alternative.SupplyAsync(package, app, ct).ConfigureAwait(false));
@@ -296,7 +322,7 @@ public sealed class ProgramUpdateStore
                     index = 0;
                     break;
                 }
-                progress?.Report(new UpdateProgress($"校验并解压新版程序（{index}/{package.Shards.Count}）", 0, 0, CatalogSource));
+                progress?.Report(new UpdateProgress(UiLanguage.English ? $"Verifying and extracting the update ({index}/{package.Shards.Count})" : $"校验并解压新版程序（{index}/{package.Shards.Count}）", 0, 0, CatalogSource));
                 await ProgramPackageValidation.ExtractShardAsync(archive, app, package, shard.Id, ct);
                 TryDelete(archive);
             }
@@ -318,16 +344,16 @@ public sealed class ProgramUpdateStore
     /// player switching download source - depend on knowing which one it was.
     /// </summary>
     private static string CoverageRefusal(string part) =>
-        part + "的文件既不在所选下载源提供的包里，也不在本机，而当前下载源不允许改从 GitHub 补下。";
+        part + (UiLanguage.English ? " files are unavailable from both the selected source and this PC. This source does not allow fallback to GitHub." : "的文件既不在所选下载源提供的包里，也不在本机，而当前下载源不允许改从 GitHub 补下。");
 
     /// <summary>What the progress display attributes the mirror's whole program archive to.</summary>
-    private const string MirrorWholeSource = "Mirror酱（完整程序包）";
+    private static string MirrorWholeSource => UiLanguage.English ? "MirrorChyan (full app)" : "Mirror酱（完整程序包）";
 
     /// <summary>What the progress display attributes an archive fetched from the addresses the catalog names to.</summary>
     private const string CatalogSource = "GitHub";
 
     /// <summary>What the progress display attributes a file copied from this installation to.</summary>
-    private const string LocalSource = "本机已有文件";
+    private static string LocalSource => UiLanguage.English ? "Local files" : "本机已有文件";
 
     private static async Task DownloadAsync(Func<ProgramDownloadTarget, Stream, CancellationToken, Task> download, ProgramDownloadTarget target, string path, CancellationToken ct)
     {
@@ -361,7 +387,7 @@ public sealed class ProgramUpdateStore
             complete = wanted.Count == required;
             if (wanted.Count == 0) return false;
         }
-        var stage = "复用本机文件 " + shard.Id;
+        var stage = (UiLanguage.English ? "Reusing local files for " : "复用本机文件 ") + shard.Id;
         var total = wanted.Sum(path => declared[path].Size);
         progress?.Report(new UpdateProgress(stage, 0, total, LocalSource));
         long copied = 0;
@@ -438,7 +464,7 @@ public sealed class ProgramUpdateStore
     {
         // Only remove this operation's own unpublished staging tree, never a versions directory.
         var prefix = Path.GetFullPath(Path.Combine(Root, "staging")) + Path.DirectorySeparatorChar;
-        if (!Path.GetFullPath(directory).StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("暂存清理路径越界。");
+        if (!Path.GetFullPath(directory).StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(UiLanguage.English ? "The cleanup path is outside the staging folder." : "暂存清理路径越界。");
         try
         {
             if (!Directory.Exists(directory)) return;
@@ -520,7 +546,7 @@ public sealed class ProgramUpdateStore
         if (state.Trial is not null)
         {
             state.Trial = null; state.Pending = null; state.Restart = false;
-            state.Notice = "上次新版程序未完成启动确认，已恢复上一成功版本。";
+            state.StoredNotice = ProgramUpdateState.Recovered;
             await SaveAsync(state, ct);
         }
         if (state.Pending is not null)
@@ -534,7 +560,7 @@ public sealed class ProgramUpdateStore
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
             {
-                state.Pending = null; state.Notice = "候选程序验证失败，继续使用上一成功版本：" + ex.Message;
+                state.Pending = null; state.StoredNotice = ProgramUpdateState.Rejected + ex.Message;
                 await SaveAsync(state, ct);
             }
         }
@@ -544,7 +570,7 @@ public sealed class ProgramUpdateStore
             var fallback = state.Previous ?? "";
             try { await ValidateInstalledAsync(fallback, ct); }
             catch (Exception previousError) when (previousError is IOException or InvalidDataException or JsonException or UnauthorizedAccessException) { fallback = ""; }
-            state.Current = fallback; state.Previous = null; state.Notice = "当前程序文件损坏，已恢复保留版本：" + ex.Message;
+            state.Current = fallback; state.Previous = null; state.StoredNotice = ProgramUpdateState.Damaged + ex.Message;
             await SaveAsync(state, ct);
         }
         return (state.Current, false);
@@ -554,8 +580,8 @@ public sealed class ProgramUpdateStore
     {
         await using var gate = await UpdateStorage.LockAsync(Root, ct);
         var state = ReadState();
-        if (state.Trial != id) throw new InvalidOperationException("启动确认与候选程序不一致。");
-        state.Previous = state.Current; state.Current = id; state.Trial = null; state.Notice = "程序更新已完成，启动与地图资源检查通过。";
+        if (state.Trial != id) throw new InvalidOperationException(UiLanguage.English ? "The startup confirmation does not match the pending update." : "启动确认与候选程序不一致。");
+        state.Previous = state.Current; state.Current = id; state.Trial = null; state.StoredNotice = ProgramUpdateState.Confirmed;
         await SaveAsync(state, ct);
         // The commit above is what makes the version this one replaced unreachable, so the prune belongs after
         // it is durable - and only here. Every other transition still points at what it is about to keep.
@@ -566,9 +592,19 @@ public sealed class ProgramUpdateStore
     {
         await using var gate = await UpdateStorage.LockAsync(Root, ct);
         var state = ReadState();
-        if (state.Previous is null || state.Trial is not null || state.Pending is not null) throw new InvalidOperationException("没有可回退的程序版本，或已有待启用更新。");
+        if (state.Previous is null || state.Trial is not null || state.Pending is not null) throw new InvalidOperationException(UiLanguage.English ? "No rollback is available, or an update is pending." : "没有可回退的程序版本，或已有待启用更新。");
         await ValidateInstalledAsync(state.Previous, ct);
-        state.Pending = state.Previous; state.Notice = "已准备回退程序，重新启动后生效。";
+        state.Pending = state.Previous; state.StoredNotice = ProgramUpdateState.Rollback;
+        await SaveAsync(state, ct);
+    }
+
+    public async Task RequestLanguageRestartAsync(CancellationToken ct = default)
+    {
+        await using var gate = await UpdateStorage.LockAsync(Root, ct);
+        var state = ReadState();
+        if (state.Pending is not null || state.Trial is not null)
+            throw new InvalidOperationException(UiLanguage.English ? "Finish the app update before restarting." : "请先完成程序更新再重启。");
+        state.Restart = true;
         await SaveAsync(state, ct);
     }
 
@@ -576,7 +612,7 @@ public sealed class ProgramUpdateStore
     {
         await using var gate = await UpdateStorage.LockAsync(Root, ct);
         var state = ReadState();
-        if (state.Pending is null) throw new InvalidOperationException("没有待启用的程序更新。");
+        if (state.Pending is null) throw new InvalidOperationException(UiLanguage.English ? "No app update is pending." : "没有待启用的程序更新。");
         state.Restart = true; await SaveAsync(state, ct);
     }
 
@@ -596,7 +632,7 @@ public sealed class ProgramUpdateStore
         // Native preflight must not use the interactive user's data directories.
         var data = Path.Combine(Directory.GetParent(appDirectory)!.FullName, "preflight-data");
         start.Environment["LOCALAPPDATA"] = Path.Combine(data, "Local"); start.Environment["APPDATA"] = Path.Combine(data, "Roaming");
-        using var process = Process.Start(start) ?? throw new IOException("无法启动新版程序的资源验证进程。");
+        using var process = Process.Start(start) ?? throw new IOException(UiLanguage.English ? "Could not start the update's resource verification process." : "无法启动新版程序的资源验证进程。");
         var output = process.StandardOutput.ReadToEndAsync(); var error = process.StandardError.ReadToEndAsync();
         try { await process.WaitForExitAsync(timeout.Token); }
         catch { try { process.Kill(true); await process.WaitForExitAsync(CancellationToken.None); } catch (InvalidOperationException) { } throw; }
@@ -606,6 +642,6 @@ public sealed class ProgramUpdateStore
             try { using var json = JsonDocument.Parse(line); return json.RootElement.TryGetProperty("resourcesReady", out var r) && r.ValueKind == JsonValueKind.True && json.RootElement.TryGetProperty("resourceSnapshotId", out var id) && id.GetString() == snapshot.SnapshotId; }
             catch (JsonException) { return false; }
         });
-        if (process.ExitCode != 0 || !ready) throw new InvalidDataException("新版程序资源预检失败：" + diagnostic);
+        if (process.ExitCode != 0 || !ready) throw new InvalidDataException((UiLanguage.English ? "The updated app failed its resource check. " : "新版程序资源预检失败：") + diagnostic);
     }
 }

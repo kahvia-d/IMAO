@@ -11,7 +11,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.Windows.Globalization;
 using System.ComponentModel;
 using IMao_WinUI.Core.Updates;
 using System.Diagnostics;
@@ -23,6 +22,7 @@ namespace IMao_WinUI;
 public partial class App : Application
 {
     private FileStream? programLease;
+    private LauncherMigration? launcherMigration;
     private bool closing, closeApproved;
     private MainWindowTray? tray;
     private bool handlingWindowClose;
@@ -151,19 +151,9 @@ public partial class App : Application
         if (File.Exists(launcher) && !ProgramLaunchSession.IsManaged)
         {
             try { Process.Start(new ProcessStartInfo(launcher) { UseShellExecute = true, WorkingDirectory = installRoot }); }
-            catch (Exception error) { MainWindow.Content = new TextBlock { Text = "无法启动程序更新器：" + error.Message, Margin = new Thickness(32) }; MainWindow.Activate(); return; }
+            catch (Exception error) { MainWindow.Content = new TextBlock { Text = (UiLanguage.English ? "Could not start the updater. " : "无法启动程序更新器：") + error.Message, Margin = new Thickness(32) }; MainWindow.Activate(); return; }
             MainWindow.Close(); Exit(); return;
         }
-        // 强制语言匹配：仅中英，无匹配则用英语
-        var excludedLanguagePrefixes = new[] { "en", "zh" };
-
-        var matched = ApplicationLanguages.Languages
-            .FirstOrDefault(lang =>
-                !excludedLanguagePrefixes.Any(prefix =>
-                    lang.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                )
-            ) ?? "en-us"; // 没有匹配项时默认使用en-us
-
         base.OnLaunched(args);
 
         var startupTimer = Stopwatch.StartNew();
@@ -183,7 +173,16 @@ public partial class App : Application
         Trace($"startup-window-activated elapsedMs={startupTimer.ElapsedMilliseconds}");
         try
         {
-            if (ProgramLaunchSession.IsManaged) programLease = ProgramLauncher.AcquireChildLease(installRoot);
+            if (ProgramLaunchSession.IsManaged)
+            {
+                try
+                {
+                    launcherMigration = await LauncherMigration.PrepareAsync(AppContext.BaseDirectory, startupCancellation.Token);
+                    if (launcherMigration != null) MainWindow.Closed += (_, _) => launcherMigration.Dispose();
+                }
+                catch (Exception error) { Trace("launcher-migration-unavailable " + error); }
+                programLease = ProgramLauncher.AcquireChildLease(installRoot);
+            }
             var resourceTimer = new Stopwatch();
             var snapshots = await StartupPreparation.RunAsync(async () =>
             {
@@ -236,7 +235,7 @@ public partial class App : Application
             var coreHost = GetService<CoreHostService>();
             coreHost.MemoryTrace = memoryTrace;
             var performance = new PerformanceMonitor(Path.Combine(UserDataPaths.Root, "Performance"),
-                typeof(App).Assembly.GetName().Version?.ToString() ?? "未知", () =>
+                typeof(App).Assembly.GetName().Version?.ToString() ?? (UiLanguage.English ? "Unknown" : "未知"), () =>
                 {
                     var status = coreHost.Status;
                     return new PerformanceTarget(coreHost.PerformancePid, coreHost.SelectedCaptureTarget != null,
@@ -349,6 +348,16 @@ public partial class App : Application
             await ProgramLaunchSession.ReportHealthyAsync(ResourceUpdateBootstrap.ReadBuildInfo().AppVersion, snapshots.Current.SnapshotId, startupCancellation.Token);
             programHealthy = true;
             updates.Refresh();
+            if (launcherMigration != null)
+            {
+                try
+                {
+                    await launcherMigration.WaitForReadyAsync(startupCancellation.Token);
+                    if (!closing && !handlingWindowClose && tray?.Hidden != true && !startupCancellation.IsCancellationRequested)
+                        await CloseCleanlyAsync(restartForLauncher: true);
+                }
+                catch (Exception error) { Trace("launcher-migration-deferred " + error); }
+            }
         }
         // The last silent path in startup. On the machine this was written for, nothing else had been
         // recorded yet, so a failure here has to survive the process that hit it.
@@ -381,10 +390,10 @@ public partial class App : Application
         if (closing || result == ContentDialogResult.None) return;
         action = result == ContentDialogResult.Primary ? WindowCloseAction.Tray : WindowCloseAction.Exit;
         if (action == WindowCloseAction.Tray && !tray.CanHide())
-            throw new InvalidOperationException("托盘图标暂不可用，请稍后再试。");
+            throw new InvalidOperationException((UiLanguage.English ? "Tray icon unavailable. Please try again later." : "托盘图标暂不可用，请稍后再试。"));
         if (dialog.RememberChoice) await WindowCloseSettings.SaveAsync(settings, action);
         if (action == WindowCloseAction.Exit) await CloseCleanlyAsync();
-        else if (!HideToTray()) throw new InvalidOperationException("无法缩小到托盘。");
+        else if (!HideToTray()) throw new InvalidOperationException((UiLanguage.English ? "Could not minimize to the tray." : "无法缩小到托盘。"));
     }
 
     private bool HideToTray()
@@ -409,18 +418,18 @@ public partial class App : Application
             if (ProgramLaunchSession.IsManaged &&
                 string.IsNullOrEmpty(Environment.GetEnvironmentVariable("IMAO_LAUNCH_SESSION_LEASE")))
             {
-                tray?.ExplainRetention("启动器不支持轻量后台");
+                tray?.ExplainRetention((UiLanguage.English ? "Launcher does not support lightweight mode" : "启动器不支持轻量后台"));
                 Trace("background-deferred launcher-compatibility");
                 return;
             }
             var pad = GetService<GamepadInputService>();
             var hotkey = GetService<ExplorationHotkeyService>();
             string reason = "";
-            string WaitingFor() => !core.IsConnected || !core.Status.ResourcesReady ? "等待核心就绪" :
-                !programHealthy || updates.Busy || !GetService<ResourceSnapshotService>().CanResume ? "等待更新完成" :
-                core.ServicesFailed ? "后台服务中断，已由界面接管" :
-                pad.NeedsShell || hotkey.Busy ? "正在处理输入" : sync.Busy ? "正在同步点位" :
-                tools.NeedsShell || guides.NeedsShell ? "辅助窗口正在使用" : "";
+            string WaitingFor() => !core.IsConnected || !core.Status.ResourcesReady ? (UiLanguage.English ? "Waiting for the core" : "等待核心就绪") :
+                !programHealthy || updates.Busy || !GetService<ResourceSnapshotService>().CanResume ? (UiLanguage.English ? "Waiting for updates" : "等待更新完成") :
+                core.ServicesFailed ? (UiLanguage.English ? "Background service stopped. UI has taken over." : "后台服务中断，已由界面接管") :
+                pad.NeedsShell || hotkey.Busy ? (UiLanguage.English ? "Processing input" : "正在处理输入") : sync.Busy ? (UiLanguage.English ? "Syncing markers" : "正在同步点位") :
+                tools.NeedsShell || guides.NeedsShell ? (UiLanguage.English ? "A tool window is active" : "辅助窗口正在使用") : "";
             while (true)
             {
                 await Task.Delay(TimeSpan.FromSeconds(3), startupCancellation.Token);
@@ -473,7 +482,7 @@ public partial class App : Application
                 }
                 if (!parked)
                 {
-                    tray.ExplainRetention("后台交接未完成，已保留原有服务");
+                    tray.ExplainRetention((UiLanguage.English ? "Background handoff failed. Existing services kept running." : "后台交接未完成，已保留原有服务"));
                     Trace("background-handoff-rejected");
                     return;
                 }
@@ -491,7 +500,7 @@ public partial class App : Application
         }
     }
 
-    private async Task CloseCleanlyAsync(bool skipUpdateWait = false, bool background = false)
+    private async Task CloseCleanlyAsync(bool skipUpdateWait = false, bool background = false, bool restartForLauncher = false)
     {
         if (closing) return;
         closing = true;
@@ -500,7 +509,7 @@ public partial class App : Application
         {
             if (MainWindow.Content is UIElement content) content.IsHitTestVisible = false;
             if (!skipUpdateWait) await GetService<UpdateUiController>().CancelAndWaitAsync();
-            if (!background) await GetService<MapToolsController>().CloseAsync("软件正在退出", false);
+            if (!background) await GetService<MapToolsController>().CloseAsync((UiLanguage.English ? "IMao is closing" : "软件正在退出"), false);
             GetService<MapToolsController>().Dispose(); GetService<GamepadInputService>().Dispose();
             if (PerformanceMonitor.Current is { } performance)
             {
@@ -519,6 +528,7 @@ public partial class App : Application
             await GetService<CoreHostService>().DisposeAsync();
             if (GetService<ILocalSettingsService>() is LocalSettingsService settings) await settings.FlushAsync();
             if (memoryTrace != null) await Task.Run(memoryTrace.Dispose);
+            if (restartForLauncher) launcherMigration!.RequestRestart();
             closeApproved = true;
             // Keep the program lease until process exit, including any final native shutdown work.
             MainWindow.Close();

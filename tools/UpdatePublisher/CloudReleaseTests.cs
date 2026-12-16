@@ -21,7 +21,15 @@ static partial class Publisher
         await Prepare(o);
         if (File.Exists(Path.Combine(bulk, "update.json"))) throw new Exception("Unsigned build emitted a signed manifest.");
         Directory.CreateDirectory(Path.Combine(bulk, "manual"));
-        ZipFile.CreateFromDirectory(app, Path.Combine(bulk, "manual", "IMao-v2026.9.9.8-windows-x64.zip"));
+        var installer = Path.Combine(bulk, "manual", "IMao-v2026.9.9.8-windows-x64.zip");
+        void WriteInstall(string file, bool tamperEntry = false)
+        {
+            using var zip = ZipFile.Open(file, ZipArchiveMode.Create);
+            zip.CreateEntryFromFile(Path.Combine(app, tamperEntry ? "IMao-WinUI.exe" : "IMao-Launcher.exe"), "IMao.exe");
+            foreach (var path in Directory.EnumerateFiles(app, "*", SearchOption.AllDirectories))
+                zip.CreateEntryFromFile(path, "App/" + Relative(app, path));
+        }
+        WriteInstall(installer);
         var request = Path.Combine(root, "request");
         var create = new Dictionary<string, string> { ["input"] = bulk, ["output"] = request, ["previous"] = previous, ["public-key"] = publicKey, ["test"] = "true",
             ["sequence"] = "9", ["transaction-id"] = "fixture-txn", ["build-run-id"] = "123", ["artifact-id"] = "456", ["artifact-digest"] = new string('c', 64) };
@@ -31,6 +39,14 @@ static partial class Publisher
             ["private-key"] = Path.Combine(fixtures, "fixture-private.json"), ["expected-source-commit"] = new string('a', 40), ["confirm-version"] = "2026.9.9.8" };
         var passed = new List<string>();
         void Reject(string name, Action action) { try { action(); } catch { passed.Add(name); return; } throw new Exception("Expected rejection: " + name); }
+        var validInstaller = File.ReadAllBytes(installer);
+        File.Delete(installer);
+        WriteInstall(installer, tamperEntry: true);
+        Reject("entry executable must be the signed launcher", () => CreateSigningRequest(new(create) { ["output"] = Path.Combine(root,"bad-entry") }));
+        File.WriteAllBytes(installer, validInstaller);
+        using (var zip = ZipFile.Open(installer, ZipArchiveMode.Update)) zip.CreateEntry("unexpected.txt");
+        Reject("no additional top-level files", () => CreateSigningRequest(new(create) { ["output"] = Path.Combine(root,"extra") }));
+        File.WriteAllBytes(installer, validInstaller);
         // A release run builds a production-labelled tree and rehearses that exact frozen tree with a
         // disposable key, so the disposable path must accept a report whose production flag is set.
         var labelled = Path.Combine(root, "production-labelled");
@@ -75,6 +91,18 @@ static partial class Publisher
         VerifyInstallAuthorization(new() { ["input"] = Path.Combine(bulk, "release-authorization.json"), ["program-zip"] = manual, ["manifest"] = Path.Combine(bulk, "update.json"), ["public-key"] = publicKey, ["test"] = "true" });
         File.AppendAllText(manual, "changed"); Reject("public installation authorization rejects swapped ZIP", () => VerifyInstallAuthorization(new() { ["input"] = Path.Combine(bulk, "release-authorization.json"), ["program-zip"] = manual, ["manifest"] = Path.Combine(bulk, "update.json"), ["public-key"] = publicKey, ["test"] = "true" })); File.WriteAllBytes(manual, manualBytes);
         var c = VerifyEnvelope(Path.Combine(bulk, "update.json"), Read<TrustedUpdateKeys>(publicKey), false);
+        var mirrorFile = Path.Combine(root, "mirror.zip");
+        var mirrorOptions = new Dictionary<string, string> { ["input"] = Path.Combine(bulk, "release-authorization.json"), ["program-zip"] = manual,
+            ["manifest"] = Path.Combine(bulk, "update.json"), ["public-key"] = publicKey, ["test"] = "true", ["mirror-output"] = mirrorFile };
+        VerifyInstallAuthorization(mirrorOptions);
+        var approval = JsonNode.Parse(File.ReadAllBytes(Path.Combine(request, "approval-payload.json")))!;
+        var expected = approval["mirror"]!;
+        VerifyPackage(mirrorFile, new ResourcePackage { Id = "mirror", Size = expected["size"]!.GetValue<long>(),
+            Sha256 = expected["sha256"]!.GetValue<string>(), Files = c.App.Package!.Files });
+        passed.Add("deterministic authorized flat mirror ZIP equals signed shard inventory");
+        VerifyInstallAuthorization(mirrorOptions);
+        File.AppendAllText(mirrorFile, "changed");
+        Reject("mirror job refuses to reuse modified archive", () => VerifyInstallAuthorization(mirrorOptions));
         if (c.Sequence != 9) throw new Exception("Locked sequence wasn't finalized.");
         passed.Add("unsigned prepare / bounded request / DPAPI local sign / client verify / idempotent finalize");
         WriteNew(Path.Combine(root, "cloud-self-test-report.json"), new { passed = true, checks = passed });

@@ -40,6 +40,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include "../../Runtime/DisplayLanguage.h"
+
 namespace {
 ImVec2 ScaledSize(OverlayUiScale::Part part, const char* text) {
     return OverlayTextFont::For(text)->CalcTextSizeA(15*OverlayUiScale::Frame(part),FLT_MAX,0,text);
@@ -73,7 +75,15 @@ std::optional<PlanningEscapeRequest> planningEscapeRequested;
 // Escape was pressed while a route was being drawn by hand. Handled on the render frame so the
 // command goes through the same path as every other route action.
 bool handEscapeRequested = false;
-bool dismissRequested = false;
+std::optional<nlohmann::json> dismissRequested;
+// Unlike the visual highlight, this identity survives missing/occluded map frames.
+std::uint64_t nextMapSelectionId = 0, activeMapSelectionId = 0;
+void RequestDismiss(const char* reason) {
+    auto event = DrawItemBase::VisibleGuideWindow();
+    if (activeMapSelectionId) event = {{"mapSelectionId",activeMapSelectionId}};
+    event["reason"] = reason;
+    dismissRequested = std::move(event);
+}
 Clock::time_point regionsAt{};
 std::vector<MarkerHitRegion> regions;
 RECT hitClientRect{};
@@ -193,6 +203,14 @@ Coordinate toolsCursor;
 bool toolsCursorVisible = false;
 
 bool ToolsFocused() { return game && MapToolsBridge::Shared().FocusedHost(game, DrawItemBase::MarkerProfile()); }
+bool GuideBrowsing(HWND foreground = GetForegroundWindow()) {
+    if (!game || !foreground || planningBinding.enabled || handDrawMode || displayedProfile.empty()) return false;
+    const auto guide = DrawItemBase::VisibleGuideWindow();
+    RECT client{};
+    return guide.value("hwnd", std::uint64_t{}) == reinterpret_cast<std::uintptr_t>(foreground) &&
+        guide.value("profileId", "") == displayedProfile && displayedProfile == DrawItemBase::MarkerProfile() &&
+        GameCaptureTarget::Client(game, client);
+}
 bool ToolsCanvasFocused() {
     const auto state = MapToolsBridge::Shared().Read(DrawItemBase::MarkerProfile());
     return state.canvasReady && ToolsFocused() && state.sessionId == planningBinding.toolsSession &&
@@ -258,7 +276,7 @@ void UpdateGesture(POINT desktop) {
     if (next.x != gesture.current.x || next.y != gesture.current.y) ++gesture.pathRevision;
     gesture.current = next;
     if (gesture.tool == "lasso" && std::hypot(gesture.current.x - gesture.path.back().x, gesture.current.y - gesture.path.back().y) >= 2.0) {
-        if (gesture.path.size() >= 8192) { gesture.cancelled = true; planningNotice = "套索过长，请分次圈选"; }
+        if (gesture.path.size() >= 8192) { gesture.cancelled = true; planningNotice = DisplayLanguage::Choose("套索过长，请分次圈选", "Lasso is too long. Select in smaller groups."); }
         else gesture.path.push_back(gesture.current);
     }
 }
@@ -290,7 +308,7 @@ std::vector<std::size_t> GestureMatches(const PlanningGesture& value, const std:
 }
 
 void PlanningResult(const nlohmann::json& result) {
-    planningNotice = result.value("accepted", false) ? std::string{} : result.value("message", "操作未完成");
+    planningNotice = result.value("accepted", false) ? std::string{} : result.value("message", DisplayLanguage::Choose("操作未完成", "Action incomplete"));
 }
 nlohmann::json PlanningContext(const PlanningBinding& binding) {
     return {{"profileId", binding.profile}, {"expectedSceneId", binding.scene}, {"expectedGeneration", binding.generation},
@@ -309,11 +327,11 @@ const std::string& DisplayName(const std::string& id) {
             &DrawItemBase::itemsJsonData_Darkplain, &DrawItemBase::itemsJsonData_TimeRiftRuins,
             &DrawItemBase::itemsJsonData_MengshuTianluo}) {
             if (!source->is_array()) continue;
-            for (const auto& category : *source) result[category.value("id", "")] = category.value("name", "标记");
+            for (const auto& category : *source) result[category.value("id", "")] = DisplayLanguage::Term(category.value("name", DisplayLanguage::Choose("标记", "Marker")));
         }
         return result;
     }();
-    static const std::string unknown = "标记";
+    static const std::string unknown = DisplayLanguage::Choose("标记", "Marker");
     const auto name = names.find(id);
     return name == names.end() ? unknown : name->second;
 }
@@ -367,7 +385,7 @@ LRESULT CALLBACK KeyboardProcedure(int code, WPARAM message, LPARAM value) {
                     if(handCommands.size()<16)handCommands.push_back({{"action","handRemove"},{"nodeId",node},
                         {"profileId",handView.profileId},{"expectedSceneId",handView.handDrawnSceneId},
                         {"expectedGeneration",handView.generation},{"expectedHandRevision",handView.handRevision}});
-                } else if(handDelete.Armed())planningNotice="再次操作就会删除哦";
+                } else if(handDelete.Armed())planningNotice=DisplayLanguage::Choose("再次操作就会删除哦", "Repeat to delete");
                 return 1;
             }
         }
@@ -513,7 +531,7 @@ LRESULT CALLBACK KeyboardProcedure(int code, WPARAM message, LPARAM value) {
         RoutePlanningService::PlanningMode();
     const auto action = escapeKey.Handle(down, planningMap, focused, hasGesture);
     if (action == AutoRoute::EscapeAction::PassThrough) {
-        if (down && focused) ordinaryEscapeRequested = true;
+        if (down && focused) { ordinaryEscapeRequested = true; RequestDismiss("escape"); }
         return CallNextHookEx(keyboardHook, code, message, value);
     }
     if (action == AutoRoute::EscapeAction::CancelGesture || action == AutoRoute::EscapeAction::ReturnToPan) {
@@ -542,16 +560,55 @@ void RecordClickNotOwned(const char* reason, const POINT& point, const std::stri
         " at=" + std::to_string(point.x) + "," + std::to_string(point.y));
 }
 
-LRESULT CALLBACK MouseProcedure(int code, WPARAM message, LPARAM value) {
-    if (code < 0) return CallNextHookEx(mouseHook, code, message, value);
+// A WinUI image is a second HWND. Keep both rectangles in physical desktop
+// coordinates, including on monitors to the left of the primary screen.
+template<typename Visit>
+void VisitGuideRects(Visit visit) {
+    const auto visible = DrawItemBase::VisibleGuideWindow();
+    if (visible.empty()) return;
+    const auto front = reinterpret_cast<HWND>(visible.at("hwnd").get<std::uintptr_t>());
+    RECT bounds{};
+    if (GetWindowRect(front, &bounds)) visit(bounds);
+    if (!visible.contains("guideHwnd")) return;
+    const auto back = reinterpret_cast<HWND>(visible.at("guideHwnd").get<std::uintptr_t>());
+    DWORD owner = 0, other = 0;
+    if (GetWindowThreadProcessId(front, &owner) && GetWindowThreadProcessId(back, &other) && owner == other &&
+        IsWindowVisible(back) && !IsIconic(back) && GetWindowRect(back, &bounds)) visit(bounds);
+}
+bool CoveredByWindow(POINT point) {
+    const auto& panel = planningBinding.panel;
+    if (panel.right > panel.left && panel.bottom > panel.top &&
+        panel.Contains(point.x - planningBinding.origin.x, point.y - planningBinding.origin.y)) return true;
+    bool covered = false;
+    VisitGuideRects([&](const RECT& bounds) { covered |= PtInRect(&bounds, point) != FALSE; });
+    if (covered) return true;
+    // Includes newly shown/moving windows before their registration reaches the
+    // host. The game's child surface and the transparent renderer are pass-through.
+    const auto top = GetAncestor(WindowFromPoint(point), GA_ROOT);
+    return top && top != game && !(GetWindowLongPtrW(top, GWL_EXSTYLE) & WS_EX_TRANSPARENT);
+}
+
+LRESULT HandleMouseInput(int code, WPARAM message, LPARAM value, bool gameFocused, HWND foreground) {
     const auto& info = *reinterpret_cast<MSLLHOOKSTRUCT*>(value);
-    const bool gameFocused = DrawItemBase::IsMarkerGameFocused(game);
+    const bool wheel = message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL;
+    const bool pressed = message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN;
+    const bool ownedUp = (message == WM_LBUTTONUP && leftCapture.owned) || (message == WM_RBUTTONUP && rightCapture.owned);
+    if ((pressed || wheel || ownedUp) && CoveredByWindow(info.pt)) {
+        if (!ownedUp) {
+            if (gameFocused) RecordClickNotOwned("window",info.pt,{});
+            return CallNextHookEx(mouseHook, code, message, value);
+        }
+        // Keep the matching release, but never commit a drag or point under a popup.
+        (message == WM_LBUTTONUP ? leftCapture : rightCapture).cancelled = true;
+    }
     const bool focused = gameFocused || ToolsCanvasFocused();
+    const bool guideBrowsing = !focused && (pressed || leftCapture.owned) && GuideBrowsing(foreground);
     if (!focused && !RouteGamepadFocused()) {
         const bool routePointCapture = leftCapture.owned && leftCapture.planning &&
             (leftCapture.target.starts_with("p:") || leftCapture.target.starts_with("g:")) &&
             planningBinding.enabled && planningBinding.valid && planningBinding.presented.Fresh();
-        if (!routePointCapture) leftCapture.cancelled = true;
+        if (!routePointCapture && !(guideBrowsing && GuideMapHit(leftCapture.target, false, leftCapture.planning, handDrawMode)))
+            leftCapture.cancelled = true;
         rightCapture.cancelled = true; CancelGesture();
     }
     if (message == WM_MOUSEMOVE) {
@@ -571,8 +628,8 @@ LRESULT CALLBACK MouseProcedure(int code, WPARAM message, LPARAM value) {
         }
         if (gesture.active && leftCapture.owned) UpdateGesture(info.pt);
     }
-    if (focused && mapInteractive && (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL)) {
-        dismissRequested = true; mapInteractive = false; regions.clear();
+    if (focused && mapInteractive && wheel) {
+        RequestDismiss("map-wheel"); mapInteractive = false; regions.clear();
         leftCapture.cancelled = true; rightCapture.cancelled = true;
         CancelGesture();
     }
@@ -584,8 +641,14 @@ LRESULT CALLBACK MouseProcedure(int code, WPARAM message, LPARAM value) {
     if (down) {
         const bool regionsFresh = mapInteractive && Clock::now() - regionsAt <= std::chrono::milliseconds(100);
         const auto target = Hit(info.pt.x, info.pt.y);
-        if (planningBinding.panel.Contains(info.pt.x - planningBinding.origin.x, info.pt.y - planningBinding.origin.y))
-            return CallNextHookEx(mouseHook, code, message, value);
+        if (guideBrowsing && regionsFresh && GuideMapHit(target, right, planningBinding.enabled, handDrawMode)) {
+            *capture = {};
+            capture->owned = true;
+            capture->target = target;
+            capture->profile = displayedProfile;
+            capture->tracker.Down(target, info.pt.x, info.pt.y);
+            return 1;
+        }
         const bool shiftBox = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         const auto tool = shiftBox ? std::string("box") : planningBinding.tool;
         const bool freshPlanningMap = planningBinding.enabled && planningBinding.valid && planningBinding.presented.Fresh();
@@ -652,7 +715,7 @@ LRESULT CALLBACK MouseProcedure(int code, WPARAM message, LPARAM value) {
         if (!gameFocused) return CallNextHookEx(mouseHook, code, message, value);
         if (target.empty()) {
             RecordClickNotOwned("no-target", info.pt, target);
-            if (message == WM_LBUTTONDOWN) { dismissRequested = true; mapInteractive = false; regions.clear(); }
+            if (message == WM_LBUTTONDOWN) { RequestDismiss("map-blank"); mapInteractive = false; regions.clear(); }
             return CallNextHookEx(mouseHook, code, message, value);
         }
         *capture = {};
@@ -712,7 +775,8 @@ LRESULT CALLBACK MouseProcedure(int code, WPARAM message, LPARAM value) {
         auto hit = Hit(info.pt.x, info.pt.y);
         if (routePointCapture && hit.empty()) hit = capture->target;
         const auto target = capture->tracker.Up(hit, info.pt.x, info.pt.y);
-        if ((focused || routePointCapture) && (mapInteractive || routePointCapture) && !capture->cancelled && !target.empty() &&
+        const bool guideClick = guideBrowsing && GuideMapHit(target, right, capture->planning, handDrawMode);
+        if ((focused || guideClick || routePointCapture) && (mapInteractive || routePointCapture) && !capture->cancelled && !target.empty() &&
             (routePointCapture || Clock::now() - regionsAt <= std::chrono::milliseconds(100))) {
             if (clicks.size() < 16) clicks.push_back({capture->target, right, info.pt, capture->profile,
                 capture->routeId, capture->routeTarget, capture->scene, capture->generation,
@@ -722,6 +786,12 @@ LRESULT CALLBACK MouseProcedure(int code, WPARAM message, LPARAM value) {
         return 1; // Every intercepted down owns its matching up, even after focus loss.
     }
     return CallNextHookEx(mouseHook, code, message, value);
+}
+
+LRESULT CALLBACK MouseProcedure(int code, WPARAM message, LPARAM value) {
+    if (code < 0) return CallNextHookEx(mouseHook, code, message, value);
+    const bool gameFocused = DrawItemBase::IsMarkerGameFocused(game);
+    return HandleMouseInput(code, message, value, gameFocused, gameFocused ? game : GetForegroundWindow());
 }
 
 std::string PointKey(const ItemDatas& point) { return PointIdentityKey(point); }
@@ -771,10 +841,22 @@ void DrawFloorDirectionBadge(ImDrawList* draw, ImVec2 centre, float radius, bool
             ImVec2(centre.x + half, centre.y - height * 0.42f),
             ImVec2(centre.x, centre.y + height * 0.58f), colour);
     }
-}void ClearSelection() {
-    const bool hadSelection = !selected.empty() || !expanded.empty();
+}
+void ClearSelection() {
     selected.clear(); expanded.clear(); hoverGroup.clear(); expandedMembers.clear(); listPage = 0;
-    if (hadSelection) DrawItemBase::PublishMarkerEvent({{"type", "markerSelectionCleared"}});
+}
+void DismissReader(nlohmann::json event) {
+    activeMapSelectionId = 0;
+    if (!event.contains("mapSelectionId") && !event.contains("selectionGeneration")) return;
+    event["type"] = "markerSelectionCleared";
+    StructuredLogger::Record("info","markers","dismiss-guide",event.value("reason","") + " mapSelectionId=" +
+        std::to_string(event.value("mapSelectionId",std::uint64_t{})) + " generation=" +
+        std::to_string(event.value("selectionGeneration",std::uint64_t{})));
+    DrawItemBase::PublishMarkerEvent(std::move(event));
+}
+void LeaveMap() {
+    if (activeMapSelectionId) DismissReader({{"reason","map-exit"},{"mapSelectionId",activeMapSelectionId}});
+    context.clear();
 }
 void AddRegion(double x, double y, double halfWidth, double halfHeight, POINT origin, const std::string& key) {
     const double left = std::max(0.0, x - halfWidth), top = std::max(0.0, y - halfHeight);
@@ -806,85 +888,85 @@ ToolbarUi BuildPlanningToolbar(const RoutePlanningView& view, const RECT& rect) 
         ui.buttons.push_back({std::move(label), std::move(key), active, enabled, group});
     };
     const auto realtime = [&](int group) {
-        add(view.autoReplanEnabled ? "实时规划：开" : "实时规划：关",
+        add(view.autoReplanEnabled ? DisplayLanguage::Choose("实时规划：开", "Live routing on") : DisplayLanguage::Choose("实时规划：关", "Live routing off"),
             view.autoReplanEnabled ? "route:autoReplan:off" : "route:autoReplan:on", view.autoReplanEnabled, !autoReplanPending.has_value(), group);
     };
     const auto guideKey = RuntimeHotkeys::Snapshot().currentTargetGuideKey;
-    const auto guide = std::string("目标攻略") + (guideKey > 0 ? " [" + RuntimeHotkeys::Label(guideKey) + "]" : "");
+    const auto guide = std::string(DisplayLanguage::Choose("目标攻略", "Guide")) + (guideKey > 0 ? " [" + RuntimeHotkeys::Label(guideKey) + "]" : "");
     if (!view.enabled && !view.active) {
-        add(view.selected.empty() ? "路线规划" : "继续选点", view.selected.empty() ? "route:new" : "route:tool:pan", true);
-        if (!view.selected.empty()) add("新建路线", "route:new");
+        add(view.selected.empty() ? DisplayLanguage::Choose("路线规划", "Plan route") : DisplayLanguage::Choose("继续选点", "Resume selection"), view.selected.empty() ? "route:new" : "route:tool:pan", true);
+        if (!view.selected.empty()) add(DisplayLanguage::Choose("新建路线", "New route"), "route:new");
     } else if (!view.enabled) {
-        ui.caption = "路线导航";
+        ui.caption = DisplayLanguage::Choose("路线导航", "Navigation");
         if (view.currentTargetIndex >= 0 && view.currentTargetIndex < static_cast<int>(view.active->stops.size())) {
             const auto& target = view.active->stops[view.currentTargetIndex];
             ui.caption += "  ·  " + std::to_string(view.currentTargetIndex + 1) + " / " + std::to_string(view.active->stops.size()) +
                 "  " + DisplayName(target.nameId);
         }
-        ui.caption += view.navigationStatus == "paused" ? "  ·  已暂停" :
-            view.navigationStatus == "finished" ? "  ·  已结束" : "  ·  指引中";
-        if (view.navigationStatus == "navigating" || view.navigationStatus == "waitingForLocation") add("暂停", "route:pause");
-        else add("继续指引", "route:resume", true, view.currentTargetIndex >= 0);
+        ui.caption += view.navigationStatus == "paused" ? DisplayLanguage::Choose("  ·  已暂停", "  ·  Paused") :
+            view.navigationStatus == "finished" ? DisplayLanguage::Choose("  ·  已结束", "  ·  Finished") : DisplayLanguage::Choose("  ·  指引中", "  ·  Active");
+        if (view.navigationStatus == "navigating" || view.navigationStatus == "waitingForLocation") add(DisplayLanguage::Choose("暂停", "Pause"), "route:pause");
+        else add(DisplayLanguage::Choose("继续指引", "Resume"), "route:resume", true, view.currentTargetIndex >= 0);
         add(guide, "route:guide", false, view.currentTargetIndex >= 0);
-        add("跳过目标", "route:skip", false, view.currentTargetIndex >= 0);
-        add("撤销跳过", "route:undoSkip", false, !view.active->skipped.empty());
+        add(DisplayLanguage::Choose("跳过目标", "Skip"), "route:skip", false, view.currentTargetIndex >= 0);
+        add(DisplayLanguage::Choose("撤销跳过", "Undo skip"), "route:undoSkip", false, !view.active->skipped.empty());
         realtime(0);
-        add(view.farmMode ? "刷怪采集：开" : "刷怪采集：关",
+        add(view.farmMode ? DisplayLanguage::Choose("刷怪采集：开", "Farming on") : DisplayLanguage::Choose("刷怪采集：关", "Farming off"),
             view.farmMode ? "route:farm:off" : "route:farm:on", view.farmMode);
-        add("重新规划", "route:replan", false, !view.computing, 1);
-        add("编辑选点", "route:tool:pan", false, true, 1);
-        add("新建路线", "route:new", false, true, 1);
-        add("退出导航", "route:stop", false, true, 1);
+        add(DisplayLanguage::Choose("重新规划", "Replan"), "route:replan", false, !view.computing, 1);
+        add(DisplayLanguage::Choose("编辑选点", "Edit"), "route:tool:pan", false, true, 1);
+        add(DisplayLanguage::Choose("新建路线", "New route"), "route:new", false, true, 1);
+        add(DisplayLanguage::Choose("退出导航", "Exit"), "route:stop", false, true, 1);
         ui.notice = !planningNotice.empty() ? planningNotice : view.message;
-        if (view.autoReplanComputing) ui.notice = "正在根据当前位置调整路线…";
+        if (view.autoReplanComputing) ui.notice = DisplayLanguage::Choose("正在根据当前位置调整路线…", "Updating the route from your position…");
         if (ui.notice.empty()) ui.notice = view.farmMode
-            ? "走到路线目标附近会自动标记采集物和敌人 · 收集物仍需手动标记 · 已记在这条路线上"
-            : view.autoReplanEnabled ? "实时规划已开启 · 接近目标不会自动标记完成"
-            : "LB 聚焦工具栏 · 左摇杆选择 · A 确认 · B 返回游戏";
+            ? DisplayLanguage::Choose("走到路线目标附近会自动标记采集物和敌人 · 收集物仍需手动标记 · 已记在这条路线上", "Nearby materials and enemies are marked automatically. Mark collectibles manually. Saved for this route.")
+            : view.autoReplanEnabled ? DisplayLanguage::Choose("实时规划已开启 · 接近目标不会自动标记完成", "Live routing on · Targets require manual completion")
+            : DisplayLanguage::Choose("LB 聚焦工具栏 · 左摇杆选择 · A 确认 · B 返回游戏", "LB Toolbar · Left stick Select · A Confirm · B Back");
     } else {
-        ui.caption = "路线规划  ·  已选 " + std::to_string(view.selected.size()) + " / " + std::to_string(AutoRoute::MaxTargets);
-        if (view.hiddenCount) ui.caption += "  ·  " + std::to_string(view.hiddenCount) + " 个在视野外";
-        if (view.computing) ui.caption += "  ·  正在计算";
-        add("移动地图", "route:tool:pan", view.tool == "pan");
-        add("单点选择", "route:tool:point", view.tool == "point");
-        add("矩形框选", "route:tool:box", view.tool == "box");
-        add("自由套索", "route:tool:lasso", view.tool == "lasso");
-        add("指定起点", "route:tool:start", view.tool == "start");
-        add("加入当前视野", "route:addVisible");
-        add("撤销", "route:undo");
-        add("清空", "route:clear", false, !view.selected.empty());
-        add("生成预览", "route:generate", true, !view.computing && view.start.valid && !view.selected.empty(), 1);
-        add("开始指引", "route:activate", true, !view.computing && view.preview.has_value(), 1);
-        add("退出选点", "route:end", false, true, 1);
+        ui.caption = DisplayLanguage::Choose("路线规划  ·  已选 ", "Plan  ·  Selected ") + std::to_string(view.selected.size()) + " / " + std::to_string(AutoRoute::MaxTargets);
+        if (view.hiddenCount) ui.caption += "  ·  " + std::to_string(view.hiddenCount) + DisplayLanguage::Choose(" 个在视野外", " off screen");
+        if (view.computing) ui.caption += DisplayLanguage::Choose("  ·  正在计算", "  ·  Computing");
+        add(DisplayLanguage::Choose("移动地图", "Pan"), "route:tool:pan", view.tool == "pan");
+        add(DisplayLanguage::Choose("单点选择", "Point"), "route:tool:point", view.tool == "point");
+        add(DisplayLanguage::Choose("矩形框选", "Box"), "route:tool:box", view.tool == "box");
+        add(DisplayLanguage::Choose("自由套索", "Lasso"), "route:tool:lasso", view.tool == "lasso");
+        add(DisplayLanguage::Choose("指定起点", "Start"), "route:tool:start", view.tool == "start");
+        add(DisplayLanguage::Choose("加入当前视野", "Add visible"), "route:addVisible");
+        add(DisplayLanguage::Choose("撤销", "Undo"), "route:undo");
+        add(DisplayLanguage::Choose("清空", "Clear"), "route:clear", false, !view.selected.empty());
+        add(DisplayLanguage::Choose("生成预览", "Preview"), "route:generate", true, !view.computing && view.start.valid && !view.selected.empty(), 1);
+        add(DisplayLanguage::Choose("开始指引", "Navigate"), "route:activate", true, !view.computing && view.preview.has_value(), 1);
+        add(DisplayLanguage::Choose("退出选点", "Exit"), "route:end", false, true, 1);
         if (view.active) {
             add(guide, "route:guide", false, view.currentTargetIndex >= 0, 2);
             if (view.navigationStatus == "navigating" || view.navigationStatus == "waitingForLocation")
-                add("暂停", "route:pause", false, true, 2);
-            else add("继续指引", "route:resume", false, view.currentTargetIndex >= 0, 2);
-            add("跳过目标", "route:skip", false, view.currentTargetIndex >= 0, 2);
-            add("撤销跳过", "route:undoSkip", false, !view.active->skipped.empty(), 2);
-            add("重新规划", "route:replan", false, !view.computing, 2);
+                add(DisplayLanguage::Choose("暂停", "Pause"), "route:pause", false, true, 2);
+            else add(DisplayLanguage::Choose("继续指引", "Resume"), "route:resume", false, view.currentTargetIndex >= 0, 2);
+            add(DisplayLanguage::Choose("跳过目标", "Skip"), "route:skip", false, view.currentTargetIndex >= 0, 2);
+            add(DisplayLanguage::Choose("撤销跳过", "Undo skip"), "route:undoSkip", false, !view.active->skipped.empty(), 2);
+            add(DisplayLanguage::Choose("重新规划", "Replan"), "route:replan", false, !view.computing, 2);
             realtime(2);
-            add("退出导航", "route:stop", false, true, 2);
+            add(DisplayLanguage::Choose("退出导航", "Exit"), "route:stop", false, true, 2);
         }
-        ui.hint = RouteGamepadFocused() ? (view.tool == "pan" ? "左摇杆选择 · A 确认 · B 返回游戏" : view.tool == "point" ?
-            "左摇杆移动光标 · A 切换点位 · B 返回工具栏" : "左摇杆移动光标 · 按住 A 绘制，松开提交 · B 取消") :
-            view.tool == "start" ? "点击地图指定起点 · Esc 取消" : view.tool == "pan" ?
-            "拖动空白处移动地图 · 点击点位切换选中 · Shift + 左键框选" : view.tool == "point" ?
-            "手柄单点选择模式 · 键鼠可直接点击点位切换选中" : "按住左键绘制选区 · 松开追加点位 · Esc 取消";
+        ui.hint = RouteGamepadFocused() ? (view.tool == "pan" ? DisplayLanguage::Choose("左摇杆选择 · A 确认 · B 返回游戏", "Left stick Select · A Confirm · B Back") : view.tool == "point" ?
+            DisplayLanguage::Choose("左摇杆移动光标 · A 切换点位 · B 返回工具栏", "Left stick Move · A Toggle · B Toolbar") : DisplayLanguage::Choose("左摇杆移动光标 · 按住 A 绘制，松开提交 · B 取消", "Left stick Move · Hold A Draw · Release to apply · B Cancel")) :
+            view.tool == "start" ? DisplayLanguage::Choose("点击地图指定起点 · Esc 取消", "Click to set the start · Esc Cancel") : view.tool == "pan" ?
+            DisplayLanguage::Choose("拖动空白处移动地图 · 点击点位切换选中 · Shift + 左键框选", "Drag to pan · Click to toggle · Shift + Left click to box select") : view.tool == "point" ?
+            DisplayLanguage::Choose("手柄单点选择模式 · 键鼠可直接点击点位切换选中", "Controller point selection · Click a marker to toggle") : DisplayLanguage::Choose("按住左键绘制选区 · 松开追加点位 · Esc 取消", "Drag to select · Release to add · Esc Cancel");
         ui.notice = !planningNotice.empty() ? planningNotice : view.message;
-        if (ui.notice.empty()) ui.notice = view.start.valid ? (view.start.source == "manual" ? "起点：手动指定" : "起点：打开地图前最后确认的位置") :
-            "起点未知，请指定起点或返回游戏完成定位";
+        if (ui.notice.empty()) ui.notice = view.start.valid ? (view.start.source == "manual" ? DisplayLanguage::Choose("起点：手动指定", "Start set manually") : DisplayLanguage::Choose("起点：打开地图前最后确认的位置", "Start at the last confirmed position before opening the map")) :
+            DisplayLanguage::Choose("起点未知，请指定起点或返回游戏完成定位", "Set a start or return to the game to locate yourself.");
     }
-    ToolbarButton gap{view.gapFillModeEnabled ? "查漏补缺：开" : "查漏补缺：关",
+    ToolbarButton gap{view.gapFillModeEnabled ? DisplayLanguage::Choose("查漏补缺：开", "Missing only on") : DisplayLanguage::Choose("查漏补缺：关", "Missing only off"),
         view.gapFillModeEnabled ? "route:gapFill:off" : "route:gapFill:on", view.gapFillModeEnabled, !gapFillPending.has_value(), 0};
     auto farm = std::find_if(ui.buttons.begin(), ui.buttons.end(), [](const auto& button){return button.key.starts_with("route:farm:");});
     ui.buttons.insert(farm==ui.buttons.end()?ui.buttons.end():std::next(farm), std::move(gap));
-    if (view.gapFillModeEnabled && !view.gapFillCatalogAvailable) ui.notice="查漏补缺名录不可用，已隐藏普通点位；可关闭此模式恢复显示";
+    if (view.gapFillModeEnabled && !view.gapFillCatalogAvailable) ui.notice=DisplayLanguage::Choose("查漏补缺名录不可用，已隐藏普通点位；可关闭此模式恢复显示", "Missing marker list unavailable. Turn off this mode to restore markers.");
     const auto returning = RouteGamepadBridge::Shared().ReturnDisplay(game, view.profileId);
     if (returning.visible) {
         ui.notice = returning.Message();
-        if (!ui.hint.empty()) ui.hint = "路线操作已停止 · B 仅用于重试返回游戏";
+        if (!ui.hint.empty()) ui.hint = DisplayLanguage::Choose("路线操作已停止 · B 仅用于重试返回游戏", "Route controls stopped · Press B to retry returning to the game");
         for (auto& button : ui.buttons) button.enabled = false;
     }
     std::vector<OverlayPanel::ButtonMeasure> measures;
@@ -986,7 +1068,7 @@ void DrawGesturePreview(const RECT& rect) {
         const auto point = gesture.binding.positions[i];
         draw->AddCircle(ImVec2(static_cast<float>(point.x), static_cast<float>(point.y)), 15, IM_COL32(103, 255, 193, 255), 0, 2);
     }
-    const auto label = "将新增 " + std::to_string(added) + " 个";
+    const auto label = DisplayLanguage::Choose("将新增 ", "Add ") + std::to_string(added) + DisplayLanguage::Choose(" 个", " markers");
     const auto size = ScaledSize(OverlayUiScale::Part::Hint, label.c_str());
     const ImVec2 position(static_cast<float>(std::clamp(gesture.current.x + 16, 6.0, std::max(6.0, rect.right - size.x - 16.0))),
         static_cast<float>(std::clamp(gesture.current.y + 16, 6.0, std::max(6.0, rect.bottom - size.y - 8.0))));
@@ -1013,7 +1095,7 @@ void CommitPendingGesture() {
     auto pending = std::move(*pendingGesture); pendingGesture.reset();
     if (!SamePlanningView(pending.binding, planningBinding) ||
         (pending.binding.toolsSession && !ToolsCanvasFocused())) {
-        planningNotice = "地图或选择已变化，本次圈选已取消";
+        planningNotice = DisplayLanguage::Choose("地图或选择已变化，本次圈选已取消", "Map or selection changed. Selection canceled.");
         FinishToolsCanvas(pending.binding.toolsSession, planningNotice); return;
     }
     if (pending.tool == "start") {
@@ -1023,7 +1105,7 @@ void CommitPendingGesture() {
         return;
     }
     const auto polygon = GesturePolygon(pending);
-    if (polygon.empty()) { FinishToolsCanvas(pending.binding.toolsSession, "圈选范围过小，未添加点位"); return; }
+    if (polygon.empty()) { FinishToolsCanvas(pending.binding.toolsSession, DisplayLanguage::Choose("圈选范围过小，未添加点位", "Area too small. No markers added.")); return; }
     std::vector<ItemDatas> additions;
     for (const auto i : GestureMatches(pending, polygon)) additions.push_back(pending.binding.candidates[i]);
     if (!additions.empty()) PlanningResult(RoutePlanningService::AddPoints(additions, PlanningContext(pending.binding)));
@@ -1054,7 +1136,7 @@ void ProcessMapTools(const RECT& rect, POINT origin) {
         const auto update = toolsControls.Update(sample.buttons, sample.leftX, sample.leftY, sample.otherInput,
             true, planningBinding.tool == "start", stamp, planningBinding.tool == "point");
         if (update.cancelDraw) { CancelGesture(); gesture = {}; }
-        if (update.exit) { CancelGesture(); gesture = {}; FinishToolsCanvas(state.sessionId, "已返回路线工具"); return; }
+        if (update.exit) { CancelGesture(); gesture = {}; FinishToolsCanvas(state.sessionId, DisplayLanguage::Choose("已返回路线工具", "Returned to route controls")); return; }
         const double speed = std::max(220.0, rect.right * .30);
         toolsCursor.x = std::clamp(toolsCursor.x + update.dx * speed, 0.0, static_cast<double>(rect.right));
         toolsCursor.y = std::clamp(toolsCursor.y + update.dy * speed, 0.0, static_cast<double>(rect.bottom));
@@ -1082,7 +1164,7 @@ void ProcessMapTools(const RECT& rect, POINT origin) {
         if (update.commitDraw) {
             if (gesture.active && !gesture.cancelled && SamePlanningView(gesture.binding, planningBinding) && ToolsCanvasFocused()) {
                 pendingGesture = std::move(gesture); gesture = {}; CommitPendingGesture();
-            } else { CancelGesture(); gesture = {}; FinishToolsCanvas(state.sessionId, "地图画面已变化，本次圈选已取消"); }
+            } else { CancelGesture(); gesture = {}; FinishToolsCanvas(state.sessionId, DisplayLanguage::Choose("地图画面已变化，本次圈选已取消", "Map changed. Selection canceled.")); }
             return;
         }
     }
@@ -1125,15 +1207,15 @@ void ProcessRouteGamepad(const RECT& rect, POINT origin, bool suppressFrameInput
         return;
     }
     if (!state.active) return;
-    if (!RouteGamepadFocused()) { CancelRouteGamepad("输入窗口已失焦，已取消本次操作"); return; }
+    if (!RouteGamepadFocused()) { CancelRouteGamepad(DisplayLanguage::Choose("输入窗口已失焦，已取消本次操作", "Window lost focus. Action canceled.")); return; }
     if (state.phase == "handoff") {
         for (const auto& sample : bridge.Drain(routeGamepadSession)) {
             const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(sample.receivedAt.time_since_epoch()).count();
             const auto update = routeGamepadControls.Update(sample.buttons, sample.leftX, sample.leftY, sample.otherInput, false, false, now);
-            if (update.exit) { CancelRouteGamepad("已取消打开攻略"); return; }
+            if (update.exit) { CancelRouteGamepad(DisplayLanguage::Choose("已取消打开攻略", "Guide canceled")); return; }
         }
         ScaledText(ImGui::GetForegroundDrawList(), OverlayUiScale::Part::Hint, ImVec2(20, static_cast<float>(rect.bottom - 34*OverlayUiScale::Frame(OverlayUiScale::Part::Hint))),
-            IM_COL32(255, 230, 155, 255), "正在打开当前目标攻略 · B 取消并退出");
+            IM_COL32(255, 230, 155, 255), DisplayLanguage::Choose("正在打开当前目标攻略 · B 取消并退出", "Opening target guide · B Cancel and exit"));
         return;
     }
     if (routeGamepadSession != state.sessionId) {
@@ -1143,7 +1225,7 @@ void ProcessRouteGamepad(const RECT& rect, POINT origin, bool suppressFrameInput
         routeGamepadSelected.clear(); routeGamepadToolbarSignature.clear(); routeGamepadRequestedTool.clear();
     }
     const auto buttons = RouteGamepadButtons();
-    if (buttons.empty()) { CancelRouteGamepad("当前没有可用的路线按钮"); return; }
+    if (buttons.empty()) { CancelRouteGamepad(DisplayLanguage::Choose("当前没有可用的路线按钮", "No route actions available")); return; }
     std::string signature;
     for (const auto& button : buttons) signature += button.key + "|";
     if (signature != routeGamepadToolbarSignature) {
@@ -1161,7 +1243,7 @@ void ProcessRouteGamepad(const RECT& rect, POINT origin, bool suppressFrameInput
     const auto frameSamples = suppressFrameInput ? std::vector<RouteGamepadBridge::Sample>{} : bridge.Drain(routeGamepadSession);
     for (const auto& sample : frameSamples) {
         if (!RouteGamepadFocused() || Clock::now() - sample.receivedAt > std::chrono::milliseconds(200)) {
-            CancelRouteGamepad("焦点或输入时效已变化，已取消本次操作"); return;
+            CancelRouteGamepad(DisplayLanguage::Choose("焦点或输入时效已变化，已取消本次操作", "Focus changed or input expired. Action canceled.")); return;
         }
         const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(sample.receivedAt.time_since_epoch()).count();
         const auto pointMode = planningBinding.tool == "point";
@@ -1177,7 +1259,7 @@ void ProcessRouteGamepad(const RECT& rect, POINT origin, bool suppressFrameInput
                 PlanningResult(result);
                 if (!result.value("accepted",false)) { CancelRouteGamepad(planningNotice); return; }
                 routeGamepadCursorMode = false; routeGamepadControls.Reset(); routeGamepadSelected = "route:tool:pan";
-            } else { CancelRouteGamepad("已退出路线工具栏"); return; }
+            } else { CancelRouteGamepad(DisplayLanguage::Choose("已退出路线工具栏", "Left route toolbar")); return; }
             break;
         }
         if (update.direction) NavigateRouteToolbar(buttons, update.direction);
@@ -1190,9 +1272,9 @@ void ProcessRouteGamepad(const RECT& rect, POINT origin, bool suppressFrameInput
                     if (route.profileId != displayedProfile || !route.active || route.active->id != displayedRouteId ||
                         route.currentTargetIndex < 0 || route.currentTargetIndex >= static_cast<int>(route.active->stops.size()) ||
                         AutoRoute::Key(route.active->stops[route.currentTargetIndex]) != displayedRouteTarget) {
-                        planningNotice = "当前目标已变化，请重新选择"; break;
+                        planningNotice = DisplayLanguage::Choose("当前目标已变化，请重新选择", "Target changed. Select again."); break;
                     }
-                    bridge.Update(routeGamepadSession, "handoff", routeGamepadSelected, planningBinding.tool, false, "正在打开当前目标攻略");
+                    bridge.Update(routeGamepadSession, "handoff", routeGamepadSelected, planningBinding.tool, false, DisplayLanguage::Choose("正在打开当前目标攻略", "Opening target guide"));
                     routeGamepadControls.Reset();
                     DrawItemBase::PublishMarkerEvent({{"type", "markerGuideShortcut"}, {"gamepad", true},
                         {"profileId", displayedProfile}, {"gameHwnd", state.gameHwnd}, {"sourceHwnd", state.hostHwnd},
@@ -1247,7 +1329,7 @@ void ProcessRouteGamepad(const RECT& rect, POINT origin, bool suppressFrameInput
                     if (result.value("accepted", false) && !notice.empty()) planningNotice = notice;
                 }
                 routeGamepadCursorMode = false; routeGamepadControls.Reset();
-            } else { CancelGesture(); gesture = {}; planningNotice = "地图画面已变化，本次圈选已取消"; }
+            } else { CancelGesture(); gesture = {}; planningNotice = DisplayLanguage::Choose("地图画面已变化，本次圈选已取消", "Map changed. Selection canceled."); }
             break;
         }
     }
@@ -1263,8 +1345,8 @@ void ProcessRouteGamepad(const RECT& rect, POINT origin, bool suppressFrameInput
         draw->AddRect(ImVec2(static_cast<float>(button.left - origin.x - 2), static_cast<float>(button.top - origin.y - 2)),
             ImVec2(static_cast<float>(button.right - origin.x + 2), static_cast<float>(button.bottom - origin.y + 2)), IM_COL32(99, 216, 232, 255), 6, 0, 3);
     const char* hint = routeGamepadCursorMode ? (planningBinding.tool == "point" ?
-        "左摇杆移动光标 · A 切换点位 · B 返回工具栏" : "左摇杆移动光标 · 按住 A 圈选，松开提交 · B 退出") :
-        "左摇杆 / 方向键选择 · A 确认 · B 退出";
+        DisplayLanguage::Choose("左摇杆移动光标 · A 切换点位 · B 返回工具栏", "Left stick Move · A Toggle · B Toolbar") : DisplayLanguage::Choose("左摇杆移动光标 · 按住 A 圈选，松开提交 · B 退出", "Left stick Move · Hold A Select · Release to apply · B Exit")) :
+        DisplayLanguage::Choose("左摇杆 / 方向键选择 · A 确认 · B 退出", "Left stick / D-pad Select · A Confirm · B Exit");
     draw->AddText(RuntimeStatusBar::UiFont(), 18 * OverlayUiScale::Frame(OverlayUiScale::Part::Hint),
         ImVec2(20, static_cast<float>(rect.bottom - 34 * OverlayUiScale::Frame(OverlayUiScale::Part::Hint))), IM_COL32(150, 239, 248, 255), hint);
 }
@@ -1288,7 +1370,7 @@ void DrawMarkerInteraction::Initialize(HWND gameWindow) {
     keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardProcedure, GetModuleHandleW(nullptr), 0);
     if (!keyboardHook) {
         StructuredLogger::Record("error", "routes", "route-escape-input-unavailable", std::to_string(GetLastError()));
-        planningNotice = "Esc 接管不可用，请用工具条切换移动模式";
+        planningNotice = DisplayLanguage::Choose("Esc 接管不可用，请用工具条切换移动模式", "Esc unavailable. Select Pan on the toolbar.");
     }
     SyncMouseHook();
 }
@@ -1319,6 +1401,8 @@ std::string DrawMarkerInteraction::HookState() {
 void DrawMarkerInteraction::Shutdown() {
     MapToolsBridge::Shared().Unregister(0);
     Clear();
+    LeaveMap();
+    dismissRequested.reset();
     if (mouseHook) UnhookWindowsHookEx(mouseHook);
     if (keyboardHook) UnhookWindowsHookEx(keyboardHook);
     mouseHook = nullptr; game = nullptr; leftCapture = {}; rightCapture = {};
@@ -1388,17 +1472,26 @@ void DrawMarkerInteraction::BeginFrame() {
     // failed. Planning Esc ownership is decided on down/up before the game.
     const bool escape = !keyboardHook && (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
     if (ordinaryEscapeRequested || (escape && !escapeWasDown) || dismissRequested) {
+        if (!dismissRequested) RequestDismiss("escape");
+        DismissReader(std::move(*dismissRequested));
         ClearSelection(); clicks.clear(); leftCapture.cancelled = true; rightCapture.cancelled = true;
         CancelGesture();
     }
     ordinaryEscapeRequested = false;
-    dismissRequested = false;
+    dismissRequested.reset();
     escapeWasDown = escape;
     const auto gamepad = RouteGamepadBridge::Shared().Read();
-    if (gamepad.active && !RouteGamepadFocused()) CancelRouteGamepad("输入窗口已失焦，已取消本次操作");
+    if (gamepad.active && !RouteGamepadFocused()) CancelRouteGamepad(DisplayLanguage::Choose("输入窗口已失焦，已取消本次操作", "Window lost focus. Action canceled."));
     if (!DrawItemBase::IsMarkerGameFocused(game) && !ToolsFocused()) {
-        leftCapture.cancelled = true; rightCapture.cancelled = true;
-        if (!RouteGamepadFocused()) { clicks.clear(); CancelGesture(); }
+        const bool browsing = GuideBrowsing();
+        if (!browsing || !GuideMapHit(leftCapture.target, false, leftCapture.planning, handDrawMode)) leftCapture.cancelled = true;
+        rightCapture.cancelled = true;
+        if (!RouteGamepadFocused()) {
+            std::erase_if(clicks, [browsing](const Click& click) {
+                return !browsing || click.gamepad || !GuideMapHit(click.target, click.right, click.planning, handDrawMode);
+            });
+            CancelGesture();
+        }
     }
 }
 bool DrawMarkerInteraction::QueueHandPointAtCursor() {
@@ -1423,7 +1516,7 @@ void DrawMarkerInteraction::Clear() {
     GamepadCursorGeometry::Shared().Clear();
     MapToolsBridge::Shared().PublishFrame(false);
     RouteGamepadBridge::Shared().PublishFrame(false, {}, 0);
-    CancelRouteGamepad("地图画面不可用，已取消本次操作");
+    CancelRouteGamepad(DisplayLanguage::Choose("地图画面不可用，已取消本次操作", "Map unavailable. Action canceled."));
     routeGamepadSession = 0;
     autoReplanPending.reset();gapFillPending.reset();
     mapInteractive = false; regions.clear(); clicks.clear();
@@ -1436,7 +1529,8 @@ void DrawMarkerInteraction::Clear() {
             current.bigMap && current.observable && DrawItemBase::IsMarkerGameFocused(game))) capture->cancelled = true;
     CancelGesture(); planningBinding.valid = false;
     RoutePlanningService::MapUnavailable();
-    ClearSelection(); context.clear();
+    ClearSelection();
+    if (current.observable && current.gameplay) LeaveMap();
 }
 
 void DrawMarkerInteraction::DrawMapToolsLauncher(const RECT& rect, HWND gameWindow) {
@@ -1566,6 +1660,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
     DrawItemBase::UpdateMarkerContext(frame.sceneName);
     const auto nextContext = DrawItemBase::MarkerProfile() + ":" + frame.sceneName;
     if (context != nextContext) {
+        LeaveMap();
         ClearSelection(); CancelGesture(); regions.clear(); clicks.clear();
         leftCapture.cancelled = true; rightCapture.cancelled = true; context = nextContext;
     }
@@ -1593,7 +1688,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
         GamepadCursorTargets::Shared().Clear();GamepadCursorGeometry::Shared().Clear();
     }
     if(gapFillPending && (*gapFillPending==GapFillFilter::Enabled() || Clock::now()-gapFillRequestedAt>std::chrono::seconds(3))) {
-        planningNotice=*gapFillPending==GapFillFilter::Enabled()?"查漏补缺设置已更新":"查漏补缺设置未生效，请重试";gapFillPending.reset();
+        planningNotice=*gapFillPending==GapFillFilter::Enabled()?DisplayLanguage::Choose("查漏补缺设置已更新", "Missing marker settings updated"):DisplayLanguage::Choose("查漏补缺设置未生效，请重试", "Could not update missing markers. Retry.");gapFillPending.reset();
     }
     const float markerScale = OverlayUiScale::Frame(OverlayUiScale::Part::MapMarker);
     const float radius = OverlayUiScale::MarkerRadius(OverlayUiScale::Part::MapMarker);
@@ -1609,9 +1704,9 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
     const int displayedScene = Scene::SceneNameToId(frame.sceneName);
     if (autoReplanPending) {
         if (*autoReplanPending == previousPlanning.autoReplanEnabled) {
-            autoReplanPending.reset(); planningNotice = previousPlanning.autoReplanEnabled ? "实时规划已开启" : "实时规划已关闭";
+            autoReplanPending.reset(); planningNotice = previousPlanning.autoReplanEnabled ? DisplayLanguage::Choose("实时规划已开启", "Live routing on") : DisplayLanguage::Choose("实时规划已关闭", "Live routing off");
         } else if (Clock::now() - autoReplanRequestedAt > std::chrono::seconds(3)) {
-            autoReplanPending.reset(); planningNotice = "实时规划设置未生效，请重试";
+            autoReplanPending.reset(); planningNotice = DisplayLanguage::Choose("实时规划设置未生效，请重试", "Could not update live routing. Retry.");
         }
     }
     if (previousPlanning.farmNoticeSerial != observedFarmNoticeSerial) {
@@ -1658,7 +1753,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
     }
     planningBinding = std::move(currentBinding);
     if (gesture.active && !gesture.cancelled && !SamePlanningView(gesture.binding, planningBinding)) {
-        gesture.cancelled = true; planningNotice = "地图或选择已变化，本次圈选已取消";
+        gesture.cancelled = true; planningNotice = DisplayLanguage::Choose("地图或选择已变化，本次圈选已取消", "Map or selection changed. Selection canceled.");
     }
     CommitPendingGesture();
     planning = RoutePlanningService::View();
@@ -1760,13 +1855,9 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
     if (planningPanel.right > planningPanel.left && planningPanel.bottom > planningPanel.top)
         cursorGeometry.occlusions.push_back({static_cast<LONG>(planningPanel.left),static_cast<LONG>(planningPanel.top),
             static_cast<LONG>(planningPanel.right),static_cast<LONG>(planningPanel.bottom)});
-    const auto visibleGuide = DrawItemBase::VisibleGuideWindow();
-    if (!visibleGuide.empty()) {
-        const auto guide = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(visibleGuide.at("hwnd").get<std::uint64_t>()));
-        RECT bounds{};
-        if (GetWindowRect(guide, &bounds)) cursorGeometry.occlusions.push_back(
-            {bounds.left-origin.x,bounds.top-origin.y,bounds.right-origin.x,bounds.bottom-origin.y});
-    }
+    VisitGuideRects([&](const RECT& bounds) {
+        cursorGeometry.occlusions.push_back({bounds.left-origin.x,bounds.top-origin.y,bounds.right-origin.x,bounds.bottom-origin.y});
+    });
     regions.clear();
     DrawGesturePreview(rect);
     std::unordered_map<std::string, std::vector<std::string>> groupMembers;
@@ -1799,7 +1890,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
         }
         cursorGeometry.footprints.push_back(std::move(groupFootprint));
         if ((planning.enabled || drafting) && selectedCount > 0) {
-            const auto label = group.members.size() > 1 ? std::to_string(selectedCount) + "/" + std::to_string(group.members.size()) : std::string("已选");
+            const auto label = group.members.size() > 1 ? std::to_string(selectedCount) + "/" + std::to_string(group.members.size()) : std::string(DisplayLanguage::Choose("已选", "Selected"));
             const auto size = ScaledSize(OverlayUiScale::Part::Hint, label.c_str());
             auto* draw = ImGui::GetBackgroundDrawList();
             draw->AddRectFilled(ImVec2(anchor.x - size.x / 2 - 3, anchor.y + radius + 1),
@@ -1915,13 +2006,13 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
         if (planning.enabled) {
             const float y = list ? top + static_cast<float>(end - begin) * row + 82*uiScale : std::min(static_cast<float>(rect.bottom) - 26, orbitCenter.y + orbit + radius + 26);
             const float x = list ? left + panelWidth/2 : orbitCenter.x;
-            const auto label = "加入全部 " + std::to_string(expandedMembers.size()) + " 个";
+            const auto label = DisplayLanguage::Choose("加入全部 ", "Add all ") + std::to_string(expandedMembers.size()) + DisplayLanguage::Choose(" 个", " markers");
             const auto size = OverlayTextFont::For(label.c_str())->CalcTextSizeA(15*uiScale,FLT_MAX,0, label.c_str());
             draw->AddRectFilled(ImVec2(x - size.x / 2 - 12*uiScale, y - 13*uiScale), ImVec2(x + size.x / 2 + 12*uiScale, y + 13*uiScale), IM_COL32(26, 99, 77, 250), 5);
             draw->AddText(RuntimeStatusBar::UiFont(),15*uiScale, ImVec2(x - size.x / 2, y - size.y / 2), IM_COL32_WHITE, label.c_str());
             AddRegion(x, y, size.x / 2 + 12*uiScale, 13*uiScale, origin, "route:addGroup");
         }
-        const char* help = planning.enabled ? "Esc 收起 · 点击成员切换选中" : "Esc 收起 · 左键攻略 · 右键完成";
+        const char* help = planning.enabled ? DisplayLanguage::Choose("Esc 收起 · 点击成员切换选中", "Esc Close · Click to toggle") : DisplayLanguage::Choose("Esc 收起 · 左键攻略 · 右键完成", "Esc Close · Left Guide · Right Complete");
         const float helpWidth = RuntimeStatusBar::UiFont()->CalcTextSizeA(15*uiScale,FLT_MAX,0,help).x;
         const float helpSize = list ? 15*uiScale*std::min(1.0f,(panelWidth-16)/std::max(1.0f,helpWidth)) : 15*uiScale;
         const ImVec2 helpPosition = list ? ImVec2(left+8,top+static_cast<float>(end-begin)*row+3*uiScale) :
@@ -1941,8 +2032,8 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
                 const ImVec2 center(static_cast<float>(position.x), static_cast<float>(position.y));
                 draw->AddCircleFilled(center, 12*OverlayUiScale::Frame(OverlayUiScale::Part::HandNode), IM_COL32(19, 92, 78, 250));
                 draw->AddCircle(center, 14*OverlayUiScale::Frame(OverlayUiScale::Part::HandNode), IM_COL32(110, 250, 190, 255), 0, 2);
-                const auto text = ScaledSize(OverlayUiScale::Part::HandNode, "起");
-                ScaledText(draw, OverlayUiScale::Part::HandNode, ImVec2(center.x - text.x / 2, center.y - text.y / 2), IM_COL32_WHITE, "起");
+                const auto text = ScaledSize(OverlayUiScale::Part::HandNode, DisplayLanguage::Choose("起", "S"));
+                ScaledText(draw, OverlayUiScale::Part::HandNode, ImVec2(center.x - text.x / 2, center.y - text.y / 2), IM_COL32_WHITE, DisplayLanguage::Choose("起", "S"));
             }
         }
         // The far end of the path. On a planned route the last stop is reached and disappears, so
@@ -1955,8 +2046,8 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
                 const ImVec2 center(static_cast<float>(position.x), static_cast<float>(position.y));
                 draw->AddCircleFilled(center, 12*OverlayUiScale::Frame(OverlayUiScale::Part::HandNode), IM_COL32(120, 62, 22, 250));
                 draw->AddCircle(center, 14*OverlayUiScale::Frame(OverlayUiScale::Part::HandNode), IM_COL32(255, 193, 73, 255), 0, 2);
-                const auto text = ScaledSize(OverlayUiScale::Part::HandNode, "终");
-                ScaledText(draw, OverlayUiScale::Part::HandNode, ImVec2(center.x - text.x / 2, center.y - text.y / 2), IM_COL32_WHITE, "终");
+                const auto text = ScaledSize(OverlayUiScale::Part::HandNode, DisplayLanguage::Choose("终", "E"));
+                ScaledText(draw, OverlayUiScale::Part::HandNode, ImVec2(center.x - text.x / 2, center.y - text.y / 2), IM_COL32_WHITE, DisplayLanguage::Choose("终", "E"));
             }
         }
         if (!drafting && plan && plan->sceneId == sceneId && scene) {
@@ -2017,7 +2108,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
         }
         if(handMouse.active&&!handMouse.cancelled&&!handMouse.fromNode.empty()&&handMouse.pointer.Moved())
             if(const auto* from=AutoRoute::FindHandNode(editor,handMouse.fromNode))arrow(project(from->point),handMouse.current,IM_COL32(255,193,73,255));
-        if(!handDelete.Armed()&&!editor.edges.empty()&&order.empty())planningNotice="存在多段路线，请连接成一条后保存";
+        if(!handDelete.Armed()&&!editor.edges.empty()&&order.empty())planningNotice=DisplayLanguage::Choose("存在多段路线，请连接成一条后保存", "Connect all segments into one route before saving.");
     }
     if(!planning.handDrawnTypeChoosing||planning.generation!=handFarmPromptGeneration)handFarmPrompt=false;
     if(planningBinding.valid && (planning.handDrawnTypeChoosing || handDrawMode)) {
@@ -2042,10 +2133,10 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
             draw->AddRectFilled({0,0},{static_cast<float>(rect.right),static_cast<float>(rect.bottom)},IM_COL32(0,0,0,120));
             draw->AddRectFilled({left,top},{left+width,top+height},IM_COL32(25,44,58,255),10*scale);
             draw->AddRect({left,top},{left+width,top+height},IM_COL32(102,201,222,255),10*scale);
-            draw->AddText(RuntimeStatusBar::UiFont(),15*scale, {left+20*scale,top+22*scale},IM_COL32_WHITE,"为此路线开启刷怪采集模式？");
+            draw->AddText(RuntimeStatusBar::UiFont(),15*scale, {left+20*scale,top+22*scale},IM_COL32_WHITE,DisplayLanguage::Choose("为此路线开启刷怪采集模式？", "Enable farming for this route?"));
             draw->AddText(RuntimeStatusBar::UiFont(),15*scale*0.85f,{left+20*scale,top+65*scale},IM_COL32(190,207,218,255),
-                "导航时，接近当前目标并停留片刻会自动标记完成，然后指引下一个目标；无需逐个手动标记。此模式不会代替游戏内的战斗或拾取操作。",nullptr,width-40*scale);
-            const char* labels[]={"开启并绘制","不开启并绘制","取消"};
+                DisplayLanguage::Choose("导航时，接近当前目标并停留片刻会自动标记完成，然后指引下一个目标；无需逐个手动标记。此模式不会代替游戏内的战斗或拾取操作。", "Stay near a target briefly to mark it complete and move to the next one. Fight and collect items in the game yourself."),nullptr,width-40*scale);
+            const char* labels[]={DisplayLanguage::Choose("开启并绘制", "Draw with farming"),DisplayLanguage::Choose("不开启并绘制", "Draw without"),DisplayLanguage::Choose("取消", "Cancel")};
             const char* keys[]={"route:hand:farm:on","route:hand:farm:off","route:hand:farm:cancel"};
             const float buttonWidth=(width-60*scale)/3,buttonTop=top+height-58*scale;
             for(int i=0;i<3;++i) {
@@ -2057,7 +2148,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
             }
         } else if(planning.handDrawnTypeChoosing) {
             for(int i=0;i<2;++i) {
-                const auto label=i==0?"收集物路线":"非收集物路线";
+                const auto label=i==0?DisplayLanguage::Choose("收集物路线", "Collectibles"):DisplayLanguage::Choose("非收集物路线", "Daily route");
                 const float y=top+i*(2*r+gap),width=std::max(150.0f*scale,RuntimeStatusBar::UiFont()->CalcTextSizeA(15*scale,FLT_MAX,0, label).x+20*scale);
                 draw->AddRectFilled({x-r,y-r},{x-r+width,y+r},IM_COL32(25,44,58,245),4);
                 draw->AddText(RuntimeStatusBar::UiFont(),15*scale, {x-r+10*scale,y-RuntimeStatusBar::UiFont()->CalcTextSizeA(15*scale,FLT_MAX,0, label).y/2},IM_COL32_WHITE,label);
@@ -2067,7 +2158,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
             const auto palette=planning.handCategory==FreePointCategory::Collectible?1:4;
             const FreePointIcon icons[]={FreePointIcon::Number,FreePointIcon::Monster,FreePointIcon::Plant,FreePointIcon::Ore};
             for(int i=0;i<palette;++i) {
-                const auto icon=icons[i];const auto label=icon==FreePointIcon::Number?std::string("数"):AutoRoute::FreePointLabel(icon,0);
+                const auto icon=icons[i];const auto label=icon==FreePointIcon::Number?std::string(DisplayLanguage::Choose("数", "#")):AutoRoute::FreePointLabel(icon,0);
                 circle(x,top+i*(2*r+gap),label,"route:hand:icon:"+std::string(AutoRoute::IconId(icon)),planning.handIcon==icon);
             }
             if(palette>1){
@@ -2078,7 +2169,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
                 if(monsterIconsExpanded){
                     // The transparent bridge belongs to the palette, so crossing the gap cannot draw a point.
                     AddRegion((x+childX)/2,parentY+(2*r+gap)/2,(childX-x+2*r)/2,(4*r+gap)/2,origin,"route:hand:panel");
-                    circle(x,parentY,"怪","route:hand:icon:monster",planning.handIcon==FreePointIcon::Monster);
+                    circle(x,parentY,DisplayLanguage::Choose("怪", "E"),"route:hand:icon:monster",planning.handIcon==FreePointIcon::Monster);
                     circle(childX,parentY,"1C","route:hand:icon:monster1C",planning.handIcon==FreePointIcon::Monster1C);
                     circle(childX,parentY+2*r+gap,"3C","route:hand:icon:monster3C",planning.handIcon==FreePointIcon::Monster3C);
                 }
@@ -2103,7 +2194,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
             ImVec2(static_cast<float>(mouseX), static_cast<float>(mouseY + radius + 8)), colour, 1.0f);
         const auto key = RuntimeHotkeys::Label(RuntimeHotkeys::Snapshot().manualRouteKey);
         const auto editNode=HandNodeAtHit(Hit(mouseX+origin.x,mouseY+origin.y),planning);
-        const auto label = !editNode.empty()?std::string("按住拖拽修改连接 · 双击 Backspace 移除点位") : incompatible ? std::string("该点位与路线类型不匹配，无法连接") : onPoint ? "点击加入这个点位，再拖拽连接（或按 " + key + "）" : "点击记下这里 · " + std::string(AutoRoute::CategoryLabel(planning.handCategory)) + " · " + (planning.handIcon==FreePointIcon::Number?std::string("数"):AutoRoute::FreePointLabel(planning.handIcon,0)) + "（或按 " + key + "）";
+        const auto label = !editNode.empty()?std::string(DisplayLanguage::Choose("按住拖拽修改连接 · 双击 Backspace 移除点位", "Drag to reconnect · Double-tap Backspace to remove")) : incompatible ? std::string(DisplayLanguage::Choose("该点位与路线类型不匹配，无法连接", "Marker type does not match the route")) : onPoint ? DisplayLanguage::Choose("点击加入这个点位，再拖拽连接（或按 ", "Click to add, then drag to connect (or press ") + key + DisplayLanguage::Choose("）", ")") : DisplayLanguage::Choose("点击记下这里 · ", "Click to place · ") + std::string(AutoRoute::CategoryLabel(planning.handCategory)) + " · " + (planning.handIcon==FreePointIcon::Number?std::string(DisplayLanguage::Choose("数", "#")):AutoRoute::FreePointLabel(planning.handIcon,0)) + DisplayLanguage::Choose("（或按 ", " (or press ") + key + DisplayLanguage::Choose("）", ")");
         const auto size = ScaledSize(OverlayUiScale::Part::Hint, label.c_str());
         const ImVec2 text(mouseX - size.x / 2, mouseY + radius + 10);
         draw->AddRectFilled(ImVec2(text.x - 4, text.y - 2), ImVec2(text.x + size.x + 4, text.y + size.y + 2),
@@ -2111,7 +2202,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
         ScaledText(draw, OverlayUiScale::Part::Hint, text, IM_COL32_WHITE, label.c_str());
     }
     GamepadCursorGeometry::Shared().Publish(std::move(cursorGeometry));
-    mapInteractive = DrawItemBase::IsMarkerGameFocused(gameWindow) || ToolsFocused();
+    mapInteractive = DrawItemBase::IsMarkerGameFocused(gameWindow) || ToolsFocused() || GuideBrowsing();
     regionsAt = now;
     if (!mapInteractive) {
         std::erase_if(clicks, [](const Click& click) { return !click.retainOnFocusLoss; });
@@ -2132,7 +2223,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
                 RouteGamepadFocused(), ToolsCanvasFocused()) ||
             !planningBinding.valid || !planningBinding.presented.Fresh())) {
             if (click.fromToolsGamepad) continue;
-            CancelRouteGamepad("焦点或地图画面已变化，操作未执行"); break;
+            CancelRouteGamepad(DisplayLanguage::Choose("焦点或地图画面已变化，操作未执行", "Map or focus changed. Action canceled.")); break;
         }
         if (click.profile != DrawItemBase::MarkerProfile()) continue;
         if (click.target == "route:hand:point") {
@@ -2193,14 +2284,14 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
                 if(gapFillPending)continue;
                 const bool enabled=click.target=="route:gapFill:on";gapFillPending=enabled;gapFillRequestedAt=Clock::now();
                 DrawItemBase::PublishMarkerEvent({{"type","markerGapFillRequested"},{"enabled",enabled},{"expectedEnabled",!enabled}});
-                planningNotice="正在保存查漏补缺设置…";
+                planningNotice=DisplayLanguage::Choose("正在保存查漏补缺设置…", "Saving missing marker settings…");
             } else if (click.target.starts_with("route:autoReplan:")) {
                 const bool enabled = click.target == "route:autoReplan:on";
                 if (autoReplanPending) continue;
                 autoReplanPending = enabled; autoReplanRequestedAt = Clock::now();
                 DrawItemBase::PublishMarkerEvent({{"type", "markerAutoReplanRequested"}, {"profileId", click.profile},
                     {"enabled", enabled}, {"expectedEnabled", !enabled}});
-                planningNotice = "正在保存实时规划设置…";
+                planningNotice = DisplayLanguage::Choose("正在保存实时规划设置…", "Saving live routing settings…");
             } else if (click.target == "route:addGroup") {
                 std::vector<ItemDatas> additions;
                 for (const auto& key : expandedMembers) {
@@ -2257,14 +2348,17 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
                     {"pointId", item.itemId}, {"stopKind",AutoRoute::IsFreeStop(item)?"free":"catalog"}, {"routeId",item.freeRouteId},
                     {"completed", !DrawItemBase::IsPointCompleted(frame.sceneName, item)}});
                 if (!result.value("accepted", false)) StructuredLogger::Record("error", "markers", "completion-save-failed", result.value("message", ""));
-            } else DrawItemBase::SelectMarker(frame.sceneName, item, click.position, click.profile);
+            } else {
+                activeMapSelectionId = ++nextMapSelectionId;
+                DrawItemBase::SelectMarker(frame.sceneName, item, click.position, click.profile, activeMapSelectionId);
+            }
         }
     }
     if (!routeGamepadRequestedTool.empty()) {
         const auto tool = std::exchange(routeGamepadRequestedTool, {});
         const auto current = RoutePlanningService::View();
         if (current.enabled && current.tool == tool && RouteGamepadFocused()) {
-            if (tool == "pan") CancelRouteGamepad("已返回游戏，可移动地图后再按 LB 进入");
+            if (tool == "pan") CancelRouteGamepad(DisplayLanguage::Choose("已返回游戏，可移动地图后再按 LB 进入", "Back in game. Move the map and press LB to re-enter."));
             else { routeGamepadCursorMode = true; routeGamepadControls.Reset(); }
         }
     }

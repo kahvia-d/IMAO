@@ -151,6 +151,21 @@ public sealed class CoreHostService : INotifyPropertyChanged
 
 public sealed class MarkerDetailService
 {
+    internal List<string> Prefetches { get; } = [];
+    internal List<string> Originals { get; } = [];
+    internal TaskCompletionSource<string>? OriginalReply { get; set; }
+    internal string? BrokenPreview { get; set; }
+    internal Task PrefetchGuideAsync(MarkerSelection target, CancellationToken token)
+    { Prefetches.Add(target.PointId); return Task.CompletedTask; }
+    internal Task PrefetchPreviewAsync(string url, CancellationToken token)
+    { Prefetches.Add(url); return Task.CompletedTask; }
+    internal async Task<(string Path, bool Preview)> GetPreviewAsync(string url, CancellationToken token)
+    {
+        if (!IMao_WinUI.Core.Updates.UiLanguage.English)
+            return (await GetPicturePathAsync(url, token), false);
+        var path = await FixtureImageAsync(url);
+        return (BrokenPreview == url ? path + ".broken" : path, true);
+    }
     internal string[] Pictures { get; set; } = [];
     internal string? BenchmarkDirectory { get; init; }
     internal List<string> PictureRequests { get; } = [];
@@ -170,7 +185,12 @@ public sealed class MarkerDetailService
         OnlineRequests.Add(selection);
         return OnlineReplies.Count > 0 ? OnlineReplies.Dequeue().Task : Task.FromResult(new MarkerDetailResult(local, "Test guide ready"));
     }
-    public async Task<string> GetPicturePathAsync(string url, CancellationToken cancellationToken = default)
+    public Task<string> GetPicturePathAsync(string url, CancellationToken cancellationToken = default)
+    {
+        Originals.Add(url);
+        return OriginalReply?.Task ?? FixtureImageAsync(url);
+    }
+    private async Task<string> FixtureImageAsync(string url)
     {
         if (!Pictures.Contains(url)) throw new InvalidOperationException("Unexpected image URL; test never accesses the network");
         PictureRequests.Add(url);

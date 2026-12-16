@@ -75,8 +75,8 @@ public sealed class KuroTokenVault
     public void Save(string profileId, string token, string accountId = "")
     {
         ValidateProfile(profileId);
-        if (string.IsNullOrWhiteSpace(token) || token.Length > 16 * 1024) throw new ArgumentException("无效的库街区登录凭据。", nameof(token));
-        if (accountId.Length > 0 && !IsAccountId(accountId)) throw new ArgumentException("无效的库街区账号。", nameof(accountId));
+        if (string.IsNullOrWhiteSpace(token) || token.Length > 16 * 1024) throw new ArgumentException(UiText.Get("无效的库街区登录凭据。"), nameof(token));
+        if (accountId.Length > 0 && !IsAccountId(accountId)) throw new ArgumentException(UiText.Get("无效的库街区账号。"), nameof(accountId));
         Directory.CreateDirectory(credentialsDirectory);
         var record = new StoredCredential(Convert.ToBase64String(Protect(Encoding.UTF8.GetBytes(token))), DateTimeOffset.UtcNow, accountId);
         string path = Path.Combine(credentialsDirectory, profileId + ".json");
@@ -121,7 +121,7 @@ public sealed class KuroTokenVault
     private static void ValidateProfile(string profileId)
     {
         if (string.IsNullOrWhiteSpace(profileId) || profileId.Length > 96 || profileId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_'))
-            throw new ArgumentException("无效的同步档案。", nameof(profileId));
+            throw new ArgumentException(UiText.Get("无效的同步档案。"), nameof(profileId));
     }
 
     private static byte[] Protect(byte[] data) => CurrentUserDpapi.Protect(data, "IMao.KuroSync.v1");

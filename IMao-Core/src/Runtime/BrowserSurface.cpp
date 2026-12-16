@@ -1,3 +1,4 @@
+#include "UiLanguage.h"
 #include "GameCaptureTarget.h"
 #include <UIAutomation.h>
 #include <winrt/base.h>
@@ -7,9 +8,9 @@
 namespace GameCaptureTarget {
 bool ResolveBrowserSurface(Selection& target,std::string& error) {
     error.clear();
-    if(!Matches(target) || ProcessCreated(target.process)!=target.created) { error="请保持所选云鸣潮标签页可见";return false; }
+    if(!Matches(target) || ProcessCreated(target.process)!=target.created) { error=DisplayLanguage::Choose("请保持所选云鸣潮标签页可见", "Keep the selected cloud game tab visible");return false; }
     RECT client{};POINT origin{};
-    if(!GetClientRect(target.window,&client)||!ClientToScreen(target.window,&origin)) {error="无法读取浏览器窗口区域";return false;}
+    if(!GetClientRect(target.window,&client)||!ClientToScreen(target.window,&origin)) {error=DisplayLanguage::Choose("无法读取浏览器窗口区域", "Cannot read browser bounds");return false;}
     try {
         const auto initialized=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
         struct Apartment { bool owned; ~Apartment(){if(owned)CoUninitialize();} } apartment{SUCCEEDED(initialized)};
@@ -56,11 +57,11 @@ bool ResolveBrowserSurface(Selection& target,std::string& error) {
         RECT after{};POINT afterOrigin{};
         if(!best || !GetClientRect(target.window,&after) || !ClientToScreen(target.window,&afterOrigin) ||
             !EqualRect(&client,&after)||origin.x!=afterOrigin.x||origin.y!=afterOrigin.y||!CloudTitle(target.window)) {
-            error="等待浏览器提供稳定的云鸣潮画面区域";return false;
+            error=DisplayLanguage::Choose("等待浏览器提供稳定的云鸣潮画面区域", "Waiting for a stable cloud game viewport");return false;
         }
         target.surface=*best;target.area=*best;target.width=client.right;target.height=client.bottom;target.dpi=GetDpiForWindow(target.window);
         return true;
-    } catch(const winrt::hresult_error&) {error="无法自动读取浏览器画面区域，等待浏览器恢复";return false;}
+    } catch(const winrt::hresult_error&) {error=DisplayLanguage::Choose("无法自动读取浏览器画面区域，等待浏览器恢复", "Waiting for browser capture to recover");return false;}
 }
 bool RefreshBrowserSurface(std::string& error) {
     auto current=Read();if(!current)return true;

@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using System.Security;
 using System.Text.Json;
 
@@ -8,7 +9,7 @@ public sealed class LocalMarkerProfileSelection
 {
     internal const int MaximumBytes = 1024 * 1024;
     internal const int MaximumDepth = 16;
-    private const string ReadWarning = "旧版本保存的点位档案选择无法读取，当前使用本地档案；原有进度文件已保留。";
+    private static string ReadWarning => UiText.Get("旧版本保存的点位档案选择无法读取，当前使用本地档案；原有进度文件已保留。");
 
     public string ProfileId { get; } = "local";
     public string Warning { get; } = "";

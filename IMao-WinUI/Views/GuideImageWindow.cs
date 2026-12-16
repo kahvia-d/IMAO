@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Models;
 using IMao_WinUI.Services;
 using Microsoft.UI.Windowing;
@@ -25,9 +26,7 @@ public sealed class GuideImageWindow : Window
     private readonly TextBlock status;
     private readonly GamepadWindowChrome chrome;
     private bool closed;
-    private RectInt32? anchor;
-    private RectInt32 workArea;
-    private BitmapImage? currentBitmap;
+    private Windows.Foundation.Point? dragStart;
 
     internal ScrollViewer View => scroll;
     internal nint Handle => WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -39,7 +38,7 @@ public sealed class GuideImageWindow : Window
 
     public GuideImageWindow()
     {
-        Title = "攻略图片 · IMao";
+        Title = UiText.Get("攻略图片 · IMao");
         var root = new Grid { Padding = new Thickness(16), RowSpacing = 10 };
         GamepadWindowChrome.ApplyTheme(root);
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -48,7 +47,7 @@ public sealed class GuideImageWindow : Window
 
         title = new TextBlock { FontSize = 17, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = GamepadWindowChrome.Brush("IMaoTextBrush", 0xE7F0F7), VerticalAlignment = VerticalAlignment.Center };
-        root.Children.Add(GamepadWindowChrome.Header(this, title, CloseFromChromeAsync, "关闭大图"));
+        root.Children.Add(GamepadWindowChrome.Header(this, title, CloseFromChromeAsync, UiText.Get("关闭大图")));
 
         picture = new Image { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
         scroll = new ScrollViewer
@@ -57,17 +56,47 @@ public sealed class GuideImageWindow : Window
             ZoomMode = ZoomMode.Enabled,
             MinZoomFactor = 1,
             MaxZoomFactor = 6,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Enabled,
+            VerticalScrollMode = ScrollMode.Enabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
         };
+        // AppWindow coordinates are physical pixels. Size the content only from
+        // the measured XAML viewport (DIPs), including after a DPI or footer change.
+        scroll.SizeChanged += (_, _) => FitToViewport();
+        picture.PointerWheelChanged += (_, e) =>
+        {
+            var delta = e.GetCurrentPoint(picture).Properties.MouseWheelDelta;
+            if (delta == 0) return;
+            ChangeZoom(Math.Pow(1.2, delta / 120.0));
+            e.Handled = true;
+        };
+        picture.PointerPressed += (_, e) =>
+        {
+            var point = e.GetCurrentPoint(scroll);
+            if (scroll.ZoomFactor <= 1 || !point.Properties.IsLeftButtonPressed || !picture.CapturePointer(e.Pointer)) return;
+            dragStart = point.Position;
+            e.Handled = true;
+        };
+        picture.PointerMoved += (_, e) =>
+        {
+            if (dragStart is not { } from) return;
+            var to = e.GetCurrentPoint(scroll).Position;
+            scroll.ChangeView(Math.Clamp(scroll.HorizontalOffset + from.X - to.X, 0, scroll.ScrollableWidth),
+                Math.Clamp(scroll.VerticalOffset + from.Y - to.Y, 0, scroll.ScrollableHeight), null, true);
+            dragStart = to;
+            e.Handled = true;
+        };
+        picture.PointerReleased += (_, e) => picture.ReleasePointerCapture(e.Pointer);
+        picture.PointerCaptureLost += (_, _) => dragStart = null;
         Grid.SetRow(scroll, 1);
         root.Children.Add(scroll);
 
         hint = new TextBlock { FontSize = 12, Opacity = 0.75, TextWrapping = TextWrapping.Wrap,
             Foreground = GamepadWindowChrome.Brush("IMaoSecondaryTextBrush", 0x9DACBD) };
-        status = new TextBlock { FontSize = 12, Opacity = 0.8, TextWrapping = TextWrapping.Wrap,
+        status = new TextBlock { FontSize = 12, MinHeight = 18, Opacity = 0.8, TextWrapping = TextWrapping.Wrap,
             Foreground = GamepadWindowChrome.Brush("IMaoSecondaryTextBrush", 0x9DACBD) };
         var footer = new StackPanel { Spacing = 4 };
         footer.Children.Add(hint);
@@ -98,90 +127,60 @@ public sealed class GuideImageWindow : Window
     /// Shows one picture. <paramref name="gameBounds"/> is the game's client rectangle when
     /// the core knows it, so the picture lands on the monitor the player is looking at.
     /// </summary>
-    internal void ShowImage(string path, string header, string statusText, RectInt32? gameBounds, bool gamepad)
+    internal void ShowImage(BitmapImage bitmap, bool thumbnail, string header, RectInt32? gameBounds, bool gamepad, uint dpi)
     {
         if (closed) return;
         title.Text = header;
-        status.Text = statusText;
+        status.Text = thumbnail ? UiText.Get("正在加载图片…") : string.Empty;
         hint.Text = gamepad
-            ? "LT 缩小 · RT 放大 · 右摇杆/方向键平移 · B 返回攻略"
-            : "滚轮或按钮缩放 · 滚动条平移 · Enter / Esc 关闭大图";
-        anchor = gameBounds;
-        workArea = gameBounds is { } game
+            ? UiText.Get("LT 缩小 · RT 放大 · 右摇杆/方向键平移 · B 返回攻略")
+            : UiText.Get("滚轮缩放 · 拖动平移 · Enter / Esc 关闭大图");
+        var workArea = gameBounds is { } game
             ? DisplayArea.GetFromRect(game, DisplayAreaFallback.Nearest).WorkArea
             : DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
-        // Open at the half-screen frame, then take the picture's own aspect as soon as the
-        // decoder reports its size: the height stays put and the width follows the picture.
-        picture.Width = double.NaN;
-        picture.Height = double.NaN;
-        AppWindow.MoveAndResize(GuidePlacement.CenteredHalf(anchor, workArea));
-        FitToPicture();
-        scroll.ChangeView(0, 0, 1f, true);
-        Show(path);
+        // Choose the outer frame once. A full-resolution download or page turn
+        // only changes the content inside it.
+        var scale = dpi == 0 ? 1.0 : dpi / 96.0;
+        var layout = GuidePlacement.PictureFrame(gameBounds, workArea, bitmap.PixelWidth, bitmap.PixelHeight,
+            (int)Math.Round(32 * scale), (int)Math.Round(132 * scale));
+        AppWindow.MoveAndResize(layout.Window);
+        SetSource(thumbnail ? null : bitmap);
         Activate();
     }
 
     internal void SetStatus(string value) => status.Text = value;
     internal void SetTitle(string value) => title.Text = value;
 
-    internal void SetSource(ImageSource? source)
+    internal void SetSource(BitmapImage? source)
     {
-        if (source is BitmapImage bitmap)
-        {
-            bitmap.ImageOpened += (_, _) => FitToPicture();
-            currentBitmap = bitmap;
-        }
+        dragStart = null;
+        picture.ReleasePointerCaptures();
+        scroll.ChangeView(0, 0, 1f, true);
         picture.Source = source;
-        FitToPicture();
+        FitToViewport();
     }
 
-    /// <summary>
-    /// Sizes the window and the picture box to the picture's aspect: the window keeps the height
-    /// its own rule gives it and takes the width the picture needs, so a tall picture is not
-    /// cropped and a wide one is not squeezed into a fixed width.
-    /// </summary>
-    private void FitToPicture()
+    private void FitToViewport()
     {
-        if (closed) return;
-        int pixelWidth = 0, pixelHeight = 0;
-        if (currentBitmap is { PixelWidth: > 0, PixelHeight: > 0 } bitmap)
-        { pixelWidth = bitmap.PixelWidth; pixelHeight = bitmap.PixelHeight; }
-        int chromeHeight = scroll.ActualHeight > 0 ? Math.Max(0, AppWindow.Size.Height - (int)Math.Round(scroll.ActualHeight)) : 132;
-        int chromeWidth = Math.Max(0, AppWindow.Size.Width - (int)Math.Round(scroll.ActualWidth > 0 ? scroll.ActualWidth : AppWindow.Size.Width));
-        // Before the decoder reports a size, the half-screen frame is the best guess available.
-        if (pixelWidth == 0 || pixelHeight == 0)
-        {
-            AppWindow.MoveAndResize(GuidePlacement.CenteredHalf(anchor, workArea));
-            return;
-        }
-        var layout = GuidePlacement.PictureFrame(anchor, workArea, pixelWidth, pixelHeight, chromeWidth, chromeHeight);
-        picture.Width = layout.ImageWidth;
-        picture.Height = layout.ImageHeight;
-        AppWindow.MoveAndResize(layout.Window);
+        if (closed || picture.Source is not BitmapImage bitmap || scroll.ActualWidth <= 0 || scroll.ActualHeight <= 0) return;
+        var fit = GuidePlacement.FitInViewport(scroll.ActualWidth, scroll.ActualHeight, bitmap.PixelWidth, bitmap.PixelHeight);
+        picture.Width = fit.Width;
+        picture.Height = fit.Height;
     }
 
     internal void ChangeZoom(double factor)
     {
         if (closed || scroll.ZoomFactor <= 0) return;
-        scroll.ChangeView(null, null, (float)Math.Clamp(scroll.ZoomFactor * factor, 1, 6), true);
+        var scale = (float)Math.Clamp(scroll.ZoomFactor * factor, 1, 6);
+        if (scale == 1) scroll.ChangeView(0, 0, 1, true);
+        else scroll.ChangeView(null, null, scale, true);
     }
 
     internal void HideImage()
     {
         if (closed) return;
         AppWindow.Hide();
-    }
-
-    private void Show(string path)
-    {
-        var bitmap = new BitmapImage();
-        // The decoder reports the pixel size asynchronously, which is the moment the window can
-        // take the picture's aspect. Until then it keeps the half-screen frame it opened with.
-        bitmap.ImageOpened += (_, _) => FitToPicture();
-        bitmap.ImageFailed += (_, _) => status.Text = "图片无法显示，可在库街区查看";
-        bitmap.UriSource = new Uri(path);
-        currentBitmap = bitmap;
-        picture.Source = bitmap;
+        SetSource(null);
     }
 
     private Task CloseFromChromeAsync()

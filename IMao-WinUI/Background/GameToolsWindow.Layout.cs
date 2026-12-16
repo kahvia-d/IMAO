@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using IMao_WinUI.Models;
 
@@ -65,7 +66,7 @@ internal sealed partial class GameToolsWindow
             if (saved.Kinds.Length==0)
             {
                 captions.Add(new(new(x,y,available-indent*2,21),saved.HandDrawn ?
-                    "自由点 · "+(saved.RouteCategory=="collectible"?"收集物":"每日刷新") : "无点位类型",13));
+                    UiText.Get("自由点 · ")+(saved.RouteCategory=="collectible"?UiText.Get("收集物"):UiText.Get("每日刷新")) : UiText.Get("无点位类型"),13));
                 y+=22;
                 return;
             }
@@ -110,16 +111,16 @@ internal sealed partial class GameToolsWindow
             if (state.CurrentRoute is { } current)
             {
                 var saved=state.SavedRoutes.FirstOrDefault(s=>s.Id==current.Id);
-                Line($"{current.Stops.Length} 个点 · {saved?.KindLabel ?? "无点位类型"}",14);
+                Line(UiText.Format($"{current.Stops.Length} 个点 · {saved?.KindLabel ?? UiText.Get("无点位类型")}"),14);
                 if (saved?.Kinds.Length>0) Kinds(saved,0);
             }
             Buttons(k=>k is "list" or "page:route" or "saveCurrent" or "deleteCurrent" or "resetDaily" || k.StartsWith("edit:"));
             var group=state.Collections.FirstOrDefault(c=>c.Id==state.CurrentCollection);
             var mine=state.SavedRoutes.Where(r=>r.Collection==state.CurrentCollection).ToArray();
             int rest=state.SavedRoutes.Length-mine.Length;
-            Line($"「{group?.Name ?? "默认合集"}」里的路线（{mine.Length} 条）"+(rest>0?$" · 其它合集 {rest} 条":""),16);
-            if (mine.Length==0) Line(rest==0?"还没有保存的路线。生成预览后可以「保存这条路线」，或在大地图上手绘一条。":"这个合集里还没有路线。",14);
-            Line("合集",16);
+            Line(UiText.Format($"「{group?.Name ?? UiText.Get("默认合集")}」里的路线（{mine.Length} 条）")+(rest>0?UiText.Format($" · 其它合集 {rest} 条"):""),16);
+            if (mine.Length==0) Line(rest==0?UiText.Get("还没有保存的路线。生成预览后可以「保存这条路线」，或在大地图上手绘一条。"):UiText.Get("这个合集里还没有路线。"),14);
+            Line(UiText.Get("合集"),16);
             Buttons(k=>k.StartsWith("collection:"));
             slots[entries.FindIndex(e=>e.Key=="autoRotate")]=new(19,y,Math.Min(270,available),32);
             y+=42;
@@ -132,7 +133,7 @@ internal sealed partial class GameToolsWindow
                 slots[at++]=new(19,start,available,y-start+8);
                 y+=18;
             }
-            Line("手绘路线",16);
+            Line(UiText.Get("手绘路线"),16);
             Line(GameToolPages.Drawing(state,RuntimeConfiguration.HotkeyName(core.Configuration.ManualRouteKey)),14);
             editor=new(19,y,Math.Min(280,available),34);
             y+=43;
@@ -178,9 +179,9 @@ internal sealed partial class GameToolsWindow
         y+=45;
         if (state.GapFillModeEnabled)
         {
-            string status=!state.GapFillCatalogAvailable?"查漏补缺名录不可用，普通点位已隐藏。关闭此模式可恢复显示。":
-                state.GapFillVisibleCount==0?"当前筛选下没有已收录的查漏补缺点位。":$"查漏补缺 {state.GapFillVisibleCount} 个。";
-            string explanation=status+"  查漏补缺点位取自 B 站 UP 主又肝又氪ya，欢迎大家关注催更。";
+            string status=!state.GapFillCatalogAvailable?UiText.Get("查漏补缺名录不可用，普通点位已隐藏。关闭此模式可恢复显示。"):
+                state.GapFillVisibleCount==0?UiText.Get("当前筛选下没有已收录的查漏补缺点位。"):UiText.Format($"查漏补缺 {state.GapFillVisibleCount} 个。");
+            string explanation=status+UiText.Get("  查漏补缺点位取自 B 站 UP 主又肝又氪ya，欢迎大家关注催更。");
             int lines=(Units(explanation,13)+right-20)/(right-19);
             captions.Add(new(new(19,y,right-19,lines*21,true),explanation,13));
             y+=lines*21+7;

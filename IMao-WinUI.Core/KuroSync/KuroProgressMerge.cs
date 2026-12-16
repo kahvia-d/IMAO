@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 namespace IMao_WinUI.Core.KuroSync;
 
@@ -24,7 +25,7 @@ public static class KuroProgressMerge
             if (here == there) continue;
             if (here != before && there == before) uploads.Add(new(pointId, here));
             else if (here == before && there != before) downloads.Add(new(pointId, there));
-            else throw new InvalidOperationException($"无法确定点位 {pointId} 的同步顺序。");
+            else throw new InvalidOperationException(UiText.Format($"无法确定点位 {pointId} 的同步顺序。"));
         }
         return new(false, uploads, downloads);
     }

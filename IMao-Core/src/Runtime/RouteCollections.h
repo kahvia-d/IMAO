@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include "RoutePlanStore.h"
 #include <algorithm>
 #include <cstdint>
@@ -103,13 +104,13 @@ public:
     }
 
     void Save(const std::string& profile, const Index& value) const {
-        if(!value.writable)throw std::runtime_error("合集索引无法读取，原文件已保留，请修复后重试");
+        if(!value.writable)throw std::runtime_error(DisplayLanguage::Choose("合集索引无法读取，原文件已保留，请修复后重试", "Collection index unreadable. Repair the original and try again."));
         const auto index = Normalized(value);
         Json items = Json::array();
         for (const auto& collection : index.collections) {
             ValidateRouteComponent(collection.id);
-            if (IsDefaultCollection(collection.id)) throw std::invalid_argument("默认合集不能写进合集索引");
-            if (!IsValidName(collection.name)) throw std::invalid_argument("合集名字无效");
+            if (IsDefaultCollection(collection.id)) throw std::invalid_argument(DisplayLanguage::Choose("默认合集不能写进合集索引", "Default collection cannot be indexed"));
+            if (!IsValidName(collection.name)) throw std::invalid_argument(DisplayLanguage::Choose("合集名字无效", "Invalid collection name"));
             items.push_back({{"id", collection.id}, {"name", collection.name},
                 {"createdUnixMs", collection.createdUnixMs}});
         }
@@ -149,7 +150,7 @@ public:
             const auto candidate = wanted + " (" + std::to_string(nth) + ")";
             if (!taken(candidate)) return candidate;
         }
-        throw std::runtime_error("无法为合集取一个可用的名字");
+        throw std::runtime_error(DisplayLanguage::Choose("无法为合集取一个可用的名字", "No available collection name"));
     }
 
     /// <summary>

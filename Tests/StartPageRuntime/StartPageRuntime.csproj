@@ -24,6 +24,9 @@
     <DefaultLanguage>zh-CN</DefaultLanguage>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../IMao-WinUI.Core/Helpers/UiText.cs" Link="Production/UiText.cs" />
+    <Compile Include="../../IMao-WinUI.Core/Helpers/GameText.cs" Link="Production/GameText.cs" />
+    <Compile Include="../../IMao-WinUI/Helpers/LocalizedExtension.cs" Link="Production/LocalizedExtension.cs" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.7.250606001" />
     <PackageReference Include="CommunityToolkit.WinUI.Controls.Primitives" Version="8.2.250402" />
     <Manifest Include="$(ApplicationManifest)" />

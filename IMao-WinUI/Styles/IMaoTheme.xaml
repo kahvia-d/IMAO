@@ -184,6 +184,23 @@
         <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
+    <Style x:Key="IMaoConfirmationDialogStyle" TargetType="ContentDialog" BasedOn="{StaticResource DefaultContentDialogStyle}">
+        <Setter Property="PrimaryButtonStyle" Value="{StaticResource IMaoPrimaryButtonStyle}" />
+        <Setter Property="SecondaryButtonStyle" Value="{StaticResource IMaoSecondaryButtonStyle}" />
+        <Setter Property="CloseButtonStyle" Value="{StaticResource IMaoSecondaryButtonStyle}" />
+        <Setter Property="Background" Value="{StaticResource IMaoSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource IMaoBorderStrongBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource IMaoTextBrush}" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="TitleTemplate">
+            <Setter.Value>
+                <DataTemplate>
+                    <TextBlock Text="{Binding}" Style="{StaticResource IMaoPageTitleStyle}" />
+                </DataTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- 简洁侧边栏导航按钮样式 -->
     <Style x:Key="IMaoSidebarNavButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
         <Setter Property="HorizontalAlignment" Value="Stretch" />

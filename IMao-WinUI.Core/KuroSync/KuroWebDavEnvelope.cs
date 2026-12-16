@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using System.Net;
 using System.Security.Cryptography;
@@ -108,16 +109,16 @@ public static class KuroWebDavCrypto
     public static Uri ValidateBaseUrl(string? rawUrl)
     {
         if (string.IsNullOrWhiteSpace(rawUrl))
-            throw new ArgumentException("请输入 WebDAV 服务地址。", nameof(rawUrl));
+            throw new ArgumentException(UiText.Get("请输入 WebDAV 服务地址。"), nameof(rawUrl));
         string trimmed = rawUrl.Trim();
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
-            throw new ArgumentException("WebDAV 地址格式无效，请输入完整 URL（如 https://dav.jianguoyun.com/dav/）。", nameof(rawUrl));
+            throw new ArgumentException(UiText.Get("WebDAV 地址格式无效，请输入完整 URL（如 https://dav.jianguoyun.com/dav/）。"), nameof(rawUrl));
         if (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
-            throw new ArgumentException("WebDAV 地址仅支持 https://（局域网或本机可放行 http://）。", nameof(rawUrl));
+            throw new ArgumentException(UiText.Get("WebDAV 地址仅支持 https://（局域网或本机可放行 http://）。"), nameof(rawUrl));
         if (uri.Scheme == Uri.UriSchemeHttp && !IsPrivateOrLoopbackHost(uri.Host))
-            throw new ArgumentException("公网 WebDAV 地址必须使用 https://，以防凭据明文传输。", nameof(rawUrl));
+            throw new ArgumentException(UiText.Get("公网 WebDAV 地址必须使用 https://，以防凭据明文传输。"), nameof(rawUrl));
         if (!string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
-            throw new ArgumentException("WebDAV 地址不应包含查询参数或锚点。", nameof(rawUrl));
+            throw new ArgumentException(UiText.Get("WebDAV 地址不应包含查询参数或锚点。"), nameof(rawUrl));
 
         // 统一在路径末尾补齐斜杠，避免相对路径拼接丢失最后一级目录
         string normalized = uri.AbsoluteUri.EndsWith("/", StringComparison.Ordinal)
@@ -187,20 +188,20 @@ public static class KuroWebDavCrypto
         DateTimeOffset timestampUtc)
     {
         ValidateAccountId(accountId);
-        if (version <= 0) throw new ArgumentOutOfRangeException(nameof(version), "版本号必须大于 0。");
+        if (version <= 0) throw new ArgumentOutOfRangeException(nameof(version), UiText.Get("版本号必须大于 0。"));
         if (string.IsNullOrWhiteSpace(token) || token.Length > MaxTokenLength)
-            throw new ArgumentException("无效的库街区登录凭据。", nameof(token));
+            throw new ArgumentException(UiText.Get("无效的库街区登录凭据。"), nameof(token));
         if (string.IsNullOrEmpty(passphrase))
-            throw new ArgumentException("同步加密口令不能为空。", nameof(passphrase));
+            throw new ArgumentException(UiText.Get("同步加密口令不能为空。"), nameof(passphrase));
         if (salt.Length != SaltSizeBytes)
-            throw new ArgumentException($"盐值长度必须为 {SaltSizeBytes} 字节。", nameof(salt));
+            throw new ArgumentException(UiText.Format($"盐值长度必须为 {SaltSizeBytes} 字节。"), nameof(salt));
         if (nonce.Length != NonceSizeBytes)
-            throw new ArgumentException($"Nonce 长度必须为 {NonceSizeBytes} 字节。", nameof(nonce));
+            throw new ArgumentException(UiText.Format($"Nonce 长度必须为 {NonceSizeBytes} 字节。"), nameof(nonce));
         if (iterations < MinIterations || iterations > MaxIterations)
-            throw new ArgumentOutOfRangeException(nameof(iterations), "PBKDF2 迭代次数超出安全范围。");
+            throw new ArgumentOutOfRangeException(nameof(iterations), UiText.Get("PBKDF2 迭代次数超出安全范围。"));
         string safeUserInfo = userInfoJson ?? "";
         if (safeUserInfo.Length > MaxUserInfoLength)
-            throw new ArgumentException("用户信息载荷超过长度限制。", nameof(userInfoJson));
+            throw new ArgumentException(UiText.Get("用户信息载荷超过长度限制。"), nameof(userInfoJson));
 
         var payload = new KuroWebDavCredentialPayload(accountId, token, safeUserInfo, timestampUtc.ToUniversalTime());
         byte[] plaintext = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, JsonOptions));
@@ -242,26 +243,26 @@ public static class KuroWebDavCrypto
     {
         ArgumentNullException.ThrowIfNull(envelope);
         if (envelope.SchemaVersion != CurrentSchemaVersion)
-            throw new InvalidOperationException($"不支持的云端凭证信封版本：{envelope.SchemaVersion}。");
+            throw new InvalidOperationException(UiText.Format($"不支持的云端凭证信封版本：{envelope.SchemaVersion}。"));
         ValidateAccountId(envelope.AccountId);
         if (envelope.Version <= 0)
-            throw new InvalidOperationException("云端凭证版本号无效。");
+            throw new InvalidOperationException(UiText.Get("云端凭证版本号无效。"));
         if (string.IsNullOrEmpty(passphrase))
-            throw new ArgumentException("同步加密口令不能为空。", nameof(passphrase));
+            throw new ArgumentException(UiText.Get("同步加密口令不能为空。"), nameof(passphrase));
         if (envelope.Kdf is null || envelope.Cipher is null)
-            throw new InvalidOperationException("云端凭证信封缺少加密参数。");
+            throw new InvalidOperationException(UiText.Get("云端凭证信封缺少加密参数。"));
         if (!string.Equals(envelope.Kdf.Alg, KdfAlgorithm, StringComparison.Ordinal))
-            throw new InvalidOperationException($"不支持的密钥派生算法：{envelope.Kdf.Alg}。");
+            throw new InvalidOperationException(UiText.Format($"不支持的密钥派生算法：{envelope.Kdf.Alg}。"));
         if (envelope.Kdf.Iterations < MinIterations || envelope.Kdf.Iterations > MaxIterations)
-            throw new InvalidOperationException("云端凭证密钥派生迭代次数不合法。");
+            throw new InvalidOperationException(UiText.Get("云端凭证密钥派生迭代次数不合法。"));
         if (!string.Equals(envelope.Cipher.Alg, CipherAlgorithm, StringComparison.Ordinal))
-            throw new InvalidOperationException($"不支持的加密算法：{envelope.Cipher.Alg}。");
+            throw new InvalidOperationException(UiText.Format($"不支持的加密算法：{envelope.Cipher.Alg}。"));
 
         byte[] salt = Convert.FromBase64String(envelope.Kdf.Salt);
         byte[] nonce = Convert.FromBase64String(envelope.Cipher.Nonce);
         byte[] combined = Convert.FromBase64String(envelope.Cipher.Ciphertext);
         if (salt.Length != SaltSizeBytes || nonce.Length != NonceSizeBytes || combined.Length <= TagSizeBytes)
-            throw new CryptographicException("云端凭证密文结构损坏。");
+            throw new CryptographicException(UiText.Get("云端凭证密文结构损坏。"));
 
         int cipherLength = combined.Length - TagSizeBytes;
         byte[] cipherBytes = combined[..cipherLength];
@@ -275,16 +276,16 @@ public static class KuroWebDavCrypto
             aes.Decrypt(nonce, cipherBytes, tag, plaintext, aad);
 
             var payload = JsonSerializer.Deserialize<KuroWebDavCredentialPayload>(plaintext, JsonOptions)
-                ?? throw new CryptographicException("解密后的凭证载荷为空。");
+                ?? throw new CryptographicException(UiText.Get("解密后的凭证载荷为空。"));
             if (payload.AccountId != envelope.AccountId)
-                throw new CryptographicException("凭证载荷中的账号与信封声明不一致。");
+                throw new CryptographicException(UiText.Get("凭证载荷中的账号与信封声明不一致。"));
             if (string.IsNullOrWhiteSpace(payload.Token) || payload.Token.Length > MaxTokenLength)
-                throw new CryptographicException("解密后的登录凭据无效。");
+                throw new CryptographicException(UiText.Get("解密后的登录凭据无效。"));
             return payload;
         }
         catch (AuthenticationTagMismatchException)
         {
-            throw new CryptographicException("解密失败：同步加密口令不正确或云端文件已被篡改。");
+            throw new CryptographicException(UiText.Get("解密失败：同步加密口令不正确或云端文件已被篡改。"));
         }
         finally
         {
@@ -302,7 +303,7 @@ public static class KuroWebDavCrypto
     {
         var envelope = JsonSerializer.Deserialize<KuroWebDavEnvelope>(json, JsonOptions);
         if (envelope is null || string.IsNullOrWhiteSpace(envelope.AccountId))
-            throw new InvalidOperationException("无法解析云端凭证信封 JSON。");
+            throw new InvalidOperationException(UiText.Get("无法解析云端凭证信封 JSON。"));
         return envelope;
     }
 
@@ -324,13 +325,13 @@ public static class KuroWebDavCrypto
         error = "";
         if (string.IsNullOrWhiteSpace(text))
         {
-            error = "配置文本为空。";
+            error = UiText.Get("配置文本为空。");
             return false;
         }
         string trimmed = text.Trim();
         if (!trimmed.StartsWith(ConfigBundlePrefix, StringComparison.Ordinal))
         {
-            error = $"配置文本格式不正确（应以 {ConfigBundlePrefix} 开头）。";
+            error = UiText.Format($"配置文本格式不正确（应以 {ConfigBundlePrefix} 开头）。");
             return false;
         }
         try
@@ -339,13 +340,13 @@ public static class KuroWebDavCrypto
             int pad = b64.Length % 4;
             if (pad == 2) b64 += "==";
             else if (pad == 3) b64 += "=";
-            else if (pad != 0) { error = "配置文本编码长度无效。"; return false; }
+            else if (pad != 0) { error = UiText.Get("配置文本编码长度无效。"); return false; }
 
             byte[] bytes = Convert.FromBase64String(b64);
             var parsed = JsonSerializer.Deserialize<KuroWebDavConfigBundle>(bytes, JsonOptions);
             if (parsed is null || string.IsNullOrWhiteSpace(parsed.BaseUrl))
             {
-                error = "配置文本缺少 WebDAV 地址。";
+                error = UiText.Get("配置文本缺少 WebDAV 地址。");
                 return false;
             }
             ValidateBaseUrl(parsed.BaseUrl);
@@ -358,7 +359,7 @@ public static class KuroWebDavCrypto
         }
         catch (Exception ex) when (ex is FormatException or JsonException or ArgumentException)
         {
-            error = $"无法解析配置文本：{ex.Message}";
+            error = UiText.Format($"无法解析配置文本：{ex.Message}");
             return false;
         }
     }
@@ -366,7 +367,7 @@ public static class KuroWebDavCrypto
     private static void ValidateAccountId(string accountId)
     {
         if (!KuroTokenVault.IsAccountId(accountId))
-            throw new ArgumentException("无效的库街区账号 ID（仅支持纯数字）。", nameof(accountId));
+            throw new ArgumentException(UiText.Get("无效的库街区账号 ID（仅支持纯数字）。"), nameof(accountId));
     }
 
     private static string NormalizeShortText(string? value, int maxLength, string fallback)

@@ -1,4 +1,5 @@
 using IMao_WinUI.Models;
+using IMao_WinUI.Core.Updates;
 using IMao_WinUI.Services;
 using System.Net;
 using System.Net.Http;
@@ -117,6 +118,84 @@ internal static class MarkerDetailTests
         bool invalidImage = false;
         try { await invalidImageService.GetPicturePathAsync(pictureUrl); } catch (InvalidDataException) { invalidImage = true; }
         check(invalidImage, "HTML disguised as an image is rejected before it enters the image cache");
+        const string transform = "?x-oss-process=image/resize,w_640/quality,q_80/format,webp";
+        foreach (string url in new[] { pictureUrl + "?signature=s", pictureUrl + "#fragment", pictureUrl + "?",
+            pictureUrl + ".gif", pictureUrl + ".webp", pictureUrl.Replace("prod-alicdn-community", "static"),
+            pictureUrl.Replace("https:", "http:"), pictureUrl.Replace("kurobbs.com", "kurobbs.com.invalid") })
+            check(MarkerDetailService.PreviewUri(url) is null, "transforms only apply to plain public CDN PNG or JPEG URLs");
+        check(MarkerDetailService.PreviewUri(pictureUrl.Replace(".png", ".JPEG"))?.AbsoluteUri ==
+            pictureUrl.Replace(".png", ".JPEG") + transform, "the CDN generates a 640px WebP preview");
+        var cachedImage = await imageService.GetPreviewAsync(pictureUrl);
+        check(cachedImage.Path == imagePath && !cachedImage.Preview && imageCalls == 1, "an existing original skips the preview transfer");
+        var media = new List<string>();
+        using var transport = new HttpClient(new CallbackHandler((request, _) =>
+        {
+            var uri = request.RequestUri!;
+            media.Add(uri.AbsoluteUri);
+            bool preview = uri.Query == transform;
+            if (preview && uri.AbsolutePath.EndsWith("offline.png")) throw new HttpRequestException("offline");
+            var content = new ByteArrayContent(preview && !uri.AbsolutePath.EndsWith("wrong.png")
+                ? Encoding.ASCII.GetBytes("RIFF....WEBP....") : png);
+            content.Headers.ContentType = new(preview ? "image/webp" : "image/png");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content, RequestMessage = request });
+        }));
+        var previousLanguage = UiLanguage.English ? "en-US" : "zh-CN";
+        UiLanguage.Apply("zh-CN");
+        using (var chinese = new MarkerDetailService(map, Path.Combine(cache, "zh"), transport))
+        {
+            await chinese.PrefetchPreviewAsync(pictureUrl, default);
+            check(media.Count == 0, "Chinese sessions never prefetch a thumbnail");
+            var originalImage = await chinese.GetPreviewAsync(pictureUrl);
+            check(!originalImage.Preview && media.SequenceEqual([pictureUrl]),
+                "Chinese guides request the original without a CDN transform");
+        }
+        media.Clear();
+        UiLanguage.Apply("en-US");
+        using var previews = new MarkerDetailService(map, Path.Combine(cache,"preview"), transport);
+        var small = await previews.GetPreviewAsync(pictureUrl);
+        check(small.Preview && media.SequenceEqual([pictureUrl + transform]), "reading a guide downloads only its preview");
+        string full = await previews.GetPicturePathAsync(pictureUrl);
+        check(small.Path != full && File.Exists(small.Path) && File.ReadAllBytes(full).SequenceEqual(png) &&
+            media.SequenceEqual([pictureUrl + transform, pictureUrl]), "the original remains independently cached on enlargement");
+        foreach (var suffix in new[] { "offline", "wrong" })
+        {
+            var url = pictureUrl.Replace("test",suffix);
+            var recovered = await previews.GetPreviewAsync(url);
+            check(!recovered.Preview && File.ReadAllBytes(recovered.Path).SequenceEqual(png) &&
+                media.TakeLast(2).SequenceEqual([url + transform, url]), "failed preview falls back to the validated original");
+        }
+        media.Clear();
+        var next = pictureUrl.Replace("test","next");
+        await previews.PrefetchPreviewAsync(next, default);
+        await previews.PrefetchPreviewAsync(pictureUrl + "?signed", default);
+        check((await previews.GetPreviewAsync(next)).Preview && media.SequenceEqual([next + transform]),
+            "prefetch warms one thumbnail and never speculatively downloads originals");
+        using var stopped = new CancellationTokenSource();
+        stopped.Cancel();
+        bool stoppedEarly = false;
+        try { await previews.GetPreviewAsync(next, stopped.Token); } catch (OperationCanceledException) { stoppedEarly = true; }
+        check(stoppedEarly && media.Count == 1, "cancelled page loads do not retry the original");
+
+        media.Clear();
+        using var navigation = new HttpClient(new CallbackHandler((request, _) =>
+        {
+            media.Add(request.RequestUri!.AbsoluteUri);
+            if (request.Method == HttpMethod.Post) return Task.FromResult(JsonResponse(payload));
+            var content = new ByteArrayContent(Encoding.ASCII.GetBytes("RIFF....WEBP...."));
+            content.Headers.ContentType = new("image/webp");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content, RequestMessage = request });
+        }));
+        using var target = new MarkerDetailService(map, Path.Combine(cache,"target"), navigation);
+        await target.PrefetchGuideAsync(free, default);
+        await target.PrefetchGuideAsync(selection with { Completed = true }, default);
+        check(media.Count == 0, "custom and completed targets cannot cause background downloads");
+        await Task.WhenAll(target.PrefetchGuideAsync(selection, default), target.PrefetchGuideAsync(selection, default));
+        check((await target.GetOnlineAsync(selection, local)).FromCache && (await target.GetPreviewAsync(pictureUrl)).Preview &&
+            media.SequenceEqual(["https://api.kurobbs.com/map/core/position/getDetailOnline", pictureUrl + transform]),
+            "navigation warms one guide and one preview, then reuses both caches");
+        check(MarkerDetailService.PreviewUri(pictureUrl.Replace("test", new string('a', 8170))) is null,
+            "a transformed URL cannot exceed the native URL limit");
+        UiLanguage.Apply(previousLanguage);
     }
 
     private static HttpResponseMessage JsonResponse(string payload) => new(HttpStatusCode.OK)

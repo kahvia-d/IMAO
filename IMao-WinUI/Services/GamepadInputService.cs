@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Models;
 using Microsoft.UI.Dispatching;
 using System.ComponentModel;
@@ -36,7 +37,7 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
     private readonly GuideWorldChordLatch guideChord = new();
     private bool guideFocusOwned;
     private int configuredDevice = -1;
-    private string message = "手柄适配已关闭";
+    private string message = UiText.Get("手柄适配已关闭");
     private string sessionProfile = "";
     private ulong sessionHwnd;
     private string sessionScene = "";
@@ -83,7 +84,7 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
             else if (Text(request, "action") == "OpenAssistant") await DispatchAsync(GamepadAction.OpenAssistant);
         }
         catch (OperationCanceledException) when (disposed) { }
-        catch (Exception error) { core.ReportUserError("后台手柄操作未完成：" + error.Message); }
+        catch (Exception error) { core.ReportUserError(UiText.Get("后台手柄操作未完成：") + error.Message); }
     }
 
     public GamepadInputService(CoreHostService core, MarkerGuideCoordinator guides)
@@ -146,8 +147,8 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
         if (e.PropertyName == nameof(CoreHostService.IsConnected) && !core.IsConnected)
         {
             input.Reset(); runtime = default; runtimeAt = 0;
-            toolbar.Stop("核心连接已断开", restoreGame: true);
-            guides.SuspendGamepad("核心连接已断开");
+            toolbar.Stop(UiText.Get("核心连接已断开"), restoreGame: true);
+            guides.SuspendGamepad(UiText.Get("核心连接已断开"));
         }
     }
 
@@ -162,12 +163,12 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
         selection.Configure(configuredId, configuredDevice);
         configurationGeneration++;
         selectedDevice = -1; searchAt = 0; runtime = default; runtimeAt = pollAt = 0;
-        input.Reset(); toolbar.Stop("手柄配置已更改", restoreGame: true); guides.SuspendGamepad("手柄配置已更改");
+        input.Reset(); toolbar.Stop(UiText.Get("手柄配置已更改"), restoreGame: true); guides.SuspendGamepad(UiText.Get("手柄配置已更改"));
         mapTools?.Feed(new(false, selectedDevice, GamepadButtons.None), Now);
         core.ReportGamepadDiagnostic("configuration", $"enabled={enabled} pending={configurationPending} device={configuredDevice} map=LB:tools,RB:assistant world=LB+B:complete,LB+X:guide");
         lastDiagnosticState = ""; diagnosticAt = lastTickAt = 0;
-        if (enabled) { timer.Start(); SetMessage("正在检测 Xbox / PlayStation 手柄…"); }
-        else { timer.Stop(); SetMessage("手柄适配已关闭"); }
+        if (enabled) { timer.Start(); SetMessage(UiText.Get("正在检测 Xbox / PlayStation 手柄…")); }
+        else { timer.Stop(); SetMessage(UiText.Get("手柄适配已关闭")); }
     }
 
     public void SetConfigurationPending(bool pending)
@@ -195,10 +196,10 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
         {
             var result = await core.ToggleExplorationAsync(GameWindow.CheckGameWindowSize(), lifetime.Token);
             if (result == ExplorationToggleResult.WindowSizeRejected)
-                core.ReportUserError("没有找到游戏窗口（可能已最小化或太小），无法开始探索（与首页按钮同样的要求）。");
+                core.ReportUserError(UiText.Get("没有找到游戏窗口（可能已最小化或太小），无法开始探索（与首页按钮同样的要求）。"));
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or ArgumentException or OperationCanceledException)
-        { core.ReportUserError("手柄启停探索失败：" + exception.Message); }
+        { core.ReportUserError(UiText.Get("手柄启停探索失败：") + exception.Message); }
         finally { toggling = false; }
     }
 
@@ -240,12 +241,12 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
             if (!sample.Connected)
             {
                 Diagnose("disconnected");
-                input.Reset(); guides.SuspendGamepad("手柄连接已断开");
-                toolbar.Stop("手柄连接已断开", restoreGame: true);
+                input.Reset(); guides.SuspendGamepad(UiText.Get("手柄连接已断开"));
+                toolbar.Stop(UiText.Get("手柄连接已断开"), restoreGame: true);
                 mapTools?.Feed(sample, now);
-                SetMessage((selectedDevice < 0 ? "未检测到所选 Xbox / PlayStation 手柄" :
-                    selection.WaitingForNeutral && readController(selectedDevice).Connected ? "请先松开按键、扳机并回正摇杆" :
-                    $"{selection.Device?.Name ?? "手柄"} 已断开，等待重新连接") +
+                SetMessage((selectedDevice < 0 ? UiText.Get("未检测到所选 Xbox / PlayStation 手柄") :
+                    selection.WaitingForNeutral && readController(selectedDevice).Connected ? UiText.Get("请先松开按键、扳机并回正摇杆") :
+                    UiText.Format($"{selection.Device?.Name ?? UiText.Get("手柄")} 已断开，等待重新连接")) +
                     (devices.Diagnostic.Length == 0 ? "" : " · " + devices.Diagnostic));
                 return;
             }
@@ -256,9 +257,9 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
             if (!core.IsConnected || core.Status.CoreState is not ("running" or "recovering"))
             {
                 Diagnose("core-" + core.Status.CoreState);
-                input.Reset(); guides.SuspendGamepad("请先启动游戏叠加");
-                toolbar.Stop("游戏叠加已停止", restoreGame: true);
-                SetMessage($"手柄 {selectedDevice + 1} 已连接 · 请先启动游戏叠加");
+                input.Reset(); guides.SuspendGamepad(UiText.Get("请先启动游戏叠加"));
+                toolbar.Stop(UiText.Get("游戏叠加已停止"), restoreGame: true);
+                SetMessage(UiText.Format($"手柄 {selectedDevice + 1} 已连接 · 请先启动游戏叠加"));
                 return;
             }
 
@@ -286,9 +287,9 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
                 gate = "assistant-" + context.Mode;
                 if (context.Mode == GamepadInputMode.Disabled && !dispatching && !guides.IsStandaloneGamepadGuideOpening && !guides.IsGamepadReturnPending)
                 {
-                    guides.SuspendGamepad("手柄面板已失去焦点"); input.Reset();
+                    guides.SuspendGamepad(UiText.Get("手柄面板已失去焦点")); input.Reset();
                     Diagnose("assistant-unfocused");
-                    SetMessage("面板已暂停，重新打开大地图后进入"); return;
+                    SetMessage(UiText.Get("面板已暂停，重新打开大地图后进入")); return;
                 }
             }
             else
@@ -303,12 +304,12 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
                 context = map ? new(GamepadInputMode.Map, $"{Number(runtime, "contextGeneration")}:{Text(runtime, "profileId")}") : gameplay ? new(GamepadInputMode.Gameplay,
                         $"{Number(runtime, "contextGeneration")}:{Text(runtime, "profileId")}", CanComplete: true) : default;
                 if (gameplay) gate = "gameplay-ready";
-                if (!map && !gameplay) SetMessage($"手柄 {selectedDevice + 1} 已连接 · " + (gate switch
+                if (!map && !gameplay) SetMessage(UiText.Format($"手柄 {selectedDevice + 1} 已连接 · ") + (gate switch
                 {
-                    "context-stale" => "等待核心返回最新地图状态",
+                    "context-stale" => UiText.Get("等待核心返回最新地图状态"),
                     "context-unavailable" => Text(runtime, "message"),
-                    "game-unfocused" => "请切回游戏后操作",
-                    _ => "等待大地图或大世界画面"
+                    "game-unfocused" => UiText.Get("请切回游戏后操作"),
+                    _ => UiText.Get("等待大地图或大世界画面")
                 }));
             }
             // LS：手柄开出的攻略窗口 ↔ 游戏 切换聚焦。攻略一打开就重新取一次基线，
@@ -351,7 +352,7 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
             {
                 input.Reset();
                 Diagnose(gate + "/guide-passive");
-                SetMessage("攻略已打开 · LS / B 退出聚焦回到游戏 · LB+X 收起攻略 · LB+B 完成附近点位");
+                SetMessage(UiText.Get("攻略已打开 · LS / B 退出聚焦回到游戏 · LB+X 收起攻略 · LB+B 完成附近点位"));
                 return;
             }
             var update = input.Update(sample, context, now);
@@ -359,24 +360,24 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
             if (Math.Abs(lastHold - update.HoldProgress) > .015 || (lastHold != 0 && update.HoldProgress == 0))
             { lastHold = update.HoldProgress; lastHoldAction = update.HoldAction; guides.SetGamepadHoldProgress(lastHold, lastHoldAction); }
             if (guides.IsStandaloneGamepadGuideOpen)
-                SetMessage(update.WaitingForRelease ? "请先松开按键、扳机并回正摇杆" :
-                    "攻略窗口 · LS / B 退出聚焦回到游戏 / LB+X 收起攻略 / LB·RB 翻图 / X 放大图片 / 长按 A 完成 / 长按 Y 跳过");
+                SetMessage(update.WaitingForRelease ? UiText.Get("请先松开按键、扳机并回正摇杆") :
+                    UiText.Get("攻略窗口 · LS / B 退出聚焦回到游戏 / LB+X 收起攻略 / LB·RB 翻图 / X 放大图片 / 长按 A 完成 / 长按 Y 跳过"));
             else if (guides.IsGamepadSessionOpen)
-                SetMessage(update.WaitingForRelease ? "请先松开按键、扳机并回正摇杆" : "点位助手 · A 确认 / B 返回 / X 放大图片 / 长按 A 完成当前点");
+                SetMessage(update.WaitingForRelease ? UiText.Get("请先松开按键、扳机并回正摇杆") : "点位助手 · A 确认 / B 返回 / X 放大图片 / 长按 A 完成当前点");
             else if (context.Mode == GamepadInputMode.Map)
-                SetMessage(update.WaitingForRelease ? "请先松开按键、扳机并回正摇杆" :
-                    $"{selection.Device?.Name ?? "手柄"} 已连接 · LB 地图工具台 / RB 点位助手");
+                SetMessage(update.WaitingForRelease ? UiText.Get("请先松开按键、扳机并回正摇杆") :
+                    UiText.Format($"{selection.Device?.Name ?? UiText.Get("手柄")} 已连接 · LB 地图工具台 / RB 点位助手"));
             else if (context.Mode == GamepadInputMode.Gameplay)
-                SetMessage(update.WaitingForRelease ? "请先松开按键和扳机" :
-                    "大世界 · LB＋B 完成附近点位 / LB＋X 附近或当前路线目标攻略");
+                SetMessage(update.WaitingForRelease ? UiText.Get("请先松开按键和扳机") :
+                    UiText.Get("大世界 · LB＋B 完成附近点位 / LB＋X 附近或当前路线目标攻略"));
             if (update.Action is { } action) _ = DispatchAsync(action);
         }
         catch (Exception e)
         {
-            input.Reset(); guides.SuspendGamepad("手柄输入已暂停");
-            toolbar.Stop("手柄输入已暂停", restoreGame: true);
+            input.Reset(); guides.SuspendGamepad(UiText.Get("手柄输入已暂停"));
+            toolbar.Stop(UiText.Get("手柄输入已暂停"), restoreGame: true);
             core.ReportGamepadDiagnostic("input-error", e.ToString());
-            SetMessage("手柄输入已暂停：" + e.Message);
+            SetMessage(UiText.Get("手柄输入已暂停：") + e.Message);
         }
     }
 
@@ -395,13 +396,13 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
                  (Text(runtime, "sceneName").Length > 0 && sessionScene.Length > 0 && Text(runtime, "sceneName") != sessionScene) ||
                  Number(runtime, "gameHwnd") != sessionHwnd || !IsWindow(unchecked((IntPtr)(long)sessionHwnd))))
             {
-                guides.SuspendGamepad("地图或点位档案已变化，请重新进入"); input.Reset();
+                guides.SuspendGamepad(UiText.Get("地图或点位档案已变化，请重新进入")); input.Reset();
             }
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or OperationCanceledException)
         {
             if (configurationVersion == configurationGeneration) { runtime = default; runtimeAt = 0; }
-            if (!disposed && enabled) SetMessage("手柄已连接，地图状态暂不可用：" + e.Message);
+            if (!disposed && enabled) SetMessage(UiText.Get("手柄已连接，地图状态暂不可用：") + e.Message);
         }
         finally { querying = false; }
     }
@@ -436,7 +437,7 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
             else await guides.HandleGamepadAsync(action);
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or ArgumentException or OperationCanceledException)
-        { SetMessage("手柄操作未完成：" + e.Message); core.ReportUserError("手柄操作未完成：" + e.Message); }
+        { SetMessage(UiText.Get("手柄操作未完成：") + e.Message); core.ReportUserError(UiText.Get("手柄操作未完成：") + e.Message); }
         finally { dispatching = false; }
     }
 
@@ -446,7 +447,7 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
         disposed = true; timer.Stop(); timer.Tick -= OnTick; core.PropertyChanged -= OnCoreChanged;
         lifetime.Cancel(); lifetime.Dispose(); guides.AcquireGamepadHandoff = null;
         if (mapTools is not null) { mapTools.StatusChanged -= SetMessage; mapTools.Ended -= input.Reset; }
-        toolbar.Dispose(); input.Reset(); guides.SuspendGamepad("手柄输入已停止");
+        toolbar.Dispose(); input.Reset(); guides.SuspendGamepad(UiText.Get("手柄输入已停止"));
         guides.FormatGamepadButtons = text => text;
         devices.Dispose();
     }

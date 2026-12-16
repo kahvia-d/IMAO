@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include "HandRouteEditor.h"
 #include "AtomicFile.h"
 #include <cctype>
@@ -23,7 +24,7 @@ inline bool IsRouteComponent(const std::string& value) {
         return std::isalnum(c)||c=='-'||c=='_';});
 }
 inline void ValidateRouteComponent(const std::string& value) {
-    if(!IsRouteComponent(value))throw std::invalid_argument("自动路线标识无效");
+    if(!IsRouteComponent(value))throw std::invalid_argument(DisplayLanguage::Choose("自动路线标识无效", "Invalid route ID"));
 }
 // A collection id read from a file the player may have edited by hand. Anything unusable means
 // "the default collection": the route stays visible and usable instead of disappearing because of
@@ -47,7 +48,7 @@ inline std::filesystem::path ResolveSavedRoutesRoot(std::filesystem::path direct
 }
 class DeleteRollbackFailure : public std::runtime_error {
 public:
-    DeleteRollbackFailure():std::runtime_error("删除自动路线失败且无法回滚，路线已暂停，请检查文件权限"){}
+    DeleteRollbackFailure():std::runtime_error(DisplayLanguage::Choose("删除自动路线失败且无法回滚，路线已暂停，请检查文件权限", "Delete and rollback failed. Route paused. Check permissions.")){}
 };
 
 // Automatic and hand-drawn routes are two folders of the *same* store: same document schema,
@@ -107,7 +108,7 @@ public:
     void Save(const Plan& plan,bool makeActive=false) const {
         // Never reuse an identity while its deletion still needs durable cleanup.
         for(const bool handDrawn:{false,true})if(std::filesystem::exists(DeletingPath(Path(plan.profileId,plan.id,handDrawn))))
-            throw std::runtime_error("路线删除清理尚未完成，请重试后再保存");
+            throw std::runtime_error(DisplayLanguage::Choose("路线删除清理尚未完成，请重试后再保存", "Route cleanup incomplete. Retry before saving."));
         WriteTextAtomically(Path(plan.profileId,plan.id,plan.handDrawn),Document(plan).dump(2));
         if(makeActive)WriteTextAtomically(ActivePath(plan.profileId),
             Json({{"formatVersion",1},{"routeId",plan.id},{"handDrawn",plan.handDrawn}}).dump(2));
@@ -125,7 +126,7 @@ public:
         const auto path=ActivePath(profile);
         if(!std::filesystem::exists(path))return {};
         const auto doc=Read(path);
-        if(doc.value("formatVersion",0)!=1)throw std::runtime_error("活动自动路线版本无效");
+        if(doc.value("formatVersion",0)!=1)throw std::runtime_error(DisplayLanguage::Choose("活动自动路线版本无效", "Invalid active route version"));
         if(doc.at("routeId").is_null())return {};
         const auto id=doc.at("routeId").get<std::string>();
         const bool handDrawn=doc.value("handDrawn",false);
@@ -151,7 +152,7 @@ public:
                 if(!entry.is_regular_file()||entry.path().extension()!=L".deleting")continue;
                 const auto original=entry.path().stem();if(original.extension()!=L".json")continue;
                 const auto id=original.stem().string();ValidateRouteComponent(id);
-                if(std::filesystem::exists(folder/original))throw std::runtime_error("路线删除事务冲突，请恢复本地备份");
+                if(std::filesystem::exists(folder/original))throw std::runtime_error(DisplayLanguage::Choose("路线删除事务冲突，请恢复本地备份", "Route conflict. Restore a local backup."));
                 bool active=false;
                 if(std::filesystem::exists(ActivePath(profile))) {
                     try {const auto pointer=Read(ActivePath(profile));active=pointer.contains("routeId")&&pointer.at("routeId").is_string()&&SameRouteId(pointer.at("routeId").get<std::string>(),id);}
@@ -186,7 +187,7 @@ public:
                         ++row.stopCount;
                         if(stop.value("kind",std::string{})=="free") {
                             const auto icon=ParseIcon(stop.value("freeIcon",std::string{"number"}));
-                            const auto text=icon==FreePointIcon::Number?std::string("数"):FreePointLabel(icon,0);
+                            const auto text=icon==FreePointIcon::Number?std::string(DisplayLanguage::Choose("数", "#")):FreePointLabel(icon,0);
                             if(std::find(freeIcons.begin(),freeIcons.end(),text)==freeIcons.end())freeIcons.push_back(text);
                         }
                         const auto nameId=stop.value("nameId",std::string{});
@@ -195,7 +196,7 @@ public:
                     }
                     for(const auto& text:freeIcons){if(!row.freeSummary.empty())row.freeSummary+="、";row.freeSummary+=text;}
                 } catch(const std::exception&){
-                    row.name=row.id+"（文件损坏）";row.sceneId=0;row.sceneName.clear();row.corrupt=true;
+                    row.name=row.id+DisplayLanguage::Choose("（文件损坏）", " (damaged file)");row.sceneId=0;row.sceneName.clear();row.corrupt=true;
                 }
                 found.push_back(std::move(row));
             }
@@ -216,22 +217,22 @@ public:
     static Plan Parse(const Json& doc,const std::string& profile,const std::string& id,const Resolver& resolve) {
         const int version=doc.value("formatVersion",0);
         if((version!=1&&version!=2&&version!=3)||doc.value("profileId","")!=profile||doc.value("id","")!=id)
-            throw std::runtime_error("自动路线文件版本或档案不匹配");
+            throw std::runtime_error(DisplayLanguage::Choose("自动路线文件版本或档案不匹配", "Route version or profile mismatch"));
         Plan plan;plan.id=id;plan.profileId=profile;plan.name=doc.at("name").get<std::string>();
         plan.sceneId=doc.at("sceneId").get<int>();
         const auto& s=doc.at("start");plan.start={s.at("sceneId").get<int>(),
             Coordinate(s.at("x").get<double>(),s.at("y").get<double>()),s.at("source").get<std::string>(),
             s.value("confirmedUnixMs",std::int64_t{}),s.value("generation",std::uint64_t{}),s.at("valid").get<bool>()};
         if(!doc.at("stops").is_array()||doc.at("stops").empty()||doc.at("stops").size()>MaxTargets)
-            throw std::runtime_error("自动路线目标数量无效");
+            throw std::runtime_error(DisplayLanguage::Choose("自动路线目标数量无效", "Invalid target count"));
         const auto* scene=Scene::Find(plan.sceneId);
-        if(!scene)throw std::runtime_error("自动路线场景无效");
+        if(!scene)throw std::runtime_error(DisplayLanguage::Choose("自动路线场景无效", "Invalid route scene"));
         for(const auto& saved:doc.at("stops")) {
             const auto pointId=saved.at("pointId").get<std::string>();
             const auto stateId=saved.at("stateId").get<int>();
             const double x=saved.at("x").get<double>(),y=saved.at("y").get<double>();
-            if(!std::isfinite(x)||!std::isfinite(y))throw std::runtime_error("自动路线坐标无效");
-            if(stateId!=scene->kuroStateId)throw std::runtime_error("自动路线目标不属于该地图");
+            if(!std::isfinite(x)||!std::isfinite(y))throw std::runtime_error(DisplayLanguage::Choose("自动路线坐标无效", "Invalid route coordinates"));
+            if(stateId!=scene->kuroStateId)throw std::runtime_error(DisplayLanguage::Choose("自动路线目标不属于该地图", "Target belongs to another map"));
             const auto key=std::to_string(stateId)+":"+pointId;
             if(saved.value("kind",std::string{"catalog"})=="free"){
                 // A free point was invented by the player on empty map space. There is nothing in
@@ -250,10 +251,10 @@ public:
                 plan.stops.push_back(std::move(free));
             }else{
                 const auto found=resolve(plan.sceneId,key);
-                if(!found||Key(*found)!=key)throw std::runtime_error("路线目标无法解析："+key);
+                if(!found||Key(*found)!=key)throw std::runtime_error(DisplayLanguage::Choose("路线目标无法解析：", "Cannot read target · ")+key);
                 if(saved.at("nameId")!=found->nameId||
                     std::abs(x-found->itemMapROC.x)>1e-6||std::abs(y-found->itemMapROC.y)>1e-6)
-                    throw std::runtime_error("点位资源已变化，请重新规划："+key);
+                    throw std::runtime_error(DisplayLanguage::Choose("点位资源已变化，请重新规划：", "Markers changed. Replan · ")+key);
                 plan.stops.push_back(*found);
             }
             if(saved.value("skipped",false))plan.skipped.insert(Key(plan.stops.back()));
@@ -265,11 +266,11 @@ public:
         plan.routeCategory=version>=2?ParseCategory(doc.at("routeCategory").get<std::string>()):FreePointCategory::Daily;
         plan.legacyHandDrawn=version==1||doc.value("legacyHandDrawn",false);
         if(version==3) {
-            if(!plan.handDrawn||!doc.contains("handEditor"))throw std::invalid_argument("编辑路线内容缺失");
+            if(!plan.handDrawn||!doc.contains("handEditor"))throw std::invalid_argument(DisplayLanguage::Choose("编辑路线内容缺失", "Missing route edit data"));
             const auto& savedEditor=doc.at("handEditor");HandRouteEditor editor;
             if(!savedEditor.at("nodes").is_array()||savedEditor.at("nodes").size()>MaxTargets||
                 !savedEditor.at("edges").is_array()||savedEditor.at("edges").size()>MaxTargets)
-                throw std::invalid_argument("编辑路线点位或连线数量无效");
+                throw std::invalid_argument(DisplayLanguage::Choose("编辑路线点位或连线数量无效", "Invalid number of markers or connections"));
             editor.nextNodeId=savedEditor.at("nextNodeId").get<std::size_t>();
             editor.nextFreeId=savedEditor.at("nextFreeId").get<std::size_t>();
             for(const auto& saved:savedEditor.at("nodes")) {
@@ -303,12 +304,12 @@ private:
     std::filesystem::path Path(const std::string& profile,const std::string& id,bool handDrawn) const {
         ValidateRouteComponent(id);
         auto normalized=id;std::transform(normalized.begin(),normalized.end(),normalized.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
-        if(normalized=="active")throw std::invalid_argument("保留的自动路线标识");
+        if(normalized=="active")throw std::invalid_argument(DisplayLanguage::Choose("保留的自动路线标识", "Reserved route ID"));
         return Root(profile,handDrawn)/std::filesystem::path(id+".json");
     }
     static Json Read(const std::filesystem::path& path) {
         if(!std::filesystem::exists(path)||std::filesystem::file_size(path)>2*1024*1024)
-            throw std::runtime_error("无法读取自动路线文件");
+            throw std::runtime_error(DisplayLanguage::Choose("无法读取自动路线文件", "Cannot read route file"));
         std::ifstream input(path);return Json::parse(input);
     }
     Plan LoadFolder(const std::string& profile,const std::string& id,const std::filesystem::path& folder,const Resolver& resolve) const {
@@ -316,7 +317,7 @@ private:
     }
     bool DeleteIn(const std::string& profile,const std::string& id,bool handDrawn,const std::function<void()>& cleanup) const {
         const auto routePath=Path(profile,id,handDrawn),pendingPath=DeletingPath(routePath);
-        if(!std::filesystem::is_regular_file(routePath))throw std::runtime_error("要删除的自动路线不存在");
+        if(!std::filesystem::is_regular_file(routePath))throw std::runtime_error(DisplayLanguage::Choose("要删除的自动路线不存在", "Route to delete not found"));
         bool wasActive=false;
         std::optional<Json> previousActive;
         const auto activePath=ActivePath(profile);
@@ -328,7 +329,7 @@ private:
             catch(const Json::exception&){}
         }
         if(!MoveFileExW(routePath.c_str(),pendingPath.c_str(),MOVEFILE_WRITE_THROUGH))
-            throw std::runtime_error("无法删除自动路线：Windows error "+std::to_string(GetLastError()));
+            throw std::runtime_error(DisplayLanguage::Choose("无法删除自动路线：Windows error ", "Cannot delete route. Windows error ")+std::to_string(GetLastError()));
         try {if(wasActive)ClearActive(profile);}
         catch(...){
             if(!MoveFileExW(pendingPath.c_str(),routePath.c_str(),MOVEFILE_WRITE_THROUGH))
@@ -355,48 +356,48 @@ private:
         ValidateRouteComponent(p.profileId);ValidateRouteComponent(p.id);
         if(p.name.empty()||p.name.size()>256||!Scene::IsKnown(p.sceneId)||!p.start.valid||p.start.sceneId!=p.sceneId||
             !std::isfinite(p.start.roc.x)||!std::isfinite(p.start.roc.y)||p.stops.empty()||p.stops.size()>MaxTargets)
-            throw std::invalid_argument("自动路线内容无效");
+            throw std::invalid_argument(DisplayLanguage::Choose("自动路线内容无效", "Invalid route data"));
         const auto* scene=Scene::Find(p.sceneId);std::unordered_set<std::string> ids;
         for(const auto& item:p.stops)if(item.itemId.empty()||item.layer.stateId!=scene->kuroStateId||
             !std::isfinite(item.itemMapROC.x)||!std::isfinite(item.itemMapROC.y)||!ids.insert(Key(item)).second)
-            throw std::invalid_argument("自动路线目标无效或重复");
+            throw std::invalid_argument(DisplayLanguage::Choose("自动路线目标无效或重复", "Invalid or duplicate target"));
         for(const auto& item:p.stops)if(IsFreeStop(item)&&!item.nameId.empty())
-            throw std::invalid_argument("自由点不能带有点位类型");
+            throw std::invalid_argument(DisplayLanguage::Choose("自由点不能带有点位类型", "Custom markers cannot have a marker type"));
         for(const auto& item:p.stops)if(IsFreeStop(item)) {
             if(item.freeCategory==FreePointCategory::Collectible&&item.freeIcon!=FreePointIcon::Number)
-                throw std::invalid_argument("收集物自由点只能使用数字图标");
+                throw std::invalid_argument(DisplayLanguage::Choose("收集物自由点只能使用数字图标", "Use number icons for custom collectibles"));
             if(p.handDrawn&&!p.legacyHandDrawn&&item.freeCategory!=p.routeCategory)
-                throw std::invalid_argument("自由点类型与路线不一致");
+                throw std::invalid_argument(DisplayLanguage::Choose("自由点类型与路线不一致", "Custom marker type does not match the route"));
         }
         if(p.handEditor) {
-            if(!p.handDrawn)throw std::invalid_argument("自动路线不能带手绘编辑数据");
+            if(!p.handDrawn)throw std::invalid_argument(DisplayLanguage::Choose("自动路线不能带手绘编辑数据", "Auto routes cannot contain drawing data"));
             const auto stops=HandRouteStops(*p.handEditor);
-            if(stops.size()<2||stops.size()!=p.stops.size())throw std::invalid_argument("请连接成唯一一条至少两个点的路线");
+            if(stops.size()<2||stops.size()!=p.stops.size())throw std::invalid_argument(DisplayLanguage::Choose("请连接成唯一一条至少两个点的路线", "Connect at least two markers into a single path"));
             for(std::size_t i=0;i<stops.size();++i) {
                 const auto& a=stops[i];const auto& b=p.stops[i];
                 if(Key(a)!=Key(b)||a.nameId!=b.nameId||a.itemMapROC.x!=b.itemMapROC.x||a.itemMapROC.y!=b.itemMapROC.y||
                     a.layer!=b.layer||a.freeCategory!=b.freeCategory||a.freeIcon!=b.freeIcon)
-                    throw std::invalid_argument("编辑连线与导航顺序不一致");
+                    throw std::invalid_argument(DisplayLanguage::Choose("编辑连线与导航顺序不一致", "Connections disagree with navigation order"));
             }
             if(p.start.roc.x!=stops.front().itemMapROC.x||p.start.roc.y!=stops.front().itemMapROC.y)
-                throw std::invalid_argument("编辑路线起点不一致");
+                throw std::invalid_argument(DisplayLanguage::Choose("编辑路线起点不一致", "Start mismatch"));
             if(!p.handEditor->nextNodeId||!p.handEditor->nextFreeId)
-                throw std::invalid_argument("编辑点位身份计数无效");
+                throw std::invalid_argument(DisplayLanguage::Choose("编辑点位身份计数无效", "Invalid marker ID counter"));
             for(const auto& node:p.handEditor->nodes) {
                 auto single=p;single.handEditor.reset();single.stops={node.point};single.skipped.clear();single.skipHistory.clear();Validate(single);
                 if(node.id.size()<2||node.id.front()!='n'||!std::all_of(node.id.begin()+1,node.id.end(),[](unsigned char c){return std::isdigit(c);})||
                     std::stoull(node.id.substr(1))>=p.handEditor->nextNodeId)
-                    throw std::invalid_argument("编辑节点身份计数无效");
+                    throw std::invalid_argument(DisplayLanguage::Choose("编辑节点身份计数无效", "Invalid node ID counter"));
                 if(IsFreeStop(node.point)&&node.point.itemId.starts_with("free:")&&node.point.itemId.size()>5&&
                     std::all_of(node.point.itemId.begin()+5,node.point.itemId.end(),[](unsigned char c){return std::isdigit(c);})&&
                     std::stoull(node.point.itemId.substr(5))>=p.handEditor->nextFreeId)
-                    throw std::invalid_argument("自由点身份计数无效");
+                    throw std::invalid_argument(DisplayLanguage::Choose("自由点身份计数无效", "Invalid custom marker ID counter"));
             }
         }
-        for(const auto& skipped:p.skipped)if(!ids.contains(skipped))throw std::invalid_argument("跳过记录不属于路线");
+        for(const auto& skipped:p.skipped)if(!ids.contains(skipped))throw std::invalid_argument(DisplayLanguage::Choose("跳过记录不属于路线", "Skip belongs to a different route"));
         std::unordered_set<std::string> history;
         for(const auto& key:p.skipHistory)if(!p.skipped.contains(key)||!history.insert(key).second)
-            throw std::invalid_argument("跳过撤销历史无效或重复");
+            throw std::invalid_argument(DisplayLanguage::Choose("跳过撤销历史无效或重复", "Invalid or duplicate skip history"));
     }
 };
 }

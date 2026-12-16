@@ -1,3 +1,4 @@
+#include "../Runtime/UiLanguage.h"
 #include "MinimapPass.h"
 #include "../Runtime/RuntimeStatus.h"
 #include "../Diagnostics/ReproCapture.h"
@@ -127,13 +128,13 @@ void App::MinimapPass::RejectGlobalResult(const VisualLocalizationResult& result
     app.coordinateRecovery.OnRecognitionFailure();
     if (rejectionReason == "geometry-scale-mismatch") {
         RuntimeStatus::SetLocalization("recovering", {},
-            "小地图与本地地图特征包不一致（已检索 " + std::to_string(result.coarseCandidateCount) +
-                " 块，但几何尺度不符）");
+            DisplayLanguage::Choose("小地图与本地地图特征包不一致（已检索 ", "Minimap differs from local map data (") + std::to_string(result.coarseCandidateCount) +
+                DisplayLanguage::Choose(" 块，但几何尺度不符）", " tiles found with incompatible scale)"));
     } else if (rejectionReason == "no-stable-descriptor-correspondence") {
-        RuntimeStatus::SetLocalization("recovering", {}, "小地图已检索到地图块，但没有稳定地形特征对应");
+        RuntimeStatus::SetLocalization("recovering", {}, DisplayLanguage::Choose("小地图已检索到地图块，但没有稳定地形特征对应", "Map tiles found without matching terrain"));
     } else {
         RuntimeStatus::SetLocalization("recovering", {},
-            "小地图图像匹配失败（" + std::to_string(result.candidates.size()) + " 个几何候选），正在重试");
+            DisplayLanguage::Choose("小地图图像匹配失败（", "Minimap match failed (") + std::to_string(result.candidates.size()) + DisplayLanguage::Choose(" 个几何候选），正在重试", " candidates). Retrying"));
     }
 }
 
@@ -162,7 +163,7 @@ bool App::MinimapPass::RevalidateGlobal(const VisualLocalizationResult& result) 
             RecordRecoveryOutcome(result, GlobalOutcome::Rejected);
             app.globalVisualConfirmation.Reset();
             app.coordinateRecovery.OnRecognitionFailure();
-            RuntimeStatus::SetLocalization("recovering", {}, "小地图候选位置复核失败，正在重试");
+            RuntimeStatus::SetLocalization("recovering", {}, DisplayLanguage::Choose("小地图候选位置复核失败，正在重试", "Minimap position unconfirmed. Retrying"));
             return false;
         }
     }

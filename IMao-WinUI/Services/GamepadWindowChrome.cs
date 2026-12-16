@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -27,7 +28,7 @@ internal sealed class GamepadWindowChrome : IDisposable
             presenter.SetBorderAndTitleBar(false, false);
         }
         if (!SetWindowSubclass(hwnd, procedure, 0x494D, 0))
-            throw new InvalidOperationException("无法设置浮窗边缘");
+            throw new InvalidOperationException(UiText.Get("无法设置浮窗边缘"));
         SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0037);
         window.Closed += OnClosed;
     }

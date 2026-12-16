@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -49,7 +50,7 @@ public:
         std::scoped_lock lock(mutex_);
         if (!context.running || !context.observable || !context.bigMap || !host.Valid() || !game.Valid() ||
             context.gameHwnd != game.hwnd || context.gameProcessId != game.process || foreground != game.hwnd)
-            throw std::invalid_argument("请在当前游戏大地图中重新打开工具台");
+            throw std::invalid_argument(DisplayLanguage::Choose("请在当前游戏大地图中重新打开工具台", "Reopen tools on the current map"));
         state_ = {}; state_.sessionId = ++nextSession_; state_.registered = true; state_.phase = "panel";
         state_.hostHwnd = host.hwnd; state_.gameHwnd = game.hwnd; state_.profileId = context.profileId;
         state_.sceneName = context.sceneName; state_.contextGeneration = context.generation;
@@ -70,24 +71,24 @@ public:
             context.gameProcessId != game_.process || context.profileId != state_.profileId || context.gameplay ||
             observed.host != host_ || observed.game != game_ ||
             (!context.sceneName.empty() && !state_.sceneName.empty() && context.sceneName != state_.sceneName)) {
-            EndLocked("游戏、地图或账号已变化，工具台已停用"); return state_;
+            EndLocked(DisplayLanguage::Choose("游戏、地图或账号已变化，工具台已停用", "Game, map or account changed. Tools disabled.")); return state_;
         }
         if (state_.sceneName.empty() && !context.sceneName.empty()) state_.sceneName = context.sceneName;
         if (context.generation != state_.contextGeneration) {
-            state_.contextGeneration = context.generation; InvalidateInputLocked("地图画面已更新，请重新开始圈选");
+            state_.contextGeneration = context.generation; InvalidateInputLocked(DisplayLanguage::Choose("地图画面已更新，请重新开始圈选", "Map changed. Select again."));
         }
         const bool focused = observed.foreground == host_.hwnd && observed.hostVisible && observed.gameVisible;
         if (focused) focusedOnce_ = true;
         if (!focusedOnce_ && now >= registeredAt_ + std::chrono::seconds(1)) {
-            EndLocked("工具台未能取得焦点，请重新打开"); return state_;
+            EndLocked(DisplayLanguage::Choose("工具台未能取得焦点，请重新打开", "Tools lost focus. Reopen them.")); return state_;
         }
         const bool ready = focused && context.bigMap && context.observable && state_.interactive &&
             state_.page == "route" && state_.canvasTool != "pan" && frameReady_ && now >= frameAt_ &&
             now - frameAt_ < std::chrono::milliseconds(150);
-        if (state_.canvasReady && !ready) InvalidateInputLocked("地图或焦点暂不可用，本次圈选已取消");
+        if (state_.canvasReady && !ready) InvalidateInputLocked(DisplayLanguage::Choose("地图或焦点暂不可用，本次圈选已取消", "Map or focus unavailable. Selection canceled."));
         state_.canvasReady = ready;
         if (controllerInput_ && (now < lastInputAt_ || now - lastInputAt_ >= std::chrono::milliseconds(350))) {
-            InvalidateInputLocked("手柄输入已暂停，本次圈选已取消"); controllerInput_ = false;
+            InvalidateInputLocked(DisplayLanguage::Choose("手柄输入已暂停，本次圈选已取消", "Controller input paused. Selection canceled.")); controllerInput_ = false;
         }
         return state_;
     }
@@ -107,11 +108,11 @@ public:
         std::uint64_t layoutRevision, RECT bounds, bool interactive, std::uint64_t expectedResultRevision = UINT64_MAX) {
         if ((page != "home" && page != "route" && page != "filter" && page != "routes") || !SupportsCanvasTool(tool) ||
             bounds.right <= bounds.left || bounds.bottom <= bounds.top)
-            throw std::invalid_argument("工具台页面或窗口边界无效");
+            throw std::invalid_argument(DisplayLanguage::Choose("工具台页面或窗口边界无效", "Invalid tool page or bounds"));
         std::scoped_lock lock(mutex_);
         RequireSessionLocked(session);
         const bool staleResult = expectedResultRevision != UINT64_MAX && expectedResultRevision != state_.resultRevision;
-        if (layoutRevision < state_.layoutRevision) throw std::invalid_argument("工具台布局版本已过期");
+        if (layoutRevision < state_.layoutRevision) throw std::invalid_argument(DisplayLanguage::Choose("工具台布局版本已过期", "Tool layout expired"));
         if (page != state_.page || tool != state_.canvasTool || interactive != state_.interactive ||
             layoutRevision != state_.layoutRevision || !EqualRect(&bounds, &state_.bounds))
             InvalidateInputLocked({});
@@ -122,7 +123,7 @@ public:
     }
     void PublishFrame(bool ready, Clock::time_point now = Clock::now()) {
         std::scoped_lock lock(mutex_);
-        if (!ready && frameReady_) InvalidateInputLocked("地图画面暂不可用，本次圈选已取消");
+        if (!ready && frameReady_) InvalidateInputLocked(DisplayLanguage::Choose("地图画面暂不可用，本次圈选已取消", "Map unavailable. Selection canceled."));
         frameReady_ = ready; frameAt_ = now;
     }
     void InvalidateCanvas(const std::string& message) {
@@ -132,12 +133,12 @@ public:
     State Push(std::uint64_t session, Sample sample, Clock::time_point now = Clock::now()) {
         std::scoped_lock lock(mutex_); RequireSessionLocked(session);
         if (!sample.connected) {
-            if (controllerInput_) InvalidateInputLocked("手柄已断开，本次手柄绘制已取消");
+            if (controllerInput_) InvalidateInputLocked(DisplayLanguage::Choose("手柄已断开，本次手柄绘制已取消", "Controller disconnected. Drawing canceled."));
             else samples_.clear(); // An idle controller never owns a mouse gesture.
             return state_;
         }
         if (!state_.canvasReady || sample.sequence <= lastSequence_ || samples_.size() >= 32) {
-            InvalidateInputLocked("输入或画布已变化，本次圈选已取消"); controllerInput_ = false; return state_;
+            InvalidateInputLocked(DisplayLanguage::Choose("输入或画布已变化，本次圈选已取消", "Input or map changed. Selection canceled.")); controllerInput_ = false; return state_;
         }
         lastSequence_ = sample.sequence; lastInputAt_ = now;
         controllerInput_ = controllerInput_ || sample.buttons || sample.otherInput || std::abs(sample.leftX) >= .35 || std::abs(sample.leftY) >= .35;
@@ -161,7 +162,7 @@ public:
     }
     void Unregister(std::uint64_t session) {
         std::scoped_lock lock(mutex_);
-        if (!session || state_.sessionId == session) EndLocked("工具台已收起");
+        if (!session || state_.sessionId == session) EndLocked(DisplayLanguage::Choose("工具台已收起", "Tools hidden"));
     }
     static nlohmann::json Json(const State& s) {
         return {{"sessionId", s.sessionId}, {"registered", s.registered}, {"hostHwnd", s.hostHwnd}, {"gameHwnd", s.gameHwnd},
@@ -173,7 +174,7 @@ public:
     }
 private:
     void RequireSessionLocked(std::uint64_t session) const {
-        if (!session || !state_.registered || session != state_.sessionId) throw std::invalid_argument("工具台会话已结束");
+        if (!session || !state_.registered || session != state_.sessionId) throw std::invalid_argument(DisplayLanguage::Choose("工具台会话已结束", "Tool session ended"));
     }
     void InvalidateInputLocked(const std::string& message) {
         ++state_.inputRevision; state_.canvasReady = state_.drawing = false; state_.message = message;

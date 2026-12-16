@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using System.Runtime.InteropServices;
 
 namespace IMao_WinUI.Helpers;
@@ -47,7 +48,7 @@ internal static class NativeFileDialog
             bool accepted = save ? GetSaveFileName(ref data) : GetOpenFileName(ref data);
             if (accepted) return Marshal.PtrToStringUni(fileBuffer);
             uint error = CommDlgExtendedError();
-            if (error != 0) throw new IOException($"无法打开文件选择窗口（{error:X}）。");
+            if (error != 0) throw new IOException(UiText.Format($"无法打开文件选择窗口（{error:X}）。"));
             return null;
         }
         finally

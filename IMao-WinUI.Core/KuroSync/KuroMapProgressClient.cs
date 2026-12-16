@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using System.Net.Http.Headers;
 using System.Text;
@@ -30,9 +31,9 @@ public sealed class KuroMapProgressClient : IDisposable
 
     public async Task<HashSet<string>> GetCompletedIdsAsync(string token, int stateId, string deviceId, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(token)) throw new ArgumentException("缺少库街区登录凭据。", nameof(token));
+        if (string.IsNullOrWhiteSpace(token)) throw new ArgumentException(UiText.Get("缺少库街区登录凭据。"), nameof(token));
         if (stateId <= 0) throw new ArgumentOutOfRangeException(nameof(stateId));
-        if (string.IsNullOrWhiteSpace(deviceId) || deviceId.Length > 128) throw new ArgumentException("无效设备标识。", nameof(deviceId));
+        if (string.IsNullOrWhiteSpace(deviceId) || deviceId.Length > 128) throw new ArgumentException(UiText.Get("无效设备标识。"), nameof(deviceId));
 
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(ApiBase, "map/core/position/getHaveDonePositionIds"))
         {
@@ -49,12 +50,12 @@ public sealed class KuroMapProgressClient : IDisposable
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
         if (!document.RootElement.TryGetProperty("code", out var code) || code.GetInt32() != 200 ||
             !document.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
-            throw new KuroProgressProtocolException("库街区未返回完整的已完成点位列表。");
+            throw new KuroProgressProtocolException(UiText.Get("库街区未返回完整的已完成点位列表。"));
         var results = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in data.EnumerateArray())
         {
             if (entry.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(entry.GetString()))
-                throw new KuroProgressProtocolException("库街区返回了无效点位标识。");
+                throw new KuroProgressProtocolException(UiText.Get("库街区返回了无效点位标识。"));
             results.Add(entry.GetString()!);
         }
         return results;
@@ -75,16 +76,16 @@ public sealed class KuroMapProgressClient : IDisposable
         if (!document.RootElement.TryGetProperty("code", out var code) || code.GetInt32() != 200 ||
             !document.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object ||
             !data.TryGetProperty("state", out var states) || states.ValueKind != JsonValueKind.Array)
-            throw new KuroProgressProtocolException("库街区未返回地图区域列表。");
+            throw new KuroProgressProtocolException(UiText.Get("库街区未返回地图区域列表。"));
         var regions = new List<KuroMapState>();
         foreach (var entry in states.EnumerateArray())
         {
             if (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("id", out var id) || !id.TryGetInt32(out int stateId) || stateId <= 0)
-                throw new KuroProgressProtocolException("库街区返回了无效的地图区域。");
+                throw new KuroProgressProtocolException(UiText.Get("库街区返回了无效的地图区域。"));
             string name = entry.TryGetProperty("name", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
             regions.Add(new KuroMapState(stateId, name));
         }
-        if (regions.Count == 0) throw new KuroProgressProtocolException("库街区未返回任何地图区域。");
+        if (regions.Count == 0) throw new KuroProgressProtocolException(UiText.Get("库街区未返回任何地图区域。"));
         return regions;
     }
 
@@ -97,10 +98,10 @@ public sealed class KuroMapProgressClient : IDisposable
     public async Task SetCompletionAsync(string token, string deviceId, int stateId, string pointId, string positionType,
         bool completed, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(token)) throw new ArgumentException("缺少库街区登录凭据。", nameof(token));
+        if (string.IsNullOrWhiteSpace(token)) throw new ArgumentException(UiText.Get("缺少库街区登录凭据。"), nameof(token));
         if (stateId <= 0) throw new ArgumentOutOfRangeException(nameof(stateId));
-        if (string.IsNullOrWhiteSpace(pointId) || pointId.Length > 128) throw new ArgumentException("无效点位标识。", nameof(pointId));
-        if (string.IsNullOrWhiteSpace(positionType) || positionType.Length > 64) throw new ArgumentException("无效点位类型。", nameof(positionType));
+        if (string.IsNullOrWhiteSpace(pointId) || pointId.Length > 128) throw new ArgumentException(UiText.Get("无效点位标识。"), nameof(pointId));
+        if (string.IsNullOrWhiteSpace(positionType) || positionType.Length > 64) throw new ArgumentException(UiText.Get("无效点位类型。"), nameof(positionType));
 
         string body = JsonSerializer.Serialize(new { id = pointId, positionType, status = completed ? 1 : 0 });
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(ApiBase, "map/core/position/changeStatus"))
@@ -117,7 +118,7 @@ public sealed class KuroMapProgressClient : IDisposable
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
         if (!document.RootElement.TryGetProperty("code", out var code) || code.GetInt32() != 200)
-            throw new KuroProgressProtocolException("库街区拒绝写入该点位的完成状态。");
+            throw new KuroProgressProtocolException(UiText.Get("库街区拒绝写入该点位的完成状态。"));
     }
 
     public void Dispose() { if (ownsClient) client.Dispose(); }

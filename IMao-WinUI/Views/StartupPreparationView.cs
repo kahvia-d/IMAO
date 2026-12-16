@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -31,8 +32,8 @@ internal sealed class StartupPreparationView : Grid
         var panel = new StackPanel { Spacing = 20, MaxWidth = 520, Margin = new Thickness(40), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         panel.Children.Add(new TextBlock { Text = "IMao", FontSize = 40, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Theme("IMaoAccentBrush") });
         panel.Children.Add(new Border { Height = 1, Background = Theme("IMaoAccentBorderBrush"), HorizontalAlignment = HorizontalAlignment.Stretch });
-        heading = new TextBlock { Text = "正在准备地图资源", FontSize = 22, Foreground = Theme("IMaoTextBrush"), TextWrapping = TextWrapping.Wrap };
-        detail = new TextBlock { Text = "准备完成后将自动进入首页。", FontSize = 14, Foreground = Theme("IMaoSecondaryTextBrush"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        heading = new TextBlock { Text = UiText.Get("正在准备地图资源"), FontSize = 22, Foreground = Theme("IMaoTextBrush"), TextWrapping = TextWrapping.Wrap };
+        detail = new TextBlock { Text = UiText.Get("准备完成后将自动进入首页。"), FontSize = 14, Foreground = Theme("IMaoSecondaryTextBrush"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         progress = new ProgressRing { IsActive = true, Width = 28, Height = 28, HorizontalAlignment = HorizontalAlignment.Left, Foreground = Theme("IMaoAccentBrush") };
         panel.Children.Add(heading);
         panel.Children.Add(detail);
@@ -63,8 +64,8 @@ internal sealed class StartupPreparationView : Grid
     {
         progress.IsActive = false;
         progress.Visibility = Visibility.Collapsed;
-        heading.Text = "启动准备失败";
-        detail.Text = error.Message + "\n\n请重新启动程序；若仍然失败，请重新安装完整程序包。";
+        heading.Text = UiText.Get("启动准备失败");
+        detail.Text = error.Message + UiText.Get("\n\n请重新启动程序；若仍然失败，请重新安装完整程序包。");
     }
 
     public async Task WaitForFirstFrameAsync(CancellationToken cancellationToken)

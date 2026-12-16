@@ -26,6 +26,7 @@ static class ShardMap
         "IMao-GameServices.exe", "IMao-GameServices.dll", "IMao-GameServices.deps.json", "IMao-GameServices.runtimeconfig.json",
         "IMao-WinUI.runtimeconfig.json", "KuroSyncBridge.exe", "IMao-Launcher.exe",
         "launcher-build-info.json", "build-info.json", "appsettings.json", "resources.pri",
+        "Languages/en-US/terms.json", "Languages/en-US/guides.json",
         "LICENSE", "ProgramUpdates.md", "README-Updates.md"];
 
     // 原生宿主可执行文件归入 core 分片；较大的第三方原生运行时（OpenCV、CRT）归入 runtime 分片。

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../IMao-WinUI.Core/IMao-WinUI.Core.csproj" />
+    <Compile Include="../../IMao-WinUI/Models/MapFilterCatalog.cs" Link="MapFilterCatalog.cs" />
+    <Compile Include="../../IMao-WinUI/Helpers/ResourceSessionPaths.cs" Link="ResourceSessionPaths.cs" />
+    <Compile Include="../../IMao-WinUI/StringItems/StringItems.cs" Link="StringItems.cs" />
+    <EmbeddedResource Include="../../IMao-WinUI/StringItems/StringItems.json" LogicalName="IMao_WinUI.StringItems.StringItems.json" />
+    <Content Include="../../IMao-WinUI/Languages/**/*.json" Link="Languages/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

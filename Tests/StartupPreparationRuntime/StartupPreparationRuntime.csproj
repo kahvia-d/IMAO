@@ -10,6 +10,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../IMao-WinUI.Core/Helpers/UiText.cs" Link="Production/UiText.cs" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.7.250606001" />
     <Manifest Include="$(ApplicationManifest)" />
     <Compile Include="../../IMao-WinUI/Helpers/StartupPreparation.cs" Link="StartupPreparation.cs" />

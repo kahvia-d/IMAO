@@ -1,3 +1,5 @@
+using IMao_WinUI.Core.Helpers;
+using IMao_WinUI.Core.Updates;
 using IMao_WinUI.Models;
 using System.Collections.Concurrent;
 using System.Net;
@@ -20,6 +22,11 @@ public sealed class MarkerDetailService : IDisposable
     private readonly bool ownsClient;
     private readonly ConcurrentDictionary<int, Lazy<Task<IReadOnlyDictionary<string, MarkerDetail>>>> localStates = new();
     private readonly SemaphoreSlim cacheLock = new(1, 1);
+    private readonly SemaphoreSlim imageTransfers = new(3, 3);
+    // Fixed-size gates let a visible request join an in-flight prefetch by
+    // rechecking the cache after it finishes, without retaining URL keys forever.
+    private readonly SemaphoreSlim[] downloads = Enumerable.Range(0, 32).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+    private SemaphoreSlim Gate(string key) => downloads[(uint)key.GetHashCode() % downloads.Length];
 
     public MarkerDetailService() : this(IMao_WinUI.Helpers.ResourceSessionPaths.MapDataRoot,
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IMao-WinUI", "GuideCache")) { }
@@ -68,11 +75,20 @@ public sealed class MarkerDetailService : IDisposable
     public async Task<MarkerDetailResult> GetOnlineAsync(MarkerSelection selection, MarkerDetail local,
         CancellationToken cancellationToken = default, bool refresh = false)
     {
-        if(selection.IsFree) return new(LocalFreeDetail(selection), "本地自由点", false);
+        if(selection.IsFree) return new(LocalFreeDetail(selection), UiText.Get("本地自由点"), false);
         ValidateSelection(selection);
+        var gate = Gate(CachePath(selection));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { return await ResolveOnlineAsync(selection, local, cancellationToken, refresh).ConfigureAwait(false); }
+        finally { gate.Release(); }
+    }
+
+    private async Task<MarkerDetailResult> ResolveOnlineAsync(MarkerSelection selection, MarkerDetail local,
+        CancellationToken cancellationToken, bool refresh)
+    {
         var cached = await ReadCacheAsync(selection, local, cancellationToken).ConfigureAwait(false);
         if (!refresh && cached is not null && DateTimeOffset.UtcNow - cached.Value.SavedAt < CacheAge)
-            return new(cached.Value.Detail, "已加载缓存攻略", true);
+            return new(cached.Value.Detail, UiText.Get("已加载缓存攻略"), true);
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.kurobbs.com/map/core/position/getDetailOnline");
@@ -85,41 +101,111 @@ public sealed class MarkerDetailService : IDisposable
             var bytes = await ReadBoundedAsync(response.Content, MaxDetailBytes, cancellationToken).ConfigureAwait(false);
             using var document = JsonDocument.Parse(bytes);
             var detail = ParseOnline(document.RootElement, selection, local);
-            string status = "攻略来源：库街区";
+            string status = UiText.Get("攻略来源：库街区");
             try
             {
                 await WriteCacheAsync(CachePath(selection), JsonSerializer.SerializeToUtf8Bytes(new
                 { savedAt = DateTimeOffset.UtcNow, response = document.RootElement }), cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { status = "攻略已加载，缓存暂不可写"; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { status = UiText.Get("攻略已加载，缓存暂不可写"); }
             return new(detail, status);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or InvalidDataException or InvalidOperationException or OperationCanceledException)
         {
             return cached is not null
-                ? new(cached.Value.Detail, "暂时无法更新，正在显示缓存攻略", true)
-                : new(local, "暂时无法加载在线攻略，正在显示本地说明");
+                ? new(cached.Value.Detail, UiText.Get("暂时无法更新，正在显示缓存攻略"), true)
+                : new(local, UiText.Get("暂时无法加载在线攻略，正在显示本地说明"));
         }
     }
 
-    public async Task<string> GetPicturePathAsync(string url, CancellationToken cancellationToken = default)
+    internal static Uri? PreviewUri(string url)
     {
-        if (!TryGetPictureUri(url, out var uri)) throw new InvalidDataException("攻略图片地址无效");
-        string path = Path.Combine(cacheDirectory, "images", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(uri.AbsoluteUri))) + ".image");
+        const string transform = "?x-oss-process=image/resize,w_640/quality,q_80/format,webp";
+        if (!TryGetPictureUri(url, out var uri) || uri.IdnHost != "prod-alicdn-community.kurobbs.com" ||
+            url.Contains('?') || url.Contains('#') || uri.AbsoluteUri.Length + transform.Length > 8192 ||
+            Path.GetExtension(uri.AbsolutePath).ToLowerInvariant() is not (".png" or ".jpg" or ".jpeg")) return null;
+        return new Uri(uri.AbsoluteUri + transform);
+    }
+
+    private string ImagePath(Uri uri) => Path.Combine(cacheDirectory, "images",
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(uri.AbsoluteUri))) + ".image");
+
+    private static bool Cached(string path)
+    {
         var info = new FileInfo(path);
-        if (info.Exists && info.Length > 0 && info.Length <= MaxImageBytes && DateTime.UtcNow - info.LastWriteTimeUtc < TimeSpan.FromDays(30))
-            return path;
+        return info.Exists && info.Length > 0 && info.Length <= MaxImageBytes &&
+            DateTime.UtcNow - info.LastWriteTimeUtc < TimeSpan.FromDays(30);
+    }
+
+    internal async Task<(string Path, bool Preview)> GetPreviewAsync(string url, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (UiLanguage.English && PreviewUri(url) is { } preview && !Cached(ImagePath(new Uri(url))))
+        {
+            try { return (await LoadPictureAsync(preview, true, token).ConfigureAwait(false), true); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
+                HttpRequestException or OperationCanceledException)
+            { System.Diagnostics.Trace.TraceWarning("Guide thumbnail unavailable ({0}), loading original.", ex.GetType().Name); }
+        }
+        return (await GetPicturePathAsync(url, token).ConfigureAwait(false), false);
+    }
+
+    internal async Task PrefetchPreviewAsync(string url, CancellationToken token)
+    {
+        if (UiLanguage.English && PreviewUri(url) is { } preview && !Cached(ImagePath(new Uri(url))))
+            await LoadPictureAsync(preview, true, token).ConfigureAwait(false);
+    }
+
+    internal async Task PrefetchGuideAsync(MarkerSelection target, CancellationToken token)
+    {
+        if (target.IsFree || target.Completed) return;
+        var result = await GetOnlineAsync(target, new MarkerDetail(), token).ConfigureAwait(false);
+        if (result.Detail.PictureUrls.FirstOrDefault() is { } first)
+            await PrefetchPreviewAsync(first, token).ConfigureAwait(false);
+    }
+
+    public Task<string> GetPicturePathAsync(string url, CancellationToken cancellationToken = default)
+    {
+        if (!TryGetPictureUri(url, out var uri)) throw new InvalidDataException(UiText.Get("攻略图片地址无效"));
+        return LoadPictureAsync(uri, false, cancellationToken);
+    }
+
+    private async Task<string> LoadPictureAsync(Uri uri, bool preview, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        string path = ImagePath(uri);
+        if (Cached(path)) return path;
+        var gate = Gate(path);
+        await gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (Cached(path)) return path;
+            await imageTransfers.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+                budget.CancelAfter(TimeSpan.FromSeconds(preview ? 5 : 20));
+                return await DownloadPictureAsync(uri, path, preview, budget.Token).ConfigureAwait(false);
+            }
+            finally { imageTransfers.Release(); }
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<string> DownloadPictureAsync(Uri uri, string path, bool preview, CancellationToken cancellationToken)
+    {
         using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         // Production clients disable redirects; injected handlers are still checked before their response is used.
         if (response.RequestMessage?.RequestUri is Uri finalUri && !TryGetPictureUri(finalUri.AbsoluteUri, out _))
-            throw new InvalidDataException("攻略图片重定向地址无效");
+            throw new InvalidDataException(UiText.Get("攻略图片重定向地址无效"));
         string? contentType = response.Content.Headers.ContentType?.MediaType;
-        if (contentType is not ("image/png" or "image/jpeg" or "image/webp" or "image/gif"))
-            throw new InvalidDataException("攻略图片格式不支持");
-        byte[] bytes = await ReadBoundedAsync(response.Content, MaxImageBytes, cancellationToken).ConfigureAwait(false);
-        if (!HasImageSignature(bytes)) throw new InvalidDataException("攻略图片内容无效");
+        if (preview ? contentType != "image/webp" : contentType is not ("image/png" or "image/jpeg" or "image/webp" or "image/gif"))
+            throw new InvalidDataException(UiText.Get("攻略图片格式不支持"));
+        byte[] bytes = await ReadBoundedAsync(response.Content, preview ? 2 * 1024 * 1024 : MaxImageBytes, cancellationToken).ConfigureAwait(false);
+        if (!HasImageSignature(bytes) || preview && !IsWebP(bytes)) throw new InvalidDataException(UiText.Get("攻略图片内容无效"));
         await WriteCacheAsync(path, bytes, cancellationToken).ConfigureAwait(false);
         await TrimImageCacheAsync(cancellationToken).ConfigureAwait(false);
         return path;
@@ -150,7 +236,7 @@ public sealed class MarkerDetailService : IDisposable
     {
         PointId=selection.PointId, StateId=selection.StateId, Name=selection.LocalName,
         FloorId=selection.FloorId, Level=selection.Level,
-        Description=selection.FreeCategory=="collectible" ? "本地收集物自由点：完成后长期保留，可取消完成。" : "本地非收集物自由点：完成记录每日凌晨 04:00 刷新。"
+        Description=selection.FreeCategory=="collectible" ? UiText.Get("本地收集物自由点：完成后长期保留，可取消完成。") : UiText.Get("本地非收集物自由点：完成记录每日凌晨 04:00 刷新。")
     };
     public static string BuildSourceUrl(MarkerSelection selection) =>
         selection.IsFree ? "" : $"https://www.kurobbs.com/mc/map/?state={selection.StateId}&country={selection.CountryId}&typeId={Uri.EscapeDataString(OfficialTypeId(selection.NameId))}&pointId={Uri.EscapeDataString(selection.PointId)}";
@@ -192,7 +278,7 @@ public sealed class MarkerDetailService : IDisposable
     {
         if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object ||
             Text(data, "id") != selection.PointId || Integer(data, "stateId") != selection.StateId)
-            throw new InvalidDataException("攻略点位与选择不一致");
+            throw new InvalidDataException(UiText.Get("攻略点位与选择不一致"));
         if (!data.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Object)
             return local;
         var pictures = new List<string>();
@@ -269,14 +355,14 @@ public sealed class MarkerDetailService : IDisposable
 
     private static async Task<byte[]> ReadBoundedAsync(HttpContent content, int maximum, CancellationToken token)
     {
-        if (content.Headers.ContentLength > maximum) throw new InvalidDataException("攻略内容过大");
+        if (content.Headers.ContentLength > maximum) throw new InvalidDataException(UiText.Get("攻略内容过大"));
         await using var input = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
         using var output = new MemoryStream();
         byte[] buffer = new byte[32 * 1024];
         int count;
         while ((count = await input.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
         {
-            if (output.Length + count > maximum) throw new InvalidDataException("攻略内容过大");
+            if (output.Length + count > maximum) throw new InvalidDataException(UiText.Get("攻略内容过大"));
             await output.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
         }
         return output.ToArray();
@@ -286,7 +372,9 @@ public sealed class MarkerDetailService : IDisposable
         bytes.Length >= 12 && (bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ||
         bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff ||
         Encoding.ASCII.GetString(bytes, 0, 3) == "GIF" ||
-        Encoding.ASCII.GetString(bytes, 0, 4) == "RIFF" && Encoding.ASCII.GetString(bytes, 8, 4) == "WEBP");
+        IsWebP(bytes));
+    private static bool IsWebP(byte[] bytes) => bytes.Length >= 12 && bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) &&
+        bytes.AsSpan(8, 4).SequenceEqual("WEBP"u8);
 
     private static string Text(JsonElement value, string property) => value.TryGetProperty(property, out var field)
         ? field.ValueKind == JsonValueKind.String ? field.GetString() ?? string.Empty : field.ValueKind == JsonValueKind.Number ? field.GetRawText() : string.Empty
@@ -295,7 +383,7 @@ public sealed class MarkerDetailService : IDisposable
     private static void ValidateSelection(MarkerSelection selection)
     {
         if (selection.StateId <= 0 || selection.PointId.Length is < 1 or > 32 || selection.PointId.Any(c => c is < '0' or > '9'))
-            throw new ArgumentException("点位编号无效", nameof(selection));
+            throw new ArgumentException(UiText.Get("点位编号无效"), nameof(selection));
     }
 
     public void Dispose() { if (ownsClient) http.Dispose(); }

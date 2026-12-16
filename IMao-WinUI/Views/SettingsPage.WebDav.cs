@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using IMao_WinUI.Core.KuroSync;
 using Microsoft.UI.Text;
@@ -39,20 +40,20 @@ public sealed partial class SettingsPage
         bool enabled = WebDavSyncEnabled.IsOn;
         WebDavExpandButton.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         WebDavQuickSyncButton.Visibility = enabled && current.IsReady && !webDavExpanded ? Visibility.Visible : Visibility.Collapsed;
-        WebDavExpandButton.Content = webDavExpanded ? "收起配置" : "展开配置";
+        WebDavExpandButton.Content = webDavExpanded ? UiText.Get("收起配置") : UiText.Get("展开配置");
         WebDavConfigPanel.Visibility = enabled && webDavExpanded ? Visibility.Visible : Visibility.Collapsed;
 
         if (!enabled)
         {
-            WebDavSummaryText.Text = "仅通过您自己的 WebDAV 加密同步库街区登录凭证（大号/小号按账号 ID 隔离），点位进度仍走上方库街区同步。未开启时完全不发请求、不影响现有流程。";
+            WebDavSummaryText.Text = UiText.Get("仅通过您自己的 WebDAV 加密同步库街区登录凭证（大号/小号按账号 ID 隔离），点位进度仍走上方库街区同步。未开启时完全不发请求、不影响现有流程。");
         }
         else if (current.IsReady && Uri.TryCreate(current.BaseUrl, UriKind.Absolute, out var uri))
         {
-            WebDavSummaryText.Text = $"已启用 WebDAV 凭证同步（{uri.Host} · 账号 {current.Username}）。启动或掉线时自动续命，平时可保持折叠。";
+            WebDavSummaryText.Text = UiText.Format($"已启用 WebDAV 凭证同步（{uri.Host} · 账号 {current.Username}）。启动或掉线时自动续命，平时可保持折叠。");
         }
         else
         {
-            WebDavSummaryText.Text = "已开启开关，请展开并填写 WebDAV 地址、用户名、应用密码与同步加密口令后保存。";
+            WebDavSummaryText.Text = UiText.Get("已开启开关，请展开并填写 WebDAV 地址、用户名、应用密码与同步加密口令后保存。");
         }
     }
 
@@ -124,7 +125,7 @@ public sealed partial class SettingsPage
         }
         catch (Exception ex)
         {
-            ShowWebDavMessage(InfoBarSeverity.Warning, $"保存停用状态失败：{ex.Message}");
+            ShowWebDavMessage(InfoBarSeverity.Warning, UiText.Format($"保存停用状态失败：{ex.Message}"));
         }
     }
 
@@ -133,18 +134,18 @@ public sealed partial class SettingsPage
         var draft = ReadWebDavDraft();
         if (draft.Enabled && !draft.IsReady)
         {
-            ShowWebDavMessage(InfoBarSeverity.Warning, "请完整填写 WebDAV 地址、用户名、应用密码和同步加密口令。");
+            ShowWebDavMessage(InfoBarSeverity.Warning, UiText.Get("请完整填写 WebDAV 地址、用户名、应用密码和同步加密口令。"));
             return;
         }
         try
         {
             kuroWebDav.SaveSettings(draft);
             ApplyWebDavHeaderAndFoldState(draft);
-            ShowWebDavMessage(InfoBarSeverity.Success, "已安全保存 WebDAV 配置（密码与同步口令已使用本机 Windows DPAPI 加密）。");
+            ShowWebDavMessage(InfoBarSeverity.Success, UiText.Get("已安全保存 WebDAV 配置（密码与同步口令已使用本机 Windows DPAPI 加密）。"));
         }
         catch (Exception ex)
         {
-            ShowWebDavMessage(InfoBarSeverity.Error, $"保存配置失败：{ex.Message}");
+            ShowWebDavMessage(InfoBarSeverity.Error, UiText.Format($"保存配置失败：{ex.Message}"));
         }
     }
 
@@ -154,7 +155,7 @@ public sealed partial class SettingsPage
         var draft = ReadWebDavDraft(enabledOverride: true);
         if (!draft.IsReady)
         {
-            ShowWebDavMessage(InfoBarSeverity.Warning, "请先完整填写 WebDAV 地址、用户名、应用密码和同步加密口令。");
+            ShowWebDavMessage(InfoBarSeverity.Warning, UiText.Get("请先完整填写 WebDAV 地址、用户名、应用密码和同步加密口令。"));
             return;
         }
         SetWebDavBusy(true);
@@ -164,12 +165,12 @@ public sealed partial class SettingsPage
             RenderWebDavAccounts(accounts);
             ShowWebDavMessage(InfoBarSeverity.Success,
                 accounts.Count == 0
-                    ? "WebDAV 连接成功，同步目录已就绪（云端暂无账号凭证）。"
-                    : $"WebDAV 连接成功，云端已有 {accounts.Count} 个库街区账号的加密凭证。");
+                    ? UiText.Get("WebDAV 连接成功，同步目录已就绪（云端暂无账号凭证）。")
+                    : UiText.Format($"WebDAV 连接成功，云端已有 {accounts.Count} 个库街区账号的加密凭证。"));
         }
         catch (Exception ex)
         {
-            ShowWebDavMessage(InfoBarSeverity.Error, $"连接测试失败：{ex.Message}");
+            ShowWebDavMessage(InfoBarSeverity.Error, UiText.Format($"连接测试失败：{ex.Message}"));
         }
         finally { SetWebDavBusy(false); }
     }
@@ -180,7 +181,7 @@ public sealed partial class SettingsPage
         var draft = ReadWebDavDraft();
         if (!draft.IsReady)
         {
-            ShowWebDavMessage(InfoBarSeverity.Warning, "请先开启开关并完整填写 WebDAV 配置后再同步。");
+            ShowWebDavMessage(InfoBarSeverity.Warning, UiText.Get("请先开启开关并完整填写 WebDAV 配置后再同步。"));
             return;
         }
         SetWebDavBusy(true);
@@ -193,11 +194,11 @@ public sealed partial class SettingsPage
             // 同步后刷新本机记录本凭据状态，让左侧/上方立即感知到新拉下来的账号
             RenderSyncLedger();
             ShowWebDavMessage(InfoBarSeverity.Success,
-                $"凭证同步完成：从云端拉取 {summary.Pulled} 个，上传到云端 {summary.Pushed} 个，无变化 {summary.Unchanged} 个。");
+                UiText.Format($"凭证同步完成：从云端拉取 {summary.Pulled} 个，上传到云端 {summary.Pushed} 个，无变化 {summary.Unchanged} 个。"));
         }
         catch (Exception ex)
         {
-            ShowWebDavMessage(InfoBarSeverity.Error, $"凭证同步失败：{ex.Message}");
+            ShowWebDavMessage(InfoBarSeverity.Error, UiText.Format($"凭证同步失败：{ex.Message}"));
         }
         finally { SetWebDavBusy(false); }
     }
@@ -207,7 +208,7 @@ public sealed partial class SettingsPage
         var draft = ReadWebDavDraft(enabledOverride: true);
         if (!draft.IsReady)
         {
-            ShowWebDavMessage(InfoBarSeverity.Warning, "请先填完四项配置，再复制给浏览器扩展使用。");
+            ShowWebDavMessage(InfoBarSeverity.Warning, UiText.Get("请先填完四项配置，再复制给浏览器扩展使用。"));
             return;
         }
         try
@@ -218,11 +219,11 @@ public sealed partial class SettingsPage
             package.SetText(encoded);
             Clipboard.SetContent(package);
             ShowWebDavMessage(InfoBarSeverity.Informational,
-                "已复制便携配置文本到剪贴板（含密码与口令，请仅粘贴给自己的浏览器扩展或设备，切勿外传）。");
+                UiText.Get("已复制便携配置文本到剪贴板（含密码与口令，请仅粘贴给自己的浏览器扩展或设备，切勿外传）。"));
         }
         catch (Exception ex)
         {
-            ShowWebDavMessage(InfoBarSeverity.Error, $"复制配置文本失败：{ex.Message}");
+            ShowWebDavMessage(InfoBarSeverity.Error, UiText.Format($"复制配置文本失败：{ex.Message}"));
         }
     }
 
@@ -233,7 +234,7 @@ public sealed partial class SettingsPage
             var view = Clipboard.GetContent();
             if (!view.Contains(StandardDataFormats.Text))
             {
-                ShowWebDavMessage(InfoBarSeverity.Warning, "剪贴板里没有文本内容。");
+                ShowWebDavMessage(InfoBarSeverity.Warning, UiText.Get("剪贴板里没有文本内容。"));
                 return;
             }
             string text = await view.GetTextAsync();
@@ -246,11 +247,11 @@ public sealed partial class SettingsPage
             WebDavUsernameBox.Text = bundle.Username;
             WebDavPasswordBox.Password = bundle.Password;
             WebDavPassphraseBox.Password = bundle.Passphrase;
-            ShowWebDavMessage(InfoBarSeverity.Success, "已填入便携配置文本，请点击「保存配置」或「测试连接」。");
+            ShowWebDavMessage(InfoBarSeverity.Success, UiText.Get("已填入便携配置文本，请点击「保存配置」或「测试连接」。"));
         }
         catch (Exception ex)
         {
-            ShowWebDavMessage(InfoBarSeverity.Error, $"读取剪贴板失败：{ex.Message}");
+            ShowWebDavMessage(InfoBarSeverity.Error, UiText.Format($"读取剪贴板失败：{ex.Message}"));
         }
     }
 
@@ -277,7 +278,7 @@ public sealed partial class SettingsPage
             WebDavAccountsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             string label = string.IsNullOrWhiteSpace(item.DisplayName)
-                ? $"账号 {item.AccountId}"
+                ? UiText.Format($"账号 {item.AccountId}")
                 : $"{item.DisplayName}（{item.AccountId}）";
             var title = new TextBlock
             {
@@ -311,7 +312,7 @@ public sealed partial class SettingsPage
 
             var removeBtn = new Button
             {
-                Content = "清除云端",
+                Content = UiText.Get("清除云端"),
                 Tag = item.AccountId,
                 Style = (Style)Application.Current.Resources["IMaoSecondaryButtonStyle"],
                 Padding = new Thickness(10, 4, 10, 4)
@@ -328,10 +329,10 @@ public sealed partial class SettingsPage
         if (webDavBusy || sender is not Button { Tag: string accountId }) return;
         var dialog = new ContentDialog
         {
-            Title = "清除 WebDAV 云端凭证",
-            Content = $"确定要从 WebDAV 删除库街区账号 {accountId} 的云端加密凭证吗？不会删除本机已保存的凭证或点位记录。",
-            PrimaryButtonText = "清除云端",
-            CloseButtonText = "取消",
+            Title = UiText.Get("清除 WebDAV 云端凭证"),
+            Content = UiText.Format($"确定要从 WebDAV 删除库街区账号 {accountId} 的云端加密凭证吗？不会删除本机已保存的凭证或点位记录。"),
+            PrimaryButtonText = UiText.Get("清除云端"),
+            CloseButtonText = UiText.Get("取消"),
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot
         };
@@ -343,20 +344,20 @@ public sealed partial class SettingsPage
             await kuroWebDav.DeleteRemoteAccountAsync(accountId);
             var remaining = await kuroWebDav.ListRemoteAccountsAsync();
             RenderWebDavAccounts(remaining);
-            ShowWebDavMessage(InfoBarSeverity.Success, $"已从 WebDAV 清除账号 {accountId} 的云端凭证。");
+            ShowWebDavMessage(InfoBarSeverity.Success, UiText.Format($"已从 WebDAV 清除账号 {accountId} 的云端凭证。"));
         }
         catch (Exception ex)
         {
-            ShowWebDavMessage(InfoBarSeverity.Error, $"清除云端凭证失败：{ex.Message}");
+            ShowWebDavMessage(InfoBarSeverity.Error, UiText.Format($"清除云端凭证失败：{ex.Message}"));
         }
         finally { SetWebDavBusy(false); }
     }
 
     private static string FormatDeviceName(string source) => source switch
     {
-        "pc" => "PC 端",
-        "browser" => "浏览器扩展",
-        "pocket" => "移动端",
-        _ => string.IsNullOrWhiteSpace(source) ? "未知设备" : source
+        "pc" => UiText.Get("PC 端"),
+        "browser" => UiText.Get("浏览器扩展"),
+        "pocket" => UiText.Get("移动端"),
+        _ => string.IsNullOrWhiteSpace(source) ? UiText.Get("未知设备") : source
     };
 }

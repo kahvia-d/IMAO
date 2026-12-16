@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Updates;
 using IMao_WinUI.Helpers;
 using IMao_WinUI.Services;
 
@@ -10,12 +11,14 @@ internal static class Program
     {
         try
         {
+            UiLanguage.Initialize(true, StartupLog.Write);
+            IMao_WinUI.Core.Helpers.GameText.Diagnostic = StartupLog.Write;
             switch (args.FirstOrDefault())
             {
                 case "--background-services": BackgroundServices.Run(args); break;
                 case "--session-recorder":
                     PerformanceRecorder.RunAsync(args, Path.Combine(UserDataPaths.Root, "Performance"),
-                        typeof(Program).Assembly.GetName().Version?.ToString() ?? "未知").GetAwaiter().GetResult();
+                        typeof(Program).Assembly.GetName().Version?.ToString() ?? (UiLanguage.English ? "Unknown" : "未知")).GetAwaiter().GetResult();
                     break;
                 default: return 2;
             }

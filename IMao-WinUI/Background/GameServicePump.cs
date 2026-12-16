@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 #nullable enable
 using System.Collections.Concurrent;
 using IMao_WinUI.Models;
@@ -122,7 +123,7 @@ internal sealed class GameServicePump(CoreHostService core) : SynchronizationCon
         // No lock on an async operation that can continue on this pump.
         // Finish in-flight filter writes before the restored owner loads them.
         Task? close=null;
-        Run(() => close=tools?.CloseAsync("正在返回主界面",true));
+        Run(() => close=tools?.CloseAsync(UiText.Get("正在返回主界面"),true));
         var end=Environment.TickCount64+1300;
         do
         {
@@ -130,7 +131,7 @@ internal sealed class GameServicePump(CoreHostService core) : SynchronizationCon
             if ((close?.IsCompleted ?? true) && dispatch.IsCompleted && callbacks.IsEmpty &&
                 !(filters?.IsSynchronizing ?? false) && !Open) break;
             if (Environment.TickCount64>=end)
-                throw new TimeoutException("后台工具台关闭超时");
+                throw new TimeoutException(UiText.Get("后台工具台关闭超时"));
             ready.WaitOne(8);
         } while (true);
         dispatch.GetAwaiter().GetResult();

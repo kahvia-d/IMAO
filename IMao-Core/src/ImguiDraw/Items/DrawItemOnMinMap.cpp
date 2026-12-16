@@ -1,3 +1,4 @@
+#include "../../Runtime/UiLanguage.h"
 #include "../../Runtime/OverlayUiScale.h"
 #include "DrawItemOnMinMap.h"
 #include "../../Runtime/LayeredMapState.h"
@@ -76,7 +77,7 @@ nlohmann::json DrawItemOnMinMap::HandlePlayerNearbyAction(bool guide, bool gamep
         !IsWindowVisible(game) || IsIconic(game) ||
         !GetWindowThreadProcessId(game, &pid) || pid != observation.gameProcessId ||
         observation.filterRevision != DrawItemBase::MarkerFilterRevision()) {
-        if (publish) DrawItemBase::NotifyNearby("当前位置暂不可用，请等小地图定位恢复后重试。", "position-unavailable");
+        if (publish) DrawItemBase::NotifyNearby(DisplayLanguage::Choose("当前位置暂不可用，请等小地图定位恢复后重试。", "Wait for minimap tracking to resume and try again."), "position-unavailable");
         return {{"outcome", "position-unavailable"}};
     }
     // 手柄的攻略快捷键是开关：这份攻略窗口已经开着（同一档案）时，这一下是"关掉它"，
@@ -103,8 +104,8 @@ nlohmann::json DrawItemOnMinMap::HandlePlayerNearbyAction(bool guide, bool gamep
         const auto emptyOutcome = guide ? "guide-empty" : "complete-empty";
         if (guide && gamepad && publish && OpenRouteGuideFallback(observation.gameHwnd, "guide-empty"))
             return {{"outcome", "guide-empty"}, {"routeGuideFallback", true}};
-        if (publish) DrawItemBase::NotifyNearby(guide ? "附近小范围内没有未完成点位，请靠近标记后重试。" :
-            "完成范围内没有符合当前筛选的未完成点位。", emptyOutcome);
+        if (publish) DrawItemBase::NotifyNearby(guide ? DisplayLanguage::Choose("附近小范围内没有未完成点位，请靠近标记后重试。", "No unfinished markers nearby. Move closer to a marker.") :
+            DisplayLanguage::Choose("完成范围内没有符合当前筛选的未完成点位。", "No unfinished markers match the filters within range."), emptyOutcome);
         return {{"outcome", emptyOutcome}};
     }
     if (!guide && observation.candidates.size() == 1) {
@@ -113,8 +114,8 @@ nlohmann::json DrawItemOnMinMap::HandlePlayerNearbyAction(bool guide, bool gamep
         // newly overlapping point must never inherit the original single choice.
         const auto result = DrawItemBase::CompleteNearbySingle(observation);
         const auto reason = result.value("message", "");
-        DrawItemBase::NotifyNearby(result.value("accepted", false) ? "已完成当前附近点位。" :
-            reason.starts_with("nearby-") ? "附近点位或位置已变化，请重新操作。" : "点位未保存，请重试。",
+        DrawItemBase::NotifyNearby(result.value("accepted", false) ? DisplayLanguage::Choose("已完成当前附近点位。", "Nearby marker completed.") :
+            reason.starts_with("nearby-") ? DisplayLanguage::Choose("附近点位或位置已变化，请重新操作。", "Markers or position changed. Try again.") : DisplayLanguage::Choose("点位未保存，请重试。", "Could not save marker. Try again."),
             "complete-single point=" + NearbySelection::Key(item) + " accepted=" + std::to_string(result.value("accepted", false)) + " reason=" + reason);
         return nlohmann::json::object();
     }
@@ -123,7 +124,7 @@ nlohmann::json DrawItemOnMinMap::HandlePlayerNearbyAction(bool guide, bool gamep
     // so it still publishes the point and lets its chooser open it.
     if (guide && observation.candidates.size() == 1 && !publish) {
         const auto resolved = DrawItemBase::ResolveNearbyGuide(observation);
-        if (!resolved.contains("selection")) DrawItemBase::NotifyNearby("附近点位或位置已变化，请重新操作。", "guide-single-rejected");
+        if (!resolved.contains("selection")) DrawItemBase::NotifyNearby(DisplayLanguage::Choose("附近点位或位置已变化，请重新操作。", "Markers or position changed. Try again."), "guide-single-rejected");
         return resolved;
     }
     return DrawItemBase::PublishNearbyCandidates(std::move(observation), intent, gamepad, publish);
@@ -169,7 +170,7 @@ void DrawItemOnMinMap::DrawItemsOnMinMap(const RECT& rect, const ItemMarkerFrame
     const auto route = RoutePlanningService::View();
     if (route.active && route.profileId == frame.profileId && route.currentTargetIndex >= 0) {
         const int key = RuntimeHotkeys::Snapshot().currentTargetGuideKey;
-        const auto label = key > 0 ? RuntimeHotkeys::Label(key) + "  当前目标攻略" : std::string("大地图工具条：当前目标攻略");
+        const auto label = key > 0 ? RuntimeHotkeys::Label(key) + DisplayLanguage::Choose("  当前目标攻略", "  Target guide") : std::string(DisplayLanguage::Choose("大地图工具条：当前目标攻略", "World map toolbar · Target guide"));
         const float fontSize = 15 * OverlayUiScale::Frame(OverlayUiScale::Part::Hint);
         const auto size = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0, label.c_str());
         const float x = static_cast<float>(std::clamp(frame.center.x - size.x / 2, 4.0, std::max(4.0, rect.right - size.x - 4.0)));

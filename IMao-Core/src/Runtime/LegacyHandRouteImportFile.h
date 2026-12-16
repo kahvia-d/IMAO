@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include "LegacyHandRouteImport.h"
 #include "RoutePlanStore.h"
 #include <algorithm>
@@ -39,7 +40,7 @@ public:
             nlohmann::json document;
             try {
                 std::ifstream input(path);
-                if (!input) throw std::runtime_error("无法打开路线文件");
+                if (!input) throw std::runtime_error(DisplayLanguage::Choose("无法打开路线文件", "Could not open route file"));
                 input >> document;
             } catch (const std::exception& failure) {
                 if (log) log("legacy-route-skipped file=" + name + " reason=" + failure.what());

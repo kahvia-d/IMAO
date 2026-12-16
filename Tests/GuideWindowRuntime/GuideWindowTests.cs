@@ -1,4 +1,5 @@
 using IMao_WinUI.Models;
+using IMao_WinUI.Core.Updates;
 using IMao_WinUI.Services;
 using IMao_WinUI.Views;
 using Microsoft.UI.Windowing;
@@ -7,6 +8,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -44,7 +46,131 @@ internal static class GuideWindowTests
     public static async Task RunAsync(Action<string> log)
     {
         PlacementTests(log);
+        await CaseAsync("English guide switches to the original and rejects stale translations", async f =>
+        {
+            var culture = CultureInfo.CurrentUICulture;
+            try
+            {
+                CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("en-US");
+                Task Show(string text, MarkerSelection selection)
+                {
+                    var pending = new TaskCompletionSource<MarkerDetail>();
+                    pending.SetResult(MarkerDetailService.Detail(selection) with { Name = "精密奇藏箱", Description = text });
+                    f.Details.LocalReplies.Enqueue(pending);
+                    return f.Coordinator.ShowAsync(selection);
+                }
+                await Show("可直接采集", A);
+                var title = Read<TextBlock>(f.Window!, "name")!;
+                var body = Read<TextBlock>(f.Window!, "description")!;
+                var toggle = Read<HyperlinkButton>(f.Window!, "translation")!;
+                Check(title.Text == "Premium Supply Chest" && body.Text == "Collect it directly." &&
+                    toggle.Visibility == Visibility.Visible && toggle.Content.ToString() == "Show Chinese original",
+                    "English offers the Chinese original");
+                var provider = (IInvokeProvider)new HyperlinkButtonAutomationPeer(toggle).GetPattern(PatternInterface.Invoke);
+                provider.Invoke();
+                await UntilAsync(() => title.Text == "精密奇藏箱" && body.Text == "可直接采集", "show original with one click");
+                Check(toggle.Content.ToString() == "Show English", "The original offers English");
+                provider.Invoke();
+                await UntilAsync(() => body.Text == "Collect it directly.", "show English with one click");
+                Check(toggle.Content.ToString() == "Show Chinese original", "Returning to English restores the original action");
+                await Show("此说明已更新", A);
+                Check(toggle.Visibility == Visibility.Collapsed && body.Text == "此说明已更新", "updated text uses the original");
+                await Show("可直接采集", B with { StopKind = "free", LocalName = "精密奇藏箱" });
+                Check(title.Text == "精密奇藏箱" && body.Text == "可直接采集" && toggle.Visibility == Visibility.Collapsed,
+                    "custom names and text remain untouched");
+            }
+            finally { CultureInfo.CurrentUICulture = culture; }
+        }, log);
+        UiLanguage.Apply("zh-CN");
+        await CaseAsync("Chinese opens the original directly without prefetching thumbnails", async f =>
+        {
+            f.Details.Pictures = ["page-a", "page-b"];
+            await f.Coordinator.ShowAsync(A);
+            await UntilAsync(() => f.Window!.IsPictureAvailable, "original ready");
+            Check(f.Details.Originals.SequenceEqual(["page-a"]) && f.Details.Prefetches.Count == 0,
+                "Chinese skips thumbnails and prefetch");
+            f.Window!.PressKey(GuidePictureKeys.Enter);
+            await UntilAsync(() => f.Window.ImageWindow is { IsPictureVisible: true }, "open full image");
+            Check(ReferenceEquals(Read<Image>(f.Window, "picture")!.Source,
+                Read<Image>(f.Window.ImageWindow!, "picture")!.Source) && f.Details.Originals.Count == 1,
+                "Chinese reuses the full image");
+        }, log);
+        UiLanguage.Apply("en-US");
+        await CaseAsync("English enlarges only the original unless it fails", async f =>
+        {
+            f.Details.Pictures = ["page-a", "page-b"];
+            await f.Coordinator.ShowAsync(A);
+            await UntilAsync(() => f.Window!.IsPictureAvailable, "preview ready");
+            Check(f.Details.Originals.Count == 0 && f.Details.Prefetches.Contains("page-b"), "preload only the next preview");
+            var pending = f.Details.OriginalReply = new();
+            f.Window!.PressKey(GuidePictureKeys.Enter);
+            await UntilAsync(() => f.Details.Originals.Count == 1, "enlargement starts the original");
+            var image = f.Window.ImageWindow!;
+            var preview = Read<Image>(f.Window, "picture")!.Source;
+            var size = image.AppWindow.Size;
+            Check(preview is not null && Read<Image>(image, "picture")!.Source is null && image.StatusText.Length > 0,
+                "the enlarged frame waits for the full image without stretching a thumbnail");
+            pending.SetException(new IOException("offline"));
+            await UntilAsync(() => image.StatusText.Contains("Image unavailable"), "original download failure is visible");
+            Check(ReferenceEquals(preview,Read<Image>(image,"picture")!.Source), "a failed original preserves the preview");
+            Check(image.AppWindow.Size.Equals(size), "failure leaves the frame unchanged");
+            image.PressKey(GuidePictureKeys.Escape);
+            f.Details.OriginalReply = null;
+            f.Window.PressKey(GuidePictureKeys.Enter);
+            await UntilAsync(() => image.StatusText.Length == 0 && Read<Image>(image, "picture")!.Source is not null,
+                "retry shows the original");
+            await SettleAsync();
+            Check(image.AppWindow.Size.Equals(size) && image.View.ScrollableWidth <= 1 && image.View.ScrollableHeight <= 1 &&
+                image.View.HorizontalScrollBarVisibility == ScrollBarVisibility.Hidden &&
+                image.View.VerticalScrollBarVisibility == ScrollBarVisibility.Hidden, "the image fits the same frame without scrollbars");
+        }, log);
+        await CaseAsync("an undecodable preview falls back to the original", async f =>
+        {
+            f.Details.Pictures = ["page-a"];
+            f.Details.BrokenPreview = "page-a";
+            await f.Coordinator.ShowAsync(A);
+            await UntilAsync(() => f.Window!.IsPictureAvailable, "fallback decoded");
+            Check(f.Details.Originals.SequenceEqual(["page-a"]), "decode failure loads one original");
+        }, log);
+        UiLanguage.Apply("zh-CN");
         await OverlayScaleAsync(log);
+        await CaseAsync("map dismissals require matching visible guide identity", async f =>
+        {
+            await f.Coordinator.ShowAsync(A);
+            long old = f.Session.Generation;
+            await f.Coordinator.ShowAsync(A);
+            void Clear(long generation, string reason) => f.Core.Emit(new
+            {
+                type = "markerSelectionCleared", reason, profileId = A.ProfileId, stateId = A.StateId,
+                pointId = A.PointId, hwnd = Handle(f.Window!).ToInt64(), selectionGeneration = generation
+            });
+            f.Core.Emit(new { type = "markerSelectionCleared" });
+            Clear(old, "map-blank");
+            Clear(f.Session.Generation, "occluded");
+            Check(Visible(f), "a stale or transient clear leaves the new guide open");
+            Clear(f.Session.Generation, "map-blank");
+            await UntilAsync(() => Hidden(f), "a deliberate blank click closes the current guide");
+        }, log);
+        await CaseAsync("only a confirmed exit from the same map selection closes the reader", async f =>
+        {
+            await f.Coordinator.ShowAsync(A with { MapSelectionId = 502 });
+            f.Core.Emit(new { type = "markerSelectionCleared", reason = "map-exit", mapSelectionId = 501 });
+            Check(Visible(f), "older map selection cannot dismiss a reopened point");
+            f.Core.Emit(new { type = "markerSelectionCleared", reason = "map-exit", mapSelectionId = 502 });
+            await UntilAsync(() => Hidden(f), "current map exit closes the reader");
+        }, log);
+        await CaseAsync("only the stable navigation target is warmed", async f =>
+        {
+            f.Core.RoutePlanning = f.Core.RoutePlanning with
+            {
+                CurrentTarget = new RouteStop { StateId = B.StateId, PointId = B.PointId }
+            };
+            f.Core.PublishRoutePlanning();
+            f.Core.PublishRoutePlanning();
+            await UntilAsync(() => f.Details.Prefetches.Count != 0, "current target prefetch");
+            Check(f.Details.Prefetches.SequenceEqual([B.PointId]) && Hidden(f),
+                "changing targets cancels the old prefetch and repeated snapshots do not reopen or reload");
+        }, log);
         foreach (var point in new[] { A, A with { NameId = "", PointId = "free:1", StopKind = "free", RouteId = "test-route", LocalName = "自由点 · 第 1 个点" } })
             await CaseAsync("completed map point uses the same controller undo action: " + point.StopKind, async f =>
             {
@@ -326,6 +452,10 @@ internal static class GuideWindowTests
             await UntilAsync(() => GetForegroundWindow() == f.GameHandle && GetForegroundWindow() != Handle(window),
                 "the controlled game holds the foreground while the guide stays visible");
             var pending = f.Core.DeferNext("routePlanning:skip");
+            f.Core.Emit(new { type = "markerGuideSkip", down = true, profileId = "local", stateId = 8,
+                pointId = A.PointId, selectionGeneration = f.Session.Generation - 1, hwnd = Handle(window).ToInt64() });
+            await SettleAsync();
+            Check(!window.SkipHoldVisible, "a delayed hold for a previous registration cannot skip the new guide");
             // 原生钩子转交的按下/松开：窗口不是前台窗口，也必须开始计时。
             f.Core.Emit(new { type = "markerGuideSkip", down = true, profileId = "local" });
             await UntilAsync(() => window.SkipHoldVisible, "a forwarded skip press starts the hold without window focus");
@@ -583,6 +713,10 @@ internal static class GuideWindowTests
             // `close-visible-guide foreground=<game>`），所以钩子判定归属后把这一下转交过来，
             // 协调器按同一套规则执行一次。窗口自己收不到键盘时这就是唯一生效的通路。
             await UntilAsync(() => window.IsPictureAvailable, "the first page is decoded again after paging");
+            f.Core.Emit(new { type = "markerGuidePictureKey", key = GuidePictureKeys.Enter, profileId = "local",
+                stateId = 8, pointId = A.PointId, selectionGeneration = f.Session.Generation - 1, hwnd = Handle(window).ToInt64() });
+            await SettleAsync();
+            Check(!window.IsGamepadImageOpen, "a delayed Enter cannot reopen a gallery for a previous registration");
             f.Core.Emit(new { type = "markerGuidePictureKey", key = GuidePictureKeys.Enter, profileId = "local" });
             await UntilAsync(() => window.ImageWindow is { IsPictureVisible: true },
                 "the forwarded Enter opens the same enlarged picture");

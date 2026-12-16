@@ -23,6 +23,30 @@ if (args.FirstOrDefault() == "worker")
     await Task.Delay(Timeout.Infinite);
     return 0;
 }
+if (args.FirstOrDefault() == "handoff-parent")
+{
+    Console.ReadLine();
+    return int.Parse(args[1]);
+}
+if (args.FirstOrDefault() == "handoff-observer")
+{
+    using var parent = Process.GetProcessById(int.Parse(args[1]));
+    Console.WriteLine(await LauncherMigration.WaitForHandoffAsync(parent) ? "restart" : "stop");
+    return 0;
+}
+if (args.FirstOrDefault() == "migration-worker")
+{
+    var keys = JsonSerializer.Deserialize<TrustedUpdateKeys>(File.ReadAllText(args[2]), UpdateJson.Options)!;
+    var store = new ProgramUpdateStore(args[1], keys.Keys, "", true);
+    using var parent = Process.GetProcessById(int.Parse(Environment.GetEnvironmentVariable("IMAO_LAUNCH_PARENT")!));
+    if (await LauncherMigration.WaitForHandoffAsync(parent))
+    {
+        await LauncherMigration.PromoteAsync(store, args[3]);
+        File.WriteAllText(Path.Combine(args[1], "migrated"), "ok");
+    }
+    else File.WriteAllText(Path.Combine(args[1], "cancelled"), "ok");
+    return 0;
+}
 if (args.FirstOrDefault() == "launcher")
 {
     var registry = JsonSerializer.Deserialize<TrustedUpdateKeys>(File.ReadAllText(args[2]), UpdateJson.Options)!;
@@ -33,7 +57,7 @@ if (args.FirstOrDefault() == "launcher")
     await new ProgramLauncher(store, path =>
     {
         var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
-        foreach (var value in new[] { typeof(Program).Assembly.Location, "child", path, args[3] }) start.ArgumentList.Add(value);
+        foreach (var value in new[] { typeof(Program).Assembly.Location, "child", path, args[3], args[2] }) start.ArgumentList.Add(value);
         return start;
     }).RunAsync();
     return 0;
@@ -41,6 +65,11 @@ if (args.FirstOrDefault() == "launcher")
 if (args.FirstOrDefault() == "resumed-shell")
 {
     using var lease = ProgramLauncher.AcquireChildLease(args[1]);
+    if (args.ElementAtOrDefault(2) == "language-handoff")
+    {
+        UiLanguage.Initialize(true, message => throw new Exception(message), Path.Combine(args[1], "language.txt"));
+        File.AppendAllText(Path.Combine(args[1], "languages.log"), $"resume {UiLanguage.Session} {UiLanguage.Preference}\n");
+    }
     File.WriteAllText(Path.Combine(args[1], "resumed.pid"), Environment.ProcessId.ToString());
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
     while (!File.Exists(Path.Combine(args[1], "exit-resumed"))) await Task.Delay(50, deadline.Token);
@@ -49,6 +78,10 @@ if (args.FirstOrDefault() == "resumed-shell")
 if (args.FirstOrDefault() == "child")
 {
     var directory = args[1]; var mode = args[2];
+    using var migration = mode.StartsWith("legacy-") ? LauncherMigration.StartWorker(new ProcessStartInfo(Environment.ProcessPath!)
+    {
+        ArgumentList = { typeof(Program).Assembly.Location, "migration-worker", ProgramUpdateStore.FindInstallRoot(directory), args[3], Directory.GetParent(directory)!.Name }
+    }) : null;
     File.AppendAllText(Path.Combine(ProgramUpdateStore.FindInstallRoot(directory), "child-trace.log"), "Child started: " + mode + "\n");
     using var lease = ProgramLauncher.AcquireChildLease(ProgramUpdateStore.FindInstallRoot(directory));
     if (mode == "crash") return 17;
@@ -63,12 +96,26 @@ if (args.FirstOrDefault() == "child")
     if (mode == "hang") { await Task.Delay(TimeSpan.FromMinutes(2)); return 0; }
     var build = JsonSerializer.Deserialize<BuildInfo>(File.ReadAllText(Path.Combine(directory, "build-info.json")), UpdateJson.Options)!;
     await ProgramLaunchSession.ReportHealthyAsync(mode == "wrong-version" ? "2000.1.1.1" : build.AppVersion, "fixture-snapshot");
-    if (mode == "handoff")
+    if (migration != null)
+    {
+        await migration.WaitForReadyAsync(default);
+        if (mode == "legacy-handoff") migration.RequestRestart();
+    }
+    if (mode is "language-handoff" or "language-restart")
+    {
+        var root = ProgramUpdateStore.FindInstallRoot(directory);
+        var preference = Path.Combine(root, "language.txt");
+        UiLanguage.Initialize(false, message => throw new Exception(message), preference);
+        File.AppendAllText(Path.Combine(root, "languages.log"), $"start {UiLanguage.Session}\n");
+        if (mode == "language-handoff") UiLanguage.Save("en-US", preference);
+    }
+    if (mode is "handoff" or "language-handoff")
     {
         var root = ProgramUpdateStore.FindInstallRoot(directory);
         if (Environment.GetEnvironmentVariable("IMAO_LAUNCH_SESSION_LEASE") != Path.Combine(root, "ProgramUpdates", "running.lock")) return 25;
         var next = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
         foreach (var value in new[] { typeof(Program).Assembly.Location, "resumed-shell", root }) next.ArgumentList.Add(value);
+        if (mode == "language-handoff") next.ArgumentList.Add(mode);
         using var child = Process.Start(next)!;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (!File.Exists(Path.Combine(root, "resumed.pid"))) await Task.Delay(50, deadline.Token);
@@ -283,6 +330,27 @@ bool MakeJunction(string linkPath, string targetPath)
 }
 
 await Test("legacy release-page catalogs remain valid", () => { UpdateSignature.ValidateCatalog(catalog with { App = catalog.App with { Package = null } }); return Task.CompletedTask; });
+await Test("English update messages preserve activation and rollback behavior", async () =>
+{
+    var original = UiLanguage.English ? "en-US" : "zh-CN";
+    try
+    {
+        UiLanguage.Apply("en-US");
+        var store = Store();
+        await store.PrepareAsync(envelope, Download);
+        Assert(store.ReadState().Notice.Contains("restart", StringComparison.OrdinalIgnoreCase));
+        var trial = await store.BeginLaunchAsync();
+        UiLanguage.Apply("zh-CN"); // The installed protocol-1 launcher commits a Chinese notice.
+        await store.ConfirmHealthyAsync(trial.Id);
+        UiLanguage.Apply("en-US");
+        Assert(store.ReadState().Notice.Contains("complete", StringComparison.OrdinalIgnoreCase));
+        await store.QueueRollbackAsync();
+        Assert(store.ReadState().Notice.Contains("rollback", StringComparison.OrdinalIgnoreCase));
+        var error = await Capture(() => store.QueueRollbackAsync());
+        Assert(error?.Message.Contains("rollback", StringComparison.OrdinalIgnoreCase) == true);
+    }
+    finally { UiLanguage.Apply(original); }
+});
 await Test("production verification rejects test-signed program", () => Reject(() => { UpdateSignature.Verify(envelope, [key]); return Task.CompletedTask; }));
 await Test("program payload signature tampering rejected before network", async () =>
 {
@@ -442,6 +510,93 @@ UpdateCatalog ShardCatalog(BuildInfo build, string tag, ProgramPackage pkg, long
 /// that recognises only the canonical host hands the mirror a zip and the check fails parsing it as JSON.
 /// </summary>
 bool IsManifestUrl(string url) => url == UpdateService.StableUri.AbsoluteUri || UpdateService.ManifestMirrors.Any(mirror => mirror.AbsoluteUri == url);
+async Task<ProgramUpdateStore> LegacyInstall()
+{
+    var store = Store();
+    File.WriteAllText(Path.Combine(store.InstallRoot, "IMao-Launcher.exe"), "legacy");
+    File.WriteAllText(Path.Combine(store.InstallRoot, "launcher-build-info.json"), "legacy receipt");
+    var tree = ShardTree(shardBuild1, "migration");
+    tree["launcher-build-info.json"] = JsonSerializer.SerializeToUtf8Bytes(new { appVersion = shardBuild1.AppVersion,
+        sourceCommit = shardBuild1.SourceCommit, launcherSha256 = Convert.ToHexString(SHA256.HashData(tree["IMao-Launcher.exe"])) });
+    var (pkg, served, _) = ShardPackage(shardBuild1, "migration", tree);
+    await store.PrepareAsync(Sign(ShardCatalog(shardBuild1, "migration", pkg, 10)), Serve(served, []));
+    return store;
+}
+await Test("only a committed signed launcher can replace a legacy entry, never beside an active lease or rollback", async () =>
+{
+    var store = await LegacyInstall();
+    var trial = await store.BeginLaunchAsync();
+    await Reject(() => LauncherMigration.PromoteAsync(store, trial.Id));
+    await store.ConfirmHealthyAsync(trial.Id);
+    foreach (var name in new[] { "launcher.lock", "running.lock" })
+    using (File.Open(Path.Combine(store.Root, name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        await Reject(() => LauncherMigration.PromoteAsync(store, trial.Id));
+    var staged = Path.Combine(store.AppDirectory(trial.Id), "IMao-Launcher.exe");
+    var bytes = File.ReadAllBytes(staged);
+    File.AppendAllText(staged, "changed");
+    await Reject(() => LauncherMigration.PromoteAsync(store, trial.Id));
+    await Reject(async () => { using var invalid = await LauncherMigration.OpenVerifiedAsync(store, trial.Id, default); });
+    File.WriteAllBytes(staged, bytes);
+    if (OperatingSystem.IsWindows())
+    {
+        using var locked = File.OpenRead(Path.Combine(store.InstallRoot, "IMao-Launcher.exe"));
+        var error = await Capture(() => LauncherMigration.PromoteAsync(store, trial.Id));
+        Assert(error is IOException or UnauthorizedAccessException, "a locked legacy entry must prevent replacement");
+        Assert(File.ReadAllText(Path.Combine(store.InstallRoot, "launcher-build-info.json")) == "legacy receipt");
+    }
+    await store.QueueRollbackAsync();
+    await Reject(() => LauncherMigration.PromoteAsync(store, trial.Id));
+    Assert(File.ReadAllText(Path.Combine(store.InstallRoot, "IMao-Launcher.exe")) == "legacy");
+    Assert(File.ReadAllText(Path.Combine(store.InstallRoot, "launcher-build-info.json")) == "legacy receipt");
+});
+if (OperatingSystem.IsWindows())
+foreach (var exitCode in new[] { 0, 17 })
+await Test($"handoff checks an already exited legacy parent with exit code {exitCode}", async () =>
+{
+    static Process StartPeer(string mode, int value) => Process.Start(new ProcessStartInfo(Environment.ProcessPath!)
+    {
+        UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+        ArgumentList = { typeof(Program).Assembly.Location, mode, value.ToString() }
+    })!;
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    using var parent = StartPeer("handoff-parent", exitCode);
+    using var observer = StartPeer("handoff-observer", parent.Id);
+    Assert(await observer.StandardOutput.ReadLineAsync(deadline.Token) == "ready");
+    // The harness must not keep the old process alive for the observer. Simulate a
+    // descheduled helper reading the restart message after the original launcher is gone.
+    parent.StandardInput.Close();
+    await parent.WaitForExitAsync(deadline.Token);
+    Assert(parent.ExitCode == exitCode);
+    parent.Close();
+    observer.StandardInput.WriteLine("restart");
+    observer.StandardInput.Close();
+    var decision = await observer.StandardOutput.ReadLineAsync(deadline.Token);
+    await observer.WaitForExitAsync(deadline.Token);
+    Assert(observer.ExitCode == 0 && decision == (exitCode == 0 ? "restart" : "stop"));
+});
+if (OperatingSystem.IsWindows())
+foreach (var mode in new[] { "legacy-handoff", "legacy-close" })
+await Test("migration survives old kill-on-close job and respects the explicit close decision " + mode, async () =>
+{
+    var store = await LegacyInstall();
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+    var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+    foreach (var value in new[] { typeof(Program).Assembly.Location, "launcher", store.InstallRoot, publicKeysPath, mode }) start.ArgumentList.Add(value);
+    using var parent = Process.Start(start)!;
+    await parent.WaitForExitAsync(deadline.Token);
+    Assert(parent.ExitCode == 0);
+    var migrated = mode == "legacy-handoff";
+    while (!File.Exists(Path.Combine(store.InstallRoot, migrated ? "migrated" : "cancelled"))) await Task.Delay(50, deadline.Token);
+    Assert(File.ReadAllText(Path.Combine(store.InstallRoot, "IMao-Launcher.exe")) == (migrated ? "launcher:migration" : "legacy"));
+    if (migrated)
+    {
+        Assert(File.ReadAllText(Path.Combine(store.Root, "IMao-Launcher.exe.previous")) == "legacy");
+        Assert(File.ReadAllText(Path.Combine(store.InstallRoot, "launcher-build-info.json")) ==
+               File.ReadAllText(Path.Combine(store.AppDirectory(store.ReadState().Current), "launcher-build-info.json")));
+    }
+    await store.QueueRollbackAsync();
+    Assert((await store.BeginLaunchAsync()).Id == "", "manual rollback still works");
+});
 await Test("shard release downloads every shard once and assembles a verified program", async () =>
 {
     var store = Store(); var tree = ShardTree(shardBuild1, "v1");
@@ -742,6 +897,25 @@ await Test("candidate activation without confirmation recovers original once", a
     var first = await store.BeginLaunchAsync(); Assert(first.Trial && store.ReadState().Current == "");
     var recovered = await store.BeginLaunchAsync(); Assert(!recovered.Trial && recovered.Id == "" && store.ReadState().Pending is null);
     Assert((await store.BeginLaunchAsync()).Id == "");
+});
+await Test("language restart reopens the same version once without staging an update", async () =>
+{
+    var store = Store();
+    await Reject(() => store.RequestRestartAsync());
+    await store.RequestLanguageRestartAsync();
+    Assert(store.ReadState().Restart && store.ReadState().Pending is null);
+    var launch = await store.BeginLaunchAsync();
+    Assert(!launch.Trial && launch.Id == "" && !store.ReadState().Restart);
+    await store.PrepareAsync(envelope, Download);
+    var pending = store.ReadState().Pending;
+    await Reject(() => store.RequestLanguageRestartAsync());
+    Assert(!store.ReadState().Restart && store.ReadState().Pending == pending);
+    var trial = await store.BeginLaunchAsync();
+    await Reject(() => store.RequestLanguageRestartAsync());
+    await store.ConfirmHealthyAsync(trial.Id);
+    await store.RequestLanguageRestartAsync();
+    var restarted = await store.BeginLaunchAsync();
+    Assert(!restarted.Trial && restarted.Id == trial.Id && !store.ReadState().Restart);
 });
 await Test("health confirmation commits; explicit rollback switches whole version", async () =>
 {
@@ -1178,6 +1352,38 @@ await Test("background keeps the launcher job and install lease across shell rep
     await Reject(() => new ProgramLauncher(store, path => Child(path)).RunAsync());
     File.WriteAllText(Path.Combine(store.InstallRoot, "exit-resumed"), "exit");
     await running.WaitAsync(deadline.Token);
+});
+if (OperatingSystem.IsWindows())
+await Test("a parked session keeps Chinese until a single restart applies English", async () =>
+{
+    var store = Store();
+    var preference = Path.Combine(store.InstallRoot, "language.txt");
+    var trace = Path.Combine(store.InstallRoot, "languages.log");
+    var release = Path.Combine(store.InstallRoot, "exit-resumed");
+    File.WriteAllText(preference, "zh-CN");
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    int starts = 0;
+    var running = new ProgramLauncher(store, path =>
+    {
+        var child = Child(path, ++starts == 1 ? "language-handoff" : "language-restart");
+        child.Environment[UiLanguage.SessionVariable] = "zh-CN";
+        return child;
+    }, TimeSpan.FromSeconds(10)).RunAsync(deadline.Token);
+    try
+    {
+        while (!File.Exists(Path.Combine(store.InstallRoot, "first.pid")))
+        {
+            if (running.IsCompleted) { await running; throw new Exception("Shell exited before language handoff"); }
+            await Task.Delay(50, deadline.Token);
+        }
+        await store.RequestLanguageRestartAsync();
+        await Task.Delay(600, deadline.Token);
+        Assert(!running.IsCompleted && starts == 1 && File.ReadAllText(trace) == "start zh-CN\nresume zh-CN en-US\n");
+    }
+    finally { File.WriteAllText(release, "exit"); }
+    await running.WaitAsync(deadline.Token);
+    Assert(starts == 2 && File.ReadAllText(trace).EndsWith("start en-US\n") &&
+        UiLanguage.Read(preference) == "en-US" && !store.ReadState().Restart && store.ReadState().Pending is null);
 });
 await Test("user-requested restart waits for old app exit before activating", async () =>
 {

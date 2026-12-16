@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Contracts.Services;
 using IMao_WinUI.Helpers;
 using IMao_WinUI.Models;
@@ -98,10 +99,10 @@ public sealed partial class SettingsPage : Page
         restoringUpdates = true;
         try
         {
-            UpdateVersions.Text = $"程序 {updates.ProgramVersion}  ·  地图资源 {updates.ResourceVersion}";
+            UpdateVersions.Text = UiText.Format($"程序 {updates.ProgramVersion}  ·  地图资源 {updates.ResourceVersion}");
             // One line, not two: a source that starts being named after the first check would otherwise make the
             // card grow a row the moment it has something to say.
-            UpdateLastChecked.Text = $"上次检查：{updates.LastCheckedText}"
+            UpdateLastChecked.Text = UiText.Format($"上次检查：{updates.LastCheckedText}")
                 + (updates.UpdateSourceText.Length > 0 ? "　·　" + updates.UpdateSourceText : "");
             AutomaticUpdateCheck.IsOn = updates.AutoCheckEnabled;
             CheckUpdatesButton.IsEnabled = ImportResourcesButton.IsEnabled = !updates.Busy;
@@ -115,7 +116,7 @@ public sealed partial class SettingsPage : Page
             // Disabled rather than turned into "打开程序下载页": under the mirror source the release page is an
             // address the player chose this source to avoid, so a missing CDK has to be named, not routed around.
             ToolTipService.SetToolTip(DownloadProgramButton, updates.ProgramDownloadBlocked
-                ? "Mirror酱 下载需要 CDK：请在下面填写，或把下载源改成 GitHub。"
+                ? UiText.Get("Mirror酱 下载需要 CDK：请在下面填写，或把下载源改成 GitHub。")
                 : null);
             // Only ever shown for the one state it resolves: the mirror answered with a version the signed
             // catalog has already moved past, so there is nothing to download from where the player is.
@@ -132,16 +133,16 @@ public sealed partial class SettingsPage : Page
             // "下载来源" and "正在进行" are written here rather than in the view model so both cards that draw a
             // bar keep the same wording, and the source row collapses entirely when the operation has no
             // transport to name (installing map resources, for instance).
-            var sourceLine = updates.Busy && updates.ProgressSource.Length > 0 ? "下载来源：" + updates.ProgressSource : "";
+            var sourceLine = updates.Busy && updates.ProgressSource.Length > 0 ? UiText.Get("下载来源：") + updates.ProgressSource : "";
             ResourceUpdateSource.Text = sourceLine;
             ResourceUpdateSource.Visibility = sourceLine.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            var stageLine = updates.ProgressText.Length > 0 ? "正在进行：" + updates.ProgressText : "";
+            var stageLine = updates.ProgressText.Length > 0 ? UiText.Get("正在进行：") + updates.ProgressText : "";
             ResourceUpdateProgressText.Text = stageLine;
             ResourceUpdateProgressText.Visibility = stageLine.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             ResourceUpdateNotes.Text = updates.Notes;
             ResourceUpdateNotes.Visibility = string.IsNullOrEmpty(updates.Notes) ? Visibility.Collapsed : Visibility.Visible;
             ResourceUpdateMessage.Severity = updates.Failed ? InfoBarSeverity.Warning : updates.HasPending ? InfoBarSeverity.Success : InfoBarSeverity.Informational;
-            ResourceUpdateMessage.Message = updates.ProgramPending && !updates.Failed ? "程序更新已准备完成，可点击“退出并更新”，也可稍后重新打开。" : updates.HasPending && !updates.Failed ? "资源已准备完成，退出并重新打开软件后生效。" : updates.Message;
+            ResourceUpdateMessage.Message = updates.ProgramPending && !updates.Failed ? UiText.Get("程序更新已准备完成，可点击“退出并更新”，也可稍后重新打开。") : updates.HasPending && !updates.Failed ? UiText.Get("资源已准备完成，退出并重新打开软件后生效。") : updates.Message;
             RenderMirrorChyan();
             RenderDownloadSource();
             RenderConnectivity();
@@ -167,7 +168,7 @@ public sealed partial class SettingsPage : Page
             RegionHint.Visibility = Visibility.Collapsed;
             RegionMessage.IsOpen = true;
             RegionMessage.Severity = InfoBarSeverity.Error;
-            RegionMessage.Message = "区域列表渲染失败：" + error.Message;
+            RegionMessage.Message = UiText.Get("区域列表渲染失败：") + error.Message;
         }
     }
 
@@ -253,13 +254,13 @@ public sealed partial class SettingsPage : Page
             var status = coreHost.Status;
             RegionCoreState.Text = status.ResourcesReady
                 ? ""
-                : $"核心：{status.DisplayState}（{status.Message}）";
+                : UiText.Format($"核心：{status.DisplayState}（{status.Message}）");
             RegionCoreState.Visibility = string.IsNullOrEmpty(RegionCoreState.Text) ? Visibility.Collapsed : Visibility.Visible;
             if (entries.Count == 0)
             {
                 ClearRegionRows();
                 RegionSummary.Text = "";
-                RegionHint.Text = "没有找到任何区域地图资源。请点「检查更新」或重新安装程序。";
+                RegionHint.Text = UiText.Get("没有找到任何区域地图资源。请点「检查更新」或重新安装程序。");
                 RegionHint.Visibility = Visibility.Visible;
                 RenderRegionProgress();
                 return;
@@ -270,11 +271,11 @@ public sealed partial class SettingsPage : Page
             long downloaded = entries.Where(entry => entry.State == RegionState.Downloaded).Sum(entry => entry.Size);
             var missing = entries.Where(entry => entry.State == RegionState.NotInstalled).ToList();
             long pending = missing.Where(entry => entry.Selected).Sum(entry => entry.Size);
-            RegionSummary.Text = $"已启用 {enabled} / {entries.Count} 个区域  ·  本机副本共 {FormatBytes(local)}"
-                + (downloaded > 0 ? $"（其中下载来的 {FormatBytes(downloaded)}）" : "")
-                + (pending > 0 ? $"  ·  已启用但尚未安装的 {FormatBytes(pending)}，点行尾「下载」即可获取" : "");
-            RegionHint.Text = "「停用」只停止加载该区域，文件保留，重新启用立刻生效；「删除」会把本机副本从磁盘上删掉、腾出空间，之后点「下载」可以再取回。"
-                + (missing.Count > 0 ? " 未安装的区域行尾是「下载」。" : "");
+            RegionSummary.Text = UiText.Format($"已启用 {enabled} / {entries.Count} 个区域  ·  本机副本共 {FormatBytes(local)}")
+                + (downloaded > 0 ? UiText.Format($"（其中下载来的 {FormatBytes(downloaded)}）") : "")
+                + (pending > 0 ? UiText.Format($"  ·  已启用但尚未安装的 {FormatBytes(pending)}，点行尾「下载」即可获取") : "");
+            RegionHint.Text = UiText.Get("「停用」只停止加载该区域，文件保留，重新启用立刻生效；「删除」会把本机副本从磁盘上删掉、腾出空间，之后点「下载」可以再取回。")
+                + (missing.Count > 0 ? UiText.Get(" 未安装的区域行尾是「下载」。") : "");
             RegionHint.Visibility = Visibility.Visible;
 
             // A row is only built once. Rows are reused for as long as the same regions are listed; a region
@@ -288,7 +289,7 @@ public sealed partial class SettingsPage : Page
             foreach (var entry in entries)
             {
                 var row = regionRows[entry.PackageId];
-                row.Name.Text = entry.Name;
+                row.Name.Text = GameText.Display(entry.Name);
                 row.Detail.Text = DescribeRegion(entry);
                 // A switch the player just moved keeps its position until the operation it started reports
                 // back; otherwise the first progress tick would visibly snap it back to the old value.
@@ -308,8 +309,8 @@ public sealed partial class SettingsPage : Page
             foreach (var (country, group) in regionGroups)
             {
                 var totals = groups.GetValueOrDefault(country);
-                group.Summary.Text = totals.Total == 0 ? "" : $"已启用 {totals.Enabled} / {totals.Total}"
-                    + (totals.Local > 0 ? $"  ·  本机 {FormatBytes(totals.Local)}" : "");
+                group.Summary.Text = totals.Total == 0 ? "" : UiText.Format($"已启用 {totals.Enabled} / {totals.Total}")
+                    + (totals.Local > 0 ? UiText.Format($"  ·  本机 {FormatBytes(totals.Local)}") : "");
             }
             RenderRegionProgress();
         }
@@ -336,13 +337,13 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    private static string RegionGroupKey(RegionEntry entry) => entry.Country.Length > 0 ? entry.Country : "其他区域";
+    private static string RegionGroupKey(RegionEntry entry) => entry.Country.Length > 0 ? entry.Country : UiText.Get("其他区域");
     private static string RegionRowKey(RegionEntry entry) => RegionGroupKey(entry) + "\u001f" + entry.PackageId;
 
     /// <summary>One country's group: a header that stays readable while collapsed, and the rows beneath it.</summary>
     private RegionGroup BuildRegionGroup(string country)
     {
-        var name = new TextBlock { Text = country, VerticalAlignment = VerticalAlignment.Center,
+        var name = new TextBlock { Text = GameText.Display(UiText.Get(country)), VerticalAlignment = VerticalAlignment.Center,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
         var summary = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
         if (Application.Current.Resources.TryGetValue("IMaoSecondaryTextStyle", out var style) && style is Style textStyle)
@@ -368,7 +369,7 @@ public sealed partial class SettingsPage : Page
 
     private Grid BuildRegionRow(RegionEntry entry)
     {
-        var label = new TextBlock { Text = entry.Name, VerticalAlignment = VerticalAlignment.Center };
+        var label = new TextBlock { Text = GameText.Display(entry.Name), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
         var detail = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
         if (Application.Current.Resources.TryGetValue("IMaoSecondaryTextStyle", out var style) && style is Style textStyle)
             detail.Style = textStyle;
@@ -378,8 +379,8 @@ public sealed partial class SettingsPage : Page
         var toggle = new ToggleSwitch
         {
             IsOn = entry.Selected,
-            OnContent = "已启用",
-            OffContent = "已停用",
+            OnContent = UiText.Get("已启用"),
+            OffContent = UiText.Get("已停用"),
             Tag = entry.PackageId,
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -416,15 +417,15 @@ public sealed partial class SettingsPage : Page
         bool missing = entry.State == RegionState.NotInstalled;
         bool delete = entry.State is RegionState.Bundled or RegionState.Downloaded;
         action.Visibility = missing || delete ? Visibility.Visible : Visibility.Collapsed;
-        action.Content = missing ? "下载" : "删除";
+        action.Content = missing ? UiText.Get("下载") : UiText.Get("删除");
         action.IsEnabled = !updates.Busy && (missing ? entry.Downloadable : entry.Deletable);
         ToolTipService.SetToolTip(action, missing
             ? entry.Downloadable
-                ? $"下载该区域（约 {FormatBytes(entry.Size)}）并启用它，退出并重新打开软件后生效。"
-                : "先点上方「检查更新」，确认能从更新渠道获取这个区域之后即可下载。"
+                ? UiText.Format($"下载该区域（约 {FormatBytes(entry.Size)}）并启用它，退出并重新打开软件后生效。")
+                : UiText.Get("先点上方「检查更新」，确认能从更新渠道获取这个区域之后即可下载。")
             : entry.Deletable
-                ? $"从磁盘上删除本机副本，腾出 {FormatBytes(entry.Size)}。之后可以再点「下载」取回。"
-                : "这个区域本机没有副本。");
+                ? UiText.Format($"从磁盘上删除本机副本，腾出 {FormatBytes(entry.Size)}。之后可以再点「下载」取回。")
+                : UiText.Get("这个区域本机没有副本。"));
     }
 
     private void ClearRegionRows()
@@ -442,7 +443,7 @@ public sealed partial class SettingsPage : Page
         // shows the bar as working rather than at zero, and the stage line carries the same wording.
         RegionProgress.IsIndeterminate = updates.ProgressIndeterminate;
         RegionProgress.Value = updates.ProgressPercent;
-        var stageLine = updates.ProgressText.Length > 0 ? "正在进行：" + updates.ProgressText : "";
+        var stageLine = updates.ProgressText.Length > 0 ? UiText.Get("正在进行：") + updates.ProgressText : "";
         RegionProgressText.Text = stageLine;
         RegionProgressText.Visibility = stageLine.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         RegionMessage.IsOpen = updates.Failed;
@@ -457,15 +458,15 @@ public sealed partial class SettingsPage : Page
     private static string DescribeRegion(RegionEntry entry)
     {
         if (entry.State == RegionState.NotInstalled)
-            return entry.Downloadable ? $"未安装 · 下载约 {FormatBytes(entry.Size)}" : "未安装";
+            return entry.Downloadable ? UiText.Format($"未安装 · 下载约 {FormatBytes(entry.Size)}") : UiText.Get("未安装");
         return $"{StateText(entry.State)} · {FormatBytes(entry.Size)}";
     }
 
     private static string StateText(RegionState state) => state switch
     {
-        RegionState.Bundled => "内置",
-        RegionState.Downloaded => "已下载",
-        _ => "未下载",
+        RegionState.Bundled => UiText.Get("内置"),
+        RegionState.Downloaded => UiText.Get("已下载"),
+        _ => UiText.Get("未下载"),
     };
 
     private static string FormatBytes(long bytes) => bytes >= 1048576
@@ -529,10 +530,10 @@ public sealed partial class SettingsPage : Page
     {
         var dialog = new ContentDialog
         {
-            Title = "下载完整程序包",
+            Title = UiText.Get("下载完整程序包"),
             Content = question,
-            PrimaryButtonText = "继续下载",
-            CloseButtonText = "取消",
+            PrimaryButtonText = UiText.Get("继续下载"),
+            CloseButtonText = UiText.Get("取消"),
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
@@ -589,12 +590,12 @@ public sealed partial class SettingsPage : Page
     {
         var probes = updates.Connectivity;
         RenderProbe(probes.FirstOrDefault(probe => probe.Name == "GitHub"), GitHubSourceChip, GitHubSourceMark, GitHubSourceStatus, !updates.UsesMirror);
-        RenderProbe(probes.FirstOrDefault(probe => probe.Name == "Mirror酱"), MirrorSourceChip, MirrorSourceMark, MirrorSourceStatus, updates.UsesMirror);
+        RenderProbe(probes.FirstOrDefault(probe => probe.Name == UpdateDownloadSourceText.Name(UpdateDownloadSource.MirrorChyan)), MirrorSourceChip, MirrorSourceMark, MirrorSourceStatus, updates.UsesMirror);
         RefreshConnectivityButton.IsEnabled = !updates.ProbingConnectivity;
-        ConnectivitySummary.Text = updates.ProbingConnectivity ? "正在测试两个下载源能不能连上…"
+        ConnectivitySummary.Text = updates.ProbingConnectivity ? UiText.Get("正在测试两个下载源能不能连上…")
             : updates.ConnectivityCheckedAt is { } at
-                ? $"连通性检查：{at:HH:mm:ss}　·　只测试连接，不下载内容"
-                : "点右边的刷新按钮可以测试两个下载源能不能连上，不会下载任何内容。";
+                ? UiText.Format($"连通性检查：{at:HH:mm:ss}　·　只测试连接，不下载内容")
+                : UiText.Get("点右边的刷新按钮可以测试两个下载源能不能连上，不会下载任何内容。");
     }
 
     private void RenderProbe(SourceProbe? probe, Border chip, FontIcon mark, TextBlock status, bool inUse)
@@ -603,23 +604,23 @@ public sealed partial class SettingsPage : Page
         if (probe is null)
         {
             mark.Visibility = Visibility.Collapsed;
-            ApplyChipStatus(status, "未检测", "IMaoSecondaryTextBrush");
-            ToolTipService.SetToolTip(chip, (inUse ? "当前下载源。" : "") + "还没有检测过。");
+            ApplyChipStatus(status, UiText.Get("未检测"), "IMaoSecondaryTextBrush");
+            ToolTipService.SetToolTip(chip, (inUse ? UiText.Get("当前下载源。") : "") + UiText.Get("还没有检测过。"));
             return;
         }
         if (probe.Reachable is not bool reachable)
         {
             mark.Visibility = Visibility.Collapsed;
-            ApplyChipStatus(status, "未填 CDK", "IMaoSecondaryTextBrush");
+            ApplyChipStatus(status, UiText.Get("未填 CDK"), "IMaoSecondaryTextBrush");
         }
         else
         {
             mark.Visibility = Visibility.Visible;
             mark.Glyph = reachable ? "\uE73E" : "\uE711";
             mark.Foreground = ThemedBrush(reachable ? "IMaoSuccessBrush" : "IMaoDangerBrush");
-            ApplyChipStatus(status, reachable ? "可用" : "连不上", reachable ? "IMaoSuccessBrush" : "IMaoDangerBrush");
+            ApplyChipStatus(status, reachable ? UiText.Get("可用") : UiText.Get("连不上"), reachable ? "IMaoSuccessBrush" : "IMaoDangerBrush");
         }
-        ToolTipService.SetToolTip(chip, (inUse ? "当前下载源。" : "") + probe.Detail);
+        ToolTipService.SetToolTip(chip, (inUse ? UiText.Get("当前下载源。") : "") + probe.Detail);
     }
 
     private static void ApplyChipStatus(TextBlock status, string text, string brushKey)
@@ -680,22 +681,22 @@ public sealed partial class SettingsPage : Page
             GamepadEnabled.IsOn = coreHost.Configuration.GamepadEnabled;
             var devices = gamepad.GetDevices();
             GamepadDevice.Items.Clear();
-            GamepadDevice.Items.Add(new ComboBoxItem { Content = "自动选择（优先 XInput，再选择原生 PS）", Tag = "" });
+            GamepadDevice.Items.Add(new ComboBoxItem { Content = UiText.Get("自动选择（优先 XInput，再选择原生 PS）"), Tag = "" });
             for (int index = 0; index < 4; index++)
-                GamepadDevice.Items.Add(new ComboBoxItem { Content = devices.FirstOrDefault(d => d.Handle == index)?.Name ?? $"Xbox / XInput {index + 1}（未连接）", Tag = "" });
+                GamepadDevice.Items.Add(new ComboBoxItem { Content = devices.FirstOrDefault(d => d.Handle == index)?.Name ?? UiText.Format($"Xbox / XInput {index + 1}（未连接）"), Tag = "" });
             foreach (var device in devices.Where(d => d.Handle >= 4))
                 GamepadDevice.Items.Add(new ComboBoxItem { Content = device.Name, Tag = device.Id });
             string selectedId = coreHost.Configuration.GamepadDeviceId;
             if (selectedId.Length > 0 && !devices.Any(d => d.Id == selectedId))
-                GamepadDevice.Items.Add(new ComboBoxItem { Content = "已选择的 PS 手柄（未连接）", Tag = selectedId });
+                GamepadDevice.Items.Add(new ComboBoxItem { Content = UiText.Get("已选择的 PS 手柄（未连接）"), Tag = selectedId });
             GamepadDevice.SelectedIndex = selectedId.Length == 0 ? coreHost.Configuration.GamepadControllerIndex + 1 :
                 Enumerable.Range(5, GamepadDevice.Items.Count - 5).First(i => (string)((ComboBoxItem)GamepadDevice.Items[i]).Tag == selectedId);
             GamepadLayout.SelectedIndex = (int)coreHost.Configuration.GamepadButtonLayout;
-            GamepadInstructions.Text = "大地图：点按 LB 打开地图工具台，RB 打开点位助手。左摇杆或方向键选择，A 确认，B 逐级返回，根层返回游戏。" +
-                "将游戏白色光标圈对准标记后按 RB，圈内点优先列出；A 查看详情，按住 A 0.6 秒完成所选点。重叠多个点时先选一个。" +
-                "选择框选或套索后，左摇杆移动光标，按住 A 拖动，松开 A 完成选择并返回工具栏。\n" +
-                "大世界：先按 LB，再按 B 完成附近点；先按 LB，再按 X 打开附近攻略。全部松开后执行一次；多个完成候选始终先选择，A 只完成所选点。" +
-                "攻略只查当前筛选中的附近未完成点。独立攻略内 LB/RB 翻图，右摇杆滚动，X 放大图片，B 返回游戏聚焦；按住 A 0.6 秒完成当前点，按住 Y 跳过当前目标，LS 切换游戏与攻略聚焦。助手详情 B 返回列表。筛选搜索文字使用键盘。";
+            GamepadInstructions.Text = UiText.Get("大地图：点按 LB 打开地图工具台，RB 打开点位助手。左摇杆或方向键选择，A 确认，B 逐级返回，根层返回游戏。") +
+                UiText.Get("将游戏白色光标圈对准标记后按 RB，圈内点优先列出；A 查看详情，按住 A 0.6 秒完成所选点。重叠多个点时先选一个。") +
+                UiText.Get("选择框选或套索后，左摇杆移动光标，按住 A 拖动，松开 A 完成选择并返回工具栏。\n") +
+                UiText.Get("大世界：先按 LB，再按 B 完成附近点；先按 LB，再按 X 打开附近攻略。全部松开后执行一次；多个完成候选始终先选择，A 只完成所选点。") +
+                UiText.Get("攻略只查当前筛选中的附近未完成点。独立攻略内 LB/RB 翻图，右摇杆滚动，X 放大图片，B 返回游戏聚焦；按住 A 0.6 秒完成当前点，按住 Y 跳过当前目标，LS 切换游戏与攻略聚焦。助手详情 B 返回列表。筛选搜索文字使用键盘。");
             GamepadInstructions.Text = gamepad.FormatButtons(GamepadInstructions.Text);
             displayedGamepadLayout = gamepad.ButtonLayout;
             GamepadStatus.Text = gamepad.StatusMessage;
@@ -730,8 +731,8 @@ public sealed partial class SettingsPage : Page
                 coreHost.Configuration.GamepadControllerIndex == requestedDevice &&
                 coreHost.Configuration.GamepadDeviceId == requestedId && coreHost.Configuration.GamepadButtonLayout == requestedLayout;
             GamepadMessage.Severity = ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
-            GamepadMessage.Message = ok ? "手柄设置已保存。打开游戏大地图后可体验。" :
-                saved ? "设置已保存，核心连接状态请查看概览。" : "手柄设置未能保存：" + coreHost.LastFault;
+            GamepadMessage.Message = ok ? UiText.Get("手柄设置已保存。打开游戏大地图后可体验。") :
+                saved ? UiText.Get("设置已保存，核心连接状态请查看概览。") : UiText.Get("手柄设置未能保存：") + coreHost.LastFault;
             GamepadMessage.IsOpen = true;
         }
         catch (Exception ex)
@@ -756,11 +757,11 @@ public sealed partial class SettingsPage : Page
     private void RenderBindings()
     {
         var configuration = coreHost.Configuration;
-        CurrentBindings.Text = $"已保存的绑定：点位完成 {RuntimeConfiguration.HotkeyName(configuration.NearestCompletionKey)}；" +
-            $"手绘端点 {RuntimeConfiguration.HotkeyName(configuration.ManualRouteKey)}；攻略浮窗开关 {RuntimeConfiguration.HotkeyName(configuration.CurrentTargetGuideKey)}；" +
-            $"攻略内长按跳过 {RuntimeConfiguration.HotkeyName(configuration.GuideSkipKey)}；" +
-            $"攻略上一张 {RuntimeConfiguration.HotkeyName(configuration.GuidePreviousImageKey)}；下一张 {RuntimeConfiguration.HotkeyName(configuration.GuideNextImageKey)}；" +
-            gamepad.FormatButtons($"开始/停止探索 {RuntimeConfiguration.HotkeyName(configuration.ToggleEnabledKey)}（手柄：LB+Start）。");
+        CurrentBindings.Text = UiText.Format($"已保存的绑定：点位完成 {RuntimeConfiguration.HotkeyName(configuration.NearestCompletionKey)}；") +
+            UiText.Format($"手绘端点 {RuntimeConfiguration.HotkeyName(configuration.ManualRouteKey)}；攻略浮窗开关 {RuntimeConfiguration.HotkeyName(configuration.CurrentTargetGuideKey)}；") +
+            UiText.Format($"攻略内长按跳过 {RuntimeConfiguration.HotkeyName(configuration.GuideSkipKey)}；") +
+            UiText.Format($"攻略上一张 {RuntimeConfiguration.HotkeyName(configuration.GuidePreviousImageKey)}；下一张 {RuntimeConfiguration.HotkeyName(configuration.GuideNextImageKey)}；") +
+            gamepad.FormatButtons(UiText.Format($"开始/停止探索 {RuntimeConfiguration.HotkeyName(configuration.ToggleEnabledKey)}（手柄：LB+Start）。"));
 
     }
 
@@ -793,15 +794,15 @@ public sealed partial class SettingsPage : Page
                 guideSkipKey: guideSkip,
                 guidePreviousImageKey: previousImage, guideNextImageKey: nextImage, toggleEnabledKey: toggleEnabled);
             ShortcutMessage.Severity = accepted ? InfoBarSeverity.Success : InfoBarSeverity.Error;
-            ShortcutMessage.Message = accepted ? "快捷键已保存并应用，重启后会恢复。" :
-                (string.IsNullOrWhiteSpace(coreHost.LastFault) ? "快捷键未能应用，请检查核心连接状态。" : coreHost.LastFault);
+            ShortcutMessage.Message = accepted ? UiText.Get("快捷键已保存并应用，重启后会恢复。") :
+                (string.IsNullOrWhiteSpace(coreHost.LastFault) ? UiText.Get("快捷键未能应用，请检查核心连接状态。") : coreHost.LastFault);
             ShortcutMessage.IsOpen = true;
             RestoreBindings();
         }
         catch (Exception exception)
         {
             ShortcutMessage.Severity = InfoBarSeverity.Error;
-            ShortcutMessage.Message = "快捷键保存失败：" + exception.Message;
+            ShortcutMessage.Message = UiText.Get("快捷键保存失败：") + exception.Message;
             ShortcutMessage.IsOpen = true;
         }
         finally { saving = false; SaveShortcuts.IsEnabled = ResetShortcuts.IsEnabled = true; }
@@ -815,7 +816,7 @@ public sealed partial class SettingsPage : Page
         RestoreOverlayScales();
         restoringRuntime = true;
         ComboBox_OcrProfile.SelectedIndex = coreHost.Configuration.OcrProfile;
-        OcrBackendState.Text = coreHost.Status.OcrBackend?.DisplayText ?? "坐标识别：等待初始化";
+        OcrBackendState.Text = coreHost.Status.OcrBackend?.DisplayText ?? UiText.Get("坐标识别：等待初始化");
         var value = coreHost.Configuration;
         ComboBox_CaptureMethod.SelectedIndex = value.CaptureWay;
         ComboBox_CaptureMethod.IsEnabled = !coreHost.Status.IsRunning;
@@ -848,7 +849,7 @@ public sealed partial class SettingsPage : Page
         if (restoringRuntime || !IsLoaded || ComboBox_OcrProfile.SelectedIndex < 0) return;
         bool saved = coreHost.SaveOcrProfile(ComboBox_OcrProfile.SelectedIndex);
         OcrPerformanceMessage.Severity = saved ? InfoBarSeverity.Informational : InfoBarSeverity.Error;
-        OcrPerformanceMessage.Message = saved ? "已保存。请从托盘完全退出并重新打开软件后生效。" : coreHost.LastFault;
+        OcrPerformanceMessage.Message = saved ? UiText.Get("已保存。请从托盘完全退出并重新打开软件后生效。") : coreHost.LastFault;
         OcrPerformanceMessage.IsOpen = true;
         RestoreRuntime();
     }
@@ -861,7 +862,7 @@ public sealed partial class SettingsPage : Page
         {
             bool applied = await update();
             RuntimeMessage.Severity = applied ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
-            RuntimeMessage.Message = applied ? "设置已保存并应用。" : "设置状态：" + coreHost.LastFault;
+            RuntimeMessage.Message = applied ? UiText.Get("设置已保存并应用。") : UiText.Get("设置状态：") + coreHost.LastFault;
             RuntimeMessage.IsOpen = !applied;
         }
         catch (Exception error) { RuntimeMessage.Message = error.Message; RuntimeMessage.Severity = InfoBarSeverity.Error; RuntimeMessage.IsOpen = true; }
@@ -904,7 +905,7 @@ public sealed partial class SettingsPage : Page
         {
             bool applied = await update();
             RangeMessage.Severity = applied ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
-            RangeMessage.Message = applied ? "设置已保存并立即生效。" : "设置未应用：" + coreHost.LastFault;
+            RangeMessage.Message = applied ? UiText.Get("设置已保存并立即生效。") : UiText.Get("设置未应用：") + coreHost.LastFault;
             RangeMessage.IsOpen = !applied;
         }
         catch (Exception error) { RangeMessage.Severity = InfoBarSeverity.Error; RangeMessage.Message = error.Message; RangeMessage.IsOpen = true; }
@@ -940,6 +941,18 @@ public sealed partial class SettingsPage : Page
         IMao_WinUI.Helpers.AppToast.Show(message, severity);
     }
 
+    private void SyncCards_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // Leave room for a profile name, a numeric Kuro ID and the progress count.
+        bool stacked = e.NewSize.Width < 760;
+        if ((Grid.GetRow(CloudSyncCard) == 1) == stacked) return;
+        ((Grid)sender).RowSpacing = stacked ? 16 : 0;
+        Grid.SetColumnSpan(LocalProfilesCard, stacked ? 2 : 1);
+        Grid.SetRow(CloudSyncCard, stacked ? 1 : 0);
+        Grid.SetColumn(CloudSyncCard, stacked ? 0 : 1);
+        Grid.SetColumnSpan(CloudSyncCard, stacked ? 2 : 1);
+    }
+
     private void RefreshLedgerSurfaces()
     {
         RenderLocalAccounts();
@@ -963,14 +976,14 @@ public sealed partial class SettingsPage : Page
             var catalog = coreHost.LedgerCatalog;
             if (catalog is null)
             {
-                AddLocalAccountRow(new TextBlock { Text = "记录本列表不可用。" });
+                AddLocalAccountRow(new TextBlock { Text = UiText.Get("记录本列表不可用。") });
                 return;
             }
             LocalAccountImportButton.Visibility = File.Exists(Path.Combine(UserDataPaths.SavedPoints, "account_1.json"))
                 ? Visibility.Visible : Visibility.Collapsed;
             foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto })
                 LocalAccountGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
-            var headers = new[] { "", "名称", "Kuro ID", "已完成" };
+            var headers = new[] { "", UiText.Get("名称"), "Kuro ID", UiText.Get("已完成") };
             AddLocalAccountRow(headers
                 .Select(text => (FrameworkElement)new TextBlock
                 {
@@ -1019,14 +1032,14 @@ public sealed partial class SettingsPage : Page
         var active = coreHost.ActiveLocalAccount;
         if (active is null)
         {
-            KuroSyncLedger.Text = "没有可用的本地点位记录本。";
+            KuroSyncLedger.Text = UiText.Get("没有可用的本地点位记录本。");
             KuroSyncPreviewButton.IsEnabled = false;
             return;
         }
         if (!active.IsBound)
         {
-            KuroSyncLedger.Text = $"当前记录本：{active.Name}。还没有绑定库街区账号，无法同步；" +
-                "在上面那张表里点“修改”，把浏览器扩展显示的账号填进「绑定库街区账号」。";
+            KuroSyncLedger.Text = UiText.Format($"当前记录本：{active.Name}。还没有绑定库街区账号，无法同步；") +
+                UiText.Get("在本地点位记录本中点“修改”，把浏览器扩展显示的账号填进「绑定库街区账号」。");
             KuroSyncPreviewButton.IsEnabled = false;
             return;
         }
@@ -1034,8 +1047,8 @@ public sealed partial class SettingsPage : Page
         // this machine actually holds that account's credential is said here rather than left
         // to a failed preview that would send the player back to reconnect a working extension.
         var status = kuroSync.DescribeCredential(active.Id);
-        KuroSyncLedger.Text = $"当前记录本：{active.Name}。已绑定库街区账号 {active.KuroAccountId}；" +
-            "预览与应用只作用于这一本记录本。" + status.Message;
+        KuroSyncLedger.Text = UiText.Format($"当前记录本：{active.Name}。已绑定库街区账号 {active.KuroAccountId}；") +
+            UiText.Get("预览与应用只作用于这一本记录本。") + status.Message;
         KuroSyncPreviewButton.IsEnabled = true;
     }
 
@@ -1056,10 +1069,10 @@ public sealed partial class SettingsPage : Page
     {
         var dialog = new ContentDialog
         {
-            Title = "更换库街区账号",
-            Content = "确定要更换该记录本绑定的库街区账号吗？记录本已有的点位数据不会受到影响。",
-            PrimaryButtonText = "更换",
-            CloseButtonText = "取消",
+            Title = UiText.Get("更换库街区账号"),
+            Content = UiText.Get("确定要更换该记录本绑定的库街区账号吗？记录本已有的点位数据不会受到影响。"),
+            PrimaryButtonText = UiText.Get("更换"),
+            CloseButtonText = UiText.Get("取消"),
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot
         };
@@ -1089,9 +1102,9 @@ public sealed partial class SettingsPage : Page
         }
         catch (Exception error)
         {
-            return $"云端基线只重置了 {reset}/{states.Count} 个区域（{error.Message}）；重新点一次“修改”保存即可继续。";
+            return UiText.Format($"云端基线只重置了 {reset}/{states.Count} 个区域（{error.Message}）；重新点一次“修改”保存即可继续。");
         }
-        return $"已重置 {reset} 个区域的云端基线，下次同步会按新账号重新建立。";
+        return UiText.Format($"已重置 {reset} 个区域的云端基线，下次同步会按新账号重新建立。");
     }
 
     /// <summary>Picking a row switches the record book the map shows. Nothing else ever does.</summary>
@@ -1104,7 +1117,7 @@ public sealed partial class SettingsPage : Page
             await coreHost.ExecuteMarkerAsync("markerSelectProfile", new { profileId = id });
             kuroSyncComparison = null;
             RefreshLedgerSurfaces();
-            ShowLocalAccount(InfoBarSeverity.Success, $"已切换到记录本“{coreHost.ActiveLocalAccount?.Name}”，地图从现在起显示它的记录。");
+            ShowLocalAccount(InfoBarSeverity.Success, UiText.Format($"已切换到记录本“{coreHost.ActiveLocalAccount?.Name}”，地图从现在起显示它的记录。"));
         }
         catch (Exception error) { ShowLocalAccount(InfoBarSeverity.Error, error.Message); }
     }
@@ -1113,7 +1126,7 @@ public sealed partial class SettingsPage : Page
     {
         var catalog = coreHost.LedgerCatalog;
         if (catalog is null) return;
-        if (await AskLocalAccountAsync("新增记录本", "", "", "新增") is not { } answer) return;
+        if (await AskLocalAccountAsync(UiText.Get("新增记录本"), "", "", UiText.Get("新增")) is not { } answer) return;
         if (!catalog.TryCreate(answer.Name, answer.Binding, out var created, out string error) || created is null)
         {
             ShowLocalAccount(InfoBarSeverity.Warning, error);
@@ -1124,7 +1137,7 @@ public sealed partial class SettingsPage : Page
         RefreshLedgerSurfaces();
         var createdStatus = created.IsBound ? kuroSync.DescribeCredential(created.Id) : null;
         ShowLocalAccount(createdStatus is { Usable: false } ? InfoBarSeverity.Warning : InfoBarSeverity.Success,
-            $"已新增记录本“{created.Name}”并切换过去；它现在是空的，可以直接开始标记，或导入旧记录。" +
+            UiText.Format($"已新增记录本“{created.Name}”并切换过去；它现在是空的，可以直接开始标记，或导入旧记录。") +
             (createdStatus?.Message ?? ""));
     }
 
@@ -1133,7 +1146,7 @@ public sealed partial class SettingsPage : Page
         var catalog = coreHost.LedgerCatalog;
         var active = catalog?.Active;
         if (catalog is null || active is null) return;
-        if (await AskLocalAccountAsync("修改记录本", active.Name, active.KuroAccountId, "保存") is not { } answer) return;
+        if (await AskLocalAccountAsync(UiText.Get("修改记录本"), active.Name, active.KuroAccountId, UiText.Get("保存")) is not { } answer) return;
         string previousBinding = active.KuroAccountId;
         string nextBinding = answer.Binding;
         // Only a value that can actually be an account is worth confirming: an unusable one is
@@ -1156,20 +1169,20 @@ public sealed partial class SettingsPage : Page
         RefreshLedgerSurfaces();
         var status = kuroSync.DescribeCredential(active.Id);
         ShowLocalAccount(status.Usable ? InfoBarSeverity.Success : InfoBarSeverity.Warning,
-            $"记录本“{answer.Name}”已保存；文件名不变，点位记录和路线都不受影响。" + reset);
+            UiText.Format($"记录本“{answer.Name}”已保存；文件名不变，点位记录和路线都不受影响。") + reset);
     }
 
     /// <summary>One dialog for adding and editing, so the two cannot drift apart.</summary>
     private async Task<(string Name, string Binding)?> AskLocalAccountAsync(string title, string name, string binding, string accept)
     {
-        var nameBox = new TextBox { Header = "名称", Text = name, PlaceholderText = "例如 小号" };
-        var bindingBox = new TextBox { Header = "绑定库街区账号（可留空）", Text = binding, PlaceholderText = "例如 10383865" };
+        var nameBox = new TextBox { Header = UiText.Get("名称"), Text = name, PlaceholderText = UiText.Get("例如 小号") };
+        var bindingBox = new TextBox { Header = UiText.Get("绑定库街区账号（可留空）"), Text = binding, PlaceholderText = UiText.Get("例如 10383865") };
         var content = new StackPanel { Spacing = 12 };
         content.Children.Add(nameBox);
         content.Children.Add(bindingBox);
         content.Children.Add(new TextBlock
         {
-            Text = "填扩展里显示的账号 ID（纯数字）。一个库街区账号最多绑定一个记录本。",
+            Text = UiText.Get("填扩展里显示的账号 ID（纯数字）。一个库街区账号最多绑定一个记录本。"),
             TextWrapping = TextWrapping.Wrap
         });
         var dialog = new ContentDialog
@@ -1177,7 +1190,7 @@ public sealed partial class SettingsPage : Page
             Title = title,
             Content = content,
             PrimaryButtonText = accept,
-            CloseButtonText = "取消",
+            CloseButtonText = UiText.Get("取消"),
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
@@ -1192,11 +1205,11 @@ public sealed partial class SettingsPage : Page
         if (catalog is null || active is null) return;
         var dialog = new ContentDialog
         {
-            Title = "删除记录本",
-            Content = $"记录本“{active.Name}”的点位记录和路线会移到 SavedPoints\\deleted 下保留，随时可以手动找回。" +
-                "库街区凭据属于账号、不跟着记录本走（要删除请用「断开库街区连接」）。地图随后切到另一本记录本。",
-            PrimaryButtonText = "删除",
-            CloseButtonText = "取消",
+            Title = UiText.Get("删除记录本"),
+            Content = UiText.Format($"记录本“{active.Name}”的点位记录和路线会移到 SavedPoints\\deleted 下保留，随时可以手动找回。") +
+                UiText.Get("库街区凭据属于账号、不跟着记录本走（要删除请用「断开库街区连接」）。地图随后切到另一本记录本。"),
+            PrimaryButtonText = UiText.Get("删除"),
+            CloseButtonText = UiText.Get("取消"),
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot
         };
@@ -1207,8 +1220,8 @@ public sealed partial class SettingsPage : Page
         try { await coreHost.ExecuteMarkerAsync("markerSelectProfile", new { profileId = next.Id }); }
         catch (Exception failure) { ShowLocalAccount(InfoBarSeverity.Error, failure.Message); }
         RefreshLedgerSurfaces();
-        string parked = archive.Length > 0 ? archive : "点位记录和路线已移入 SavedPoints\\deleted 保留，随时可以手动找回";
-        ShowLocalAccount(InfoBarSeverity.Success, $"记录本“{active.Name}”已删除：{parked}。当前记录本是“{next.Name}”。");
+        string parked = archive.Length > 0 ? archive : UiText.Get("点位记录和路线已移入 SavedPoints\\deleted 保留，随时可以手动找回");
+        ShowLocalAccount(InfoBarSeverity.Success, UiText.Format($"记录本“{active.Name}”已删除：{parked}。当前记录本是“{next.Name}”。"));
     }
 
     private async void LocalAccountImport_Click(object sender, RoutedEventArgs e)
@@ -1221,10 +1234,10 @@ public sealed partial class SettingsPage : Page
             int Count(string name) => data.TryGetProperty(name, out var value) && value.TryGetInt32(out int count) ? count : 0;
             int imported = Count("imported"), already = Count("alreadyCompleted"), skipped = Count("skipped");
             RefreshLedgerSurfaces();
-            string detail = $"已导入 {imported} 个旧点位到记录本“{active?.Name}”（{already} 个本来就有" +
-                (skipped > 0 ? $"，{skipped} 个没有可用身份被跳过" : "") + "）。";
+            string detail = UiText.Format($"已导入 {imported} 个旧点位到记录本“{active?.Name}”（{already} 个本来就有") +
+                (skipped > 0 ? UiText.Format($"，{skipped} 个没有可用身份被跳过") : "") + "）。";
             ShowLocalAccount(InfoBarSeverity.Success, imported > 0
-                ? detail + (active is { IsBound: true } ? "下次同步会把它们写回库街区。" : "绑定库街区账号后，同步会把它们写回库街区。")
+                ? detail + (active is { IsBound: true } ? UiText.Get("下次同步会把它们写回库街区。") : UiText.Get("绑定库街区账号后，同步会把它们写回库街区。"))
                 : detail);
         }
         catch (Exception error) { ShowLocalAccount(InfoBarSeverity.Error, error.Message); }
@@ -1239,8 +1252,8 @@ public sealed partial class SettingsPage : Page
         {
             string path = catalog.WriteDiagnostics();
             ShowLocalAccount(InfoBarSeverity.Success,
-                $"已导出记录本体检：{path}。它列出每本记录本的点位数、绑定和凭据状态，不含任何凭据本身；" +
-                "遇到“点位好像丢了”这类问题时可以直接发这个文件。");
+                UiText.Format($"已导出记录本体检：{path}。它列出每本记录本的点位数、绑定和凭据状态，不含任何凭据本身；") +
+                UiText.Get("遇到“点位好像丢了”这类问题时可以直接发这个文件。"));
         }
         catch (Exception error) { ShowLocalAccount(InfoBarSeverity.Error, error.Message); }
     }
@@ -1250,7 +1263,7 @@ public sealed partial class SettingsPage : Page
     private async void KuroSyncPreview_Click(object sender, RoutedEventArgs e)
     {
         string profile = CurrentSyncLedger();
-        if (profile.Length == 0) { ShowKuroSync(InfoBarSeverity.Warning, "请先把当前记录本绑定到库街区账号；同步只作用于当前记录本。"); return; }
+        if (profile.Length == 0) { ShowKuroSync(InfoBarSeverity.Warning, UiText.Get("请先把当前记录本绑定到库街区账号；同步只作用于当前记录本。")); return; }
         int stateId = SelectedKuroSyncStateId();
         KuroSyncPreviewButton.IsEnabled = false;
         var progress = CreateSyncProgress();
@@ -1289,8 +1302,8 @@ public sealed partial class SettingsPage : Page
             var result = await kuroSync.ApplyAsync(profile, comparison, progress);
             kuroSyncComparison = null;
             kuroAutoSync.NotifyManualSync();
-            string pushed = result.Pushed > 0 ? $"已推送 {result.Pushed} 个本地标记到库街区、" : "无需推送本地标记、";
-            ShowKuroSync(InfoBarSeverity.Success, $"同步完成：{pushed}从库街区拉取 {result.Fetched} 个；本地还有 {result.PendingLocal} 个待推送。再次点“预览同步”可以查看最新差异。");
+            string pushed = result.Pushed > 0 ? UiText.Format($"已推送 {result.Pushed} 个本地标记到库街区、") : UiText.Get("无需推送本地标记、");
+            ShowKuroSync(InfoBarSeverity.Success, UiText.Format($"同步完成：{pushed}从库街区拉取 {result.Fetched} 个；本地还有 {result.PendingLocal} 个待推送。再次点“预览同步”可以查看最新差异。"));
         }
         catch (Exception error)
         {
@@ -1377,20 +1390,20 @@ public sealed partial class SettingsPage : Page
     private async void KuroSyncDisconnect_Click(object sender, RoutedEventArgs e)
     {
         string profile = CurrentSyncLedger();
-        if (profile.Length == 0) { ShowKuroSync(InfoBarSeverity.Warning, "当前记录本还没有绑定库街区账号。"); return; }
+        if (profile.Length == 0) { ShowKuroSync(InfoBarSeverity.Warning, UiText.Get("当前记录本还没有绑定库街区账号。")); return; }
         var dialog = new ContentDialog
         {
-            Title = "断开库街区连接",
-            Content = $"将删除本机保存的库街区凭据（账号 {coreHost.ActiveLocalAccount?.KuroAccountId}）。" +
-                "本地点位进度、路线和设置都不受影响；断开后要再同步，需要在浏览器扩展里重新连接一次。",
-            PrimaryButtonText = "断开",
-            CloseButtonText = "取消",
+            Title = UiText.Get("断开库街区连接"),
+            Content = UiText.Format($"将删除本机保存的库街区凭据（账号 {coreHost.ActiveLocalAccount?.KuroAccountId}）。") +
+                UiText.Get("本地点位进度、路线和设置都不受影响；断开后要再同步，需要在浏览器扩展里重新连接一次。"),
+            PrimaryButtonText = UiText.Get("断开"),
+            CloseButtonText = UiText.Get("取消"),
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         kuroSync.Disconnect(profile);
-        ShowKuroSync(InfoBarSeverity.Success, $"已删除记录本 {profile} 的本机库街区凭据；本地进度未改动。");
+        ShowKuroSync(InfoBarSeverity.Success, UiText.Format($"已删除记录本 {profile} 的本机库街区凭据；本地进度未改动。"));
         RenderKuroBridgeStatus();
         RefreshLedgerSurfaces();
     }
@@ -1432,7 +1445,7 @@ public sealed partial class SettingsPage : Page
             kuroSyncShowAll = await kuroSettings.ReadSettingAsync<bool?>(KuroSyncShowAllKey) ?? false;
             int saved = await kuroSettings.ReadSettingAsync<int?>(KuroSyncStateKey) ?? 0;
             string error = await LoadKuroSyncStatesAsync(saved);
-            if (error.Length > 0) ShowKuroSync(InfoBarSeverity.Warning, $"暂时无法读取库街区区域列表：{error}");
+            if (error.Length > 0) ShowKuroSync(InfoBarSeverity.Warning, UiText.Format($"暂时无法读取库街区区域列表：{error}"));
             RenderKuroBridgeStatus();
         }
         catch (Exception) { }
@@ -1450,12 +1463,17 @@ public sealed partial class SettingsPage : Page
     /// <summary>The region list comes from the published map states, so it cannot drift from upstream.</summary>
     private async Task<string> LoadKuroSyncStatesAsync(int selectedTag)
     {
-        var items = new List<ComboBoxItem> { new() { Content = "全部区域", Tag = 0 } };
+        var items = new List<ComboBoxItem> { new() { Content = UiText.Get("全部区域"), Tag = 0 } };
         string error = "";
         try
         {
             foreach (var region in await kuroSync.GetStatesAsync())
-                items.Add(new ComboBoxItem { Content = $"{region.Name}（{region.StateId}）", Tag = region.StateId });
+            {
+                string label = UiText.IsEnglish
+                    ? string.Join(", ", region.Name.Split('、', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(GameText.Display))
+                    : region.Name;
+                items.Add(new ComboBoxItem { Content = UiText.IsEnglish ? $"{label} ({region.StateId})" : $"{label}（{region.StateId}）", Tag = region.StateId });
+            }
         }
         catch (Exception exception) { error = exception.Message; }
         KuroSyncState.ItemsSource = items;
@@ -1497,7 +1515,7 @@ public sealed partial class SettingsPage : Page
         var titleLeft = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         titleLeft.Children.Add(new TextBlock
         {
-            Text = "库街区同步预览",
+            Text = UiText.Get("库街区同步预览"),
             FontSize = 18,
             FontWeight = FontWeights.Bold,
             Foreground = textBrush,
@@ -1525,7 +1543,7 @@ public sealed partial class SettingsPage : Page
         Brush badgeDot, badgeBg, badgeBorder, badgeFg;
         if (comparison.ToCancel > 0)
         {
-            badgeText = $"含 {comparison.ToCancel} 项取消变更";
+            badgeText = UiText.Format($"含 {comparison.ToCancel} 项取消变更");
             badgeDot = warningBrush;
             badgeFg = warningBrush;
             badgeBg = accentSoftBrush;
@@ -1533,7 +1551,7 @@ public sealed partial class SettingsPage : Page
         }
         else if (!comparison.NeedsApply)
         {
-            badgeText = "已完全一致";
+            badgeText = UiText.Get("已完全一致");
             badgeDot = successBrush;
             badgeFg = successBrush;
             badgeBg = new SolidColorBrush(Windows.UI.Color.FromArgb(28, 76, 201, 155));
@@ -1541,7 +1559,7 @@ public sealed partial class SettingsPage : Page
         }
         else
         {
-            badgeText = $"待拉取 {comparison.ToFetch} · 待推送 {comparison.ToUpload}";
+            badgeText = UiText.Format($"待拉取 {comparison.ToFetch} · 待推送 {comparison.ToUpload}");
             badgeDot = accentBrush;
             badgeFg = accentBrush;
             badgeBg = accentSoftBrush;
@@ -1588,10 +1606,10 @@ public sealed partial class SettingsPage : Page
 
         var metricsGrid = new Grid { ColumnSpacing = 10 };
         for (int i = 0; i < 4; ++i) metricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var mLocal = BuildMetricCard("本地已完成", comparison.LocalCompleted, textBrush);
-        var mCloud = BuildMetricCard("库街区已完成", comparison.CloudCompleted, textBrush);
-        var mPush = BuildMetricCard("待推送", comparison.ToUpload, comparison.ToUpload > 0 ? accentBrush : mutedBrush);
-        var mPull = BuildMetricCard("待拉取", comparison.ToFetch, comparison.ToFetch > 0 ? cyanBrush : mutedBrush);
+        var mLocal = BuildMetricCard(UiText.Get("本地已完成"), comparison.LocalCompleted, textBrush);
+        var mCloud = BuildMetricCard(UiText.Get("库街区已完成"), comparison.CloudCompleted, textBrush);
+        var mPush = BuildMetricCard(UiText.Get("待推送"), comparison.ToUpload, comparison.ToUpload > 0 ? accentBrush : mutedBrush);
+        var mPull = BuildMetricCard(UiText.Get("待拉取"), comparison.ToFetch, comparison.ToFetch > 0 ? cyanBrush : mutedBrush);
         Grid.SetColumn(mLocal, 0);
         Grid.SetColumn(mCloud, 1);
         Grid.SetColumn(mPush, 2);
@@ -1607,8 +1625,8 @@ public sealed partial class SettingsPage : Page
         {
             bool isCancel = comparison.ToCancel > 0;
             string noticeText = isCancel
-                ? $"注意：有 {comparison.ToCancel} 个本地已完成点在库街区已被取消，点击「应用同步」将同步取消；若不想取消请先关闭弹窗。"
-                : "库街区当前没有已完成点位，并非出错。" + (comparison.LocalCompleted > 0 ? "点击「应用同步」可将本地完成点推送到库街区。" : "");
+                ? UiText.Format($"注意：有 {comparison.ToCancel} 个本地已完成点在库街区已被取消，点击「应用同步」将同步取消；若不想取消请先关闭弹窗。")
+                : UiText.Get("库街区当前没有已完成点位，并非出错。") + (comparison.LocalCompleted > 0 ? UiText.Get("点击「应用同步」可将本地完成点推送到库街区。") : "");
             noticeBanner = new Border
             {
                 Background = isCancel ? new SolidColorBrush(Windows.UI.Color.FromArgb(26, 238, 107, 107)) : accentSoftBrush,
@@ -1648,15 +1666,15 @@ public sealed partial class SettingsPage : Page
         toolbarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var tableHeading = new TextBlock
         {
-            Text = "区域明细",
+            Text = UiText.Get("区域明细"),
             FontSize = 13,
             FontWeight = FontWeights.SemiBold,
             Foreground = textBrush,
             VerticalAlignment = VerticalAlignment.Center
         };
         var switchStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, VerticalAlignment = VerticalAlignment.Center };
-        switchStrip.Children.Add(BuildInlineSwitch("显示已同步数", showSyncedToggle));
-        switchStrip.Children.Add(BuildInlineSwitch("显示无差异区域", showAllToggle));
+        switchStrip.Children.Add(BuildInlineSwitch(UiText.Get("显示已同步数"), showSyncedToggle));
+        switchStrip.Children.Add(BuildInlineSwitch(UiText.Get("显示无差异区域"), showAllToggle));
         Grid.SetColumn(tableHeading, 0);
         Grid.SetColumn(switchStrip, 1);
         toolbarGrid.Children.Add(tableHeading);
@@ -1666,7 +1684,7 @@ public sealed partial class SettingsPage : Page
         var tableGrid = new Grid { ColumnSpacing = 18, RowSpacing = 0 };
         var emptyHint = new TextBlock
         {
-            Text = "所有区域点位进度均已一致，无需同步。如需查看各区域统计，可打开右上角「显示无差异区域」。",
+            Text = UiText.Get("所有区域点位进度均已一致，无需同步。如需查看各区域统计，可打开右上角「显示无差异区域」。"),
             FontSize = 12.5,
             Foreground = secondaryBrush,
             TextWrapping = TextWrapping.Wrap,
@@ -1790,7 +1808,7 @@ public sealed partial class SettingsPage : Page
         {
             Title = titleGrid,
             Content = root,
-            CloseButtonText = comparison.NeedsApply ? "取消" : "关闭",
+            CloseButtonText = comparison.NeedsApply ? UiText.Get("取消") : UiText.Get("关闭"),
             // 无差异时不把“关闭”标为刺眼的金色主按钮，保持柔和次级风格
             DefaultButton = comparison.NeedsApply ? ContentDialogButton.Primary : ContentDialogButton.None,
             Background = surfaceBrush,
@@ -1799,7 +1817,7 @@ public sealed partial class SettingsPage : Page
             CornerRadius = new CornerRadius(14),
             XamlRoot = XamlRoot
         };
-        if (comparison.NeedsApply) dialog.PrimaryButtonText = "应用同步";
+        if (comparison.NeedsApply) dialog.PrimaryButtonText = UiText.Get("应用同步");
         dialog.Resources["ContentDialogMaxWidth"] = 740.0;
         dialog.Resources["ContentDialogBackground"] = surfaceBrush;
         dialog.Resources["ContentDialogTopOverlay"] = surfaceBrush;
@@ -1823,8 +1841,8 @@ public sealed partial class SettingsPage : Page
         targetGrid.ColumnDefinitions.Clear();
         targetGrid.RowDefinitions.Clear();
 
-        var headers = new List<string> { "范围", "本地", "待推送", "将被取消", "云端", "待拉取" };
-        if (kuroSyncShowSynced) headers.Add("已同步");
+        var headers = new List<string> { UiText.Get("范围"), UiText.Get("本地"), UiText.Get("待推送"), UiText.Get("将被取消"), UiText.Get("云端"), UiText.Get("待拉取") };
+        if (kuroSyncShowSynced) headers.Add(UiText.Get("已同步"));
         for (int column = 0; column < headers.Count; ++column)
             targetGrid.ColumnDefinitions.Add(new ColumnDefinition
             { Width = column == 0 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
@@ -1845,7 +1863,7 @@ public sealed partial class SettingsPage : Page
                 emptyHint.Visibility = Visibility.Collapsed;
                 AddKuroSyncRow(targetGrid, headers.ToArray(), numeric: true, header: true);
                 var shown = kuroSyncShowAll ? all : differing;
-                string label = kuroSyncShowAll ? "全部区域" : $"有差异的区域（{differing.Count}）";
+                string label = kuroSyncShowAll ? UiText.Get("全部区域") : UiText.Format($"有差异的区域（{differing.Count}）");
                 AddKuroSyncRow(targetGrid, Cells(label,
                         shown.Sum(region => region.LocalCompleted), shown.Sum(region => region.ToUpload),
                         shown.Sum(region => region.ToCancel), shown.Sum(region => region.CloudCompleted),
@@ -1858,7 +1876,7 @@ public sealed partial class SettingsPage : Page
                             region.CloudCompleted, region.ToFetch, region.BothCompleted),
                         numeric: true, header: false,
                         scope: BuildKuroSyncScope(region, parts, rerender),
-                        detail: parts.Length > 1 && kuroSyncWorldExpanded ? "包含：" + string.Join("、", parts) : null);
+                        detail: parts.Length > 1 && kuroSyncWorldExpanded ? UiText.Get("包含：") + string.Join(UiText.IsEnglish ? ", " : "、", parts.Select(GameText.Display)) : null);
                 }
             }
         }
@@ -1875,13 +1893,13 @@ public sealed partial class SettingsPage : Page
 
         var footer = new List<string>
         {
-            "待推送＝待写回库街区的本地状态变更；待拉取＝库街区已完成、本地尚未同步的点位。"
+            UiText.Get("待推送＝待写回库街区的本地状态变更；待拉取＝库街区已完成、本地尚未同步的点位。")
         };
-        if (comparison.PendingLocal > 0) footer.Add($"当前本地待上传队列共 {comparison.PendingLocal} 项。");
+        if (comparison.PendingLocal > 0) footer.Add(UiText.Format($"当前本地待上传队列共 {comparison.PendingLocal} 项。"));
         if (comparison.Unmapped > 0)
         {
             string report = kuroSync.WriteUnmappedReport(profile, comparison);
-            footer.Add($"另有 {comparison.Unmapped} 个库街区点位未匹配本地目录（明细：{report}）。");
+            footer.Add(UiText.Format($"另有 {comparison.Unmapped} 个库街区点位未匹配本地目录（明细：{report}）。"));
         }
         footerText.Text = string.Join(" ", footer);
 
@@ -1894,7 +1912,7 @@ public sealed partial class SettingsPage : Page
     }
 
     /// <summary>State 8 为大世界，官方名称包含其子区域列表。</summary>
-    private static string RegionName(KuroSyncRegionComparison region) => region.StateId == 8 ? "大世界" : region.Name;
+    private static string RegionName(KuroSyncRegionComparison region) => region.StateId == 8 ? UiText.Get("大世界") : GameText.Display(region.Name);
 
     private static string[] RegionParts(KuroSyncRegionComparison region) =>
         region.StateId == 8 ? region.Name.Split('、', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : Array.Empty<string>();
@@ -1907,7 +1925,7 @@ public sealed partial class SettingsPage : Page
         panel.Children.Add(label);
         var toggle = new HyperlinkButton
         {
-            Content = kuroSyncWorldExpanded ? "收起" : "展开",
+            Content = kuroSyncWorldExpanded ? UiText.Get("收起") : UiText.Get("展开"),
             Padding = new Thickness(4, 0, 4, 0),
             MinHeight = 0,
             FontSize = 12,
@@ -2021,14 +2039,14 @@ public sealed partial class SettingsPage : Page
     {
         bool ok = IMao_WinUI.Helpers.BitBltRegistryHelper.TryDisableSwapEffectUpgrade(out var error);
         RuntimeMessage.Severity = ok ? InfoBarSeverity.Success : InfoBarSeverity.Error;
-        RuntimeMessage.Message = ok ? "Windows 窗口兼容设置已应用。" : error;
+        RuntimeMessage.Message = ok ? UiText.Get("Windows 窗口兼容设置已应用。") : error;
         RuntimeMessage.IsOpen = true;
     }
     private void RestoreWindowCompatibility_Click(object sender, RoutedEventArgs e)
     {
         bool ok = IMao_WinUI.Helpers.BitBltRegistryHelper.TryRestoreSwapEffectUpgrade(out var error);
         RuntimeMessage.Severity = ok ? InfoBarSeverity.Success : InfoBarSeverity.Error;
-        RuntimeMessage.Message = ok ? "已恢复 Windows 图形默认设置，重启游戏后生效。" : error;
+        RuntimeMessage.Message = ok ? UiText.Get("已恢复 Windows 图形默认设置，重启游戏后生效。") : error;
         RuntimeMessage.IsOpen = true;
     }
 
@@ -2039,7 +2057,7 @@ public sealed partial class SettingsPage : Page
     {
         CloseWindowActionBox.IsEnabled = false;
         try { CloseWindowActionBox.SelectedIndex = (int)await WindowCloseSettings.ReadAsync(kuroSettings); }
-        catch (Exception error) { coreHost.ReportUserError("无法读取关闭窗口设置：" + error.Message); }
+        catch (Exception error) { coreHost.ReportUserError(UiText.Get("无法读取关闭窗口设置：") + error.Message); }
         finally { CloseWindowActionBox.IsEnabled = true; }
     }
 
@@ -2050,7 +2068,7 @@ public sealed partial class SettingsPage : Page
         try { await WindowCloseSettings.SaveAsync(kuroSettings, (WindowCloseAction)CloseWindowActionBox.SelectedIndex); }
         catch (Exception error)
         {
-            coreHost.ReportUserError("无法保存关闭窗口设置：" + error.Message);
+            coreHost.ReportUserError(UiText.Get("无法保存关闭窗口设置：") + error.Message);
             await RestoreCloseWindowActionAsync();
         }
         finally { CloseWindowActionBox.IsEnabled = true; }

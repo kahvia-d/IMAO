@@ -1,4 +1,5 @@
 using System.Text.Json;
+using IMao_WinUI.Core.Helpers;
 
 namespace IMao_WinUI.Models;
 
@@ -23,8 +24,9 @@ public sealed class MapFilterItem
         IconPath = iconPath;
     }
 
+    public string EnglishName => GameText.InEnglish(OfficialName);
     public bool Matches(string? query) => string.IsNullOrWhiteSpace(query) ||
-        new[] { Name, OfficialName, Category, LegacyCategory, Id }
+        new[] { Name, OfficialName, EnglishName, Category, GameText.InEnglish(Category), LegacyCategory, Id }
             .Any(value => value.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase));
 }
 
@@ -32,6 +34,7 @@ public sealed class MapFilterGroup
 {
     public string Key { get; }
     public string Name { get; }
+    public string DisplayName => GameText.Display(Name);
     public string Kind { get; }
     public string? IconPath { get; }
     public string Acronym { get; }
@@ -50,6 +53,7 @@ public sealed class MapFilterGroup
 
     public bool Matches(string? query) => string.IsNullOrWhiteSpace(query) ||
         Name.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase) ||
+        GameText.InEnglish(Name).Contains(query.Trim(), StringComparison.OrdinalIgnoreCase) ||
         Acronym.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase) || Items.Any(item => item.Matches(query));
 }
 
@@ -114,11 +118,11 @@ public sealed class MapFilterCatalog
                 files = Directory.GetFiles(directory, "catalog-*.json")
                     .OrderBy(path => Path.GetFileName(path) == "catalog-8.json" ? 0 : 1)
                     .ThenBy(path => Path.GetFileName(path), StringComparer.Ordinal).ToArray();
-            if (files.Length == 0) warnings.Add("未找到库街区分类目录，现有筛选项已保留在补充分类中。");
+            if (files.Length == 0) warnings.Add(UiText.Get("未找到库街区分类目录，现有筛选项已保留在补充分类中。"));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            warnings.Add("无法读取库街区分类目录：" + exception.Message);
+            warnings.Add(UiText.Get("无法读取库街区分类目录：") + exception.Message);
         }
 
         foreach (string file in files)
@@ -127,13 +131,13 @@ public sealed class MapFilterCatalog
             {
                 using JsonDocument document = JsonDocument.Parse(File.ReadAllText(file));
                 if (document.RootElement.ValueKind != JsonValueKind.Array)
-                    throw new FormatException("分类目录必须是数组。");
+                    throw new FormatException(UiText.Get("分类目录必须是数组。"));
                 foreach (JsonElement category in document.RootElement.EnumerateArray())
                 {
                     string categoryName = Text(category, "name");
                     if (categoryName.Length == 0 || !Children(category, out JsonElement children))
                     {
-                        warnings.Add(Path.GetFileName(file) + " 含有无法读取的分类，相关筛选项仍然保留。");
+                        warnings.Add(Path.GetFileName(file) + UiText.Get(" 含有无法读取的分类，相关筛选项仍然保留。"));
                         continue;
                     }
                     if (categoryName is "角色" or "武器")
@@ -170,7 +174,7 @@ public sealed class MapFilterCatalog
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or FormatException)
             {
-                warnings.Add(Path.GetFileName(file) + " 读取失败，现有筛选项仍然保留：" + exception.Message);
+                warnings.Add(Path.GetFileName(file) + UiText.Get(" 读取失败，现有筛选项仍然保留：") + exception.Message);
             }
         }
 
@@ -234,7 +238,7 @@ public sealed class MapFilterCatalog
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(manifestPath));
             if (document.RootElement.ValueKind != JsonValueKind.Object ||
                 !document.RootElement.TryGetProperty("icons", out JsonElement mapping) || mapping.ValueKind != JsonValueKind.Object)
-                throw new FormatException("图标清单缺少 icons 对象。");
+                throw new FormatException(UiText.Get("图标清单缺少 icons 对象。"));
             string root = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
             foreach (JsonProperty icon in mapping.EnumerateObject())
             {
@@ -248,7 +252,7 @@ public sealed class MapFilterCatalog
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or FormatException or ArgumentException or NotSupportedException)
         {
-            warnings.Add("分类图标读取失败，文字筛选仍然可用：" + exception.Message);
+            warnings.Add(UiText.Get("分类图标读取失败，文字筛选仍然可用：") + exception.Message);
         }
         return icons;
     }

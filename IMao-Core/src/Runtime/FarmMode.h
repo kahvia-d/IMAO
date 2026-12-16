@@ -1,4 +1,5 @@
 #pragma once
+#include "UiLanguage.h"
 #include <atomic>
 #include <stdexcept>
 
@@ -15,7 +16,7 @@ public:
     static int Pixels() { return pixels_.load(std::memory_order_relaxed); }
     static void Validate(int pixels) {
         if (pixels < MinimumRangePixels || pixels > MaximumRangePixels)
-            throw std::invalid_argument("刷怪采集触发范围必须在 5–120 像素之间");
+            throw std::invalid_argument(DisplayLanguage::Choose("刷怪采集触发范围必须在 5–120 像素之间", "Farming range must be 5–120 pixels"));
     }
     static void Apply(int pixels) { Validate(pixels); pixels_.store(pixels, std::memory_order_relaxed); }
 private:

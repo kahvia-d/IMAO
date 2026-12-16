@@ -1,3 +1,4 @@
+using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Core.KuroSync;
 using Microsoft.Win32;
 
@@ -44,7 +45,7 @@ public static class KuroBridgeRegistration
             string? source = LocateBridge();
             if (source is null)
                 return new KuroBridgeStatus(false, false, InstalledExecutable, false,
-                    "未找到 KuroSyncBridge.exe；请使用包含桥接程序的完整程序包，或先运行 scripts\\Install-KuroSyncBridge.ps1。");
+                    UiText.Get("未找到 KuroSyncBridge.exe；请使用包含桥接程序的完整程序包，或先运行 scripts\\Install-KuroSyncBridge.ps1。"));
             Directory.CreateDirectory(BridgeDirectory);
             if (!string.Equals(Path.GetFullPath(source), Path.GetFullPath(InstalledExecutable), StringComparison.OrdinalIgnoreCase))
                 File.Copy(source, InstalledExecutable, overwrite: true);
@@ -53,7 +54,7 @@ public static class KuroBridgeRegistration
             foreach (string key in BrowserKeys)
             {
                 using var registryKey = Registry.CurrentUser.CreateSubKey(key)
-                    ?? throw new IOException("无法写入浏览器注册表项：" + key);
+                    ?? throw new IOException(UiText.Get("无法写入浏览器注册表项：") + key);
                 registryKey.SetValue(null, HostManifestPath, RegistryValueKind.String);
             }
             return new KuroBridgeStatus(true, true, InstalledExecutable, true, Describe(true, true, true));
@@ -61,7 +62,7 @@ public static class KuroBridgeRegistration
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             return new KuroBridgeStatus(false, File.Exists(InstalledExecutable), InstalledExecutable, File.Exists(HostManifestPath),
-                "注册浏览器桥接失败：" + error.Message);
+                UiText.Get("注册浏览器桥接失败：") + error.Message);
         }
     }
 
@@ -92,9 +93,9 @@ public static class KuroBridgeRegistration
 
     private static string Describe(bool bridge, bool manifest, bool registered)
     {
-        if (registered) return "浏览器桥接已注册";
-        if (!bridge) return "浏览器桥接未安装：未找到 KuroSyncBridge.exe";
-        if (!manifest) return "浏览器桥接未注册：宿主清单缺失";
-        return "浏览器桥接未注册：注册表项缺失";
+        if (registered) return UiText.Get("浏览器桥接已注册");
+        if (!bridge) return UiText.Get("浏览器桥接未安装：未找到 KuroSyncBridge.exe");
+        if (!manifest) return UiText.Get("浏览器桥接未注册：宿主清单缺失");
+        return UiText.Get("浏览器桥接未注册：注册表项缺失");
     }
 }
