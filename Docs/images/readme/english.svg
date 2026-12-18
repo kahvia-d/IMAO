@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="210" height="66" viewBox="0 0 210 66" role="img" aria-label="English">
+  <path fill="#e1f3ec" stroke="#85bcb1" stroke-width="2" d="M9 2H201q7 0 7 7v16a8 8 0 0 0 0 16v16q0 7-7 7H9q-7 0-7-7V41a8 8 0 0 0 0-16V9q0-7 7-7Z"/>
+  <g fill="none" stroke="#0c7776" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 16)">
+    <circle cx="17" cy="17" r="15"/><ellipse cx="17" cy="17" rx="7" ry="15"/><path d="M2 17h30"/>
+  </g>
+  <path d="M73 7V59" stroke="#0c7776" opacity=".65" stroke-width="1.6" stroke-dasharray="4 5"/>
+  <text text-anchor="middle" dominant-baseline="central" x="137" y="33.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-weight="700" font-size="24" fill="#19323a">English</text>
+</svg>

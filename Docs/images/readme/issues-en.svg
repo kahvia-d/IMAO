@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="218" height="66" viewBox="0 0 218 66" role="img" aria-label="Feedback">
+  <path fill="#fff2d9" stroke="#e4bc85" stroke-width="2" d="M9 2H209q7 0 7 7v16a8 8 0 0 0 0 16v16q0 7-7 7H9q-7 0-7-7V41a8 8 0 0 0 0-16V9q0-7 7-7Z"/>
+  <g fill="none" stroke="#d74a31" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 16)">
+    <path d="M10 27H6a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4h22a4 4 0 0 1 4 4v16a4 4 0 0 1-4 4h-9l-9 6z"/><path d="M10 12h14M10 19h8"/>
+  </g>
+  <path d="M73 7V59" stroke="#d74a31" opacity=".65" stroke-width="1.6" stroke-dasharray="4 5"/>
+  <text text-anchor="middle" dominant-baseline="central" x="141" y="33.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-weight="700" font-size="24" fill="#19323a">Feedback</text>
+</svg>

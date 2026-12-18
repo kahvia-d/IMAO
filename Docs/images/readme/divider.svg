@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="6" viewBox="0 0 1000 6" role="presentation" aria-hidden="true">
+  <defs>
+    <clipPath id="bar">
+      <rect x="0" y="0" width="1000" height="6" rx="3" ry="3"/>
+    </clipPath>
+    <pattern id="airmail" width="64" height="6" patternUnits="userSpaceOnUse">
+      <rect width="64" height="6" fill="#fffbe1"/>
+      <polygon points="4,0 22,0 16,6 -2,6" fill="#dd4d35"/>
+      <polygon points="36,0 54,0 48,6 30,6" fill="#0c716f"/>
+      <polygon points="68,0 86,0 80,6 62,6" fill="#dd4d35"/>
+    </pattern>
+  </defs>
+  <rect width="1000" height="6" fill="url(#airmail)" clip-path="url(#bar)"/>
+  <rect x="0.4" y="0.4" width="999.2" height="5.2" rx="2.6" ry="2.6" fill="none" stroke="#e4bc85" stroke-opacity=".45" stroke-width="0.8"/>
+</svg>
