@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../IMao-WinUI/EnemyFilters.props" />
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <OutputType>Exe</OutputType>
@@ -8,6 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="../../IMao-WinUI.Core/IMao-WinUI.Core.csproj" />
     <Compile Include="../../IMao-WinUI/Models/MapFilterCatalog.cs" Link="MapFilterCatalog.cs" />
+    <Compile Include="../../IMao-WinUI/Models/EnemyFilter.cs" Link="EnemyFilter.cs" />
     <Compile Include="../../IMao-WinUI/Helpers/ResourceSessionPaths.cs" Link="ResourceSessionPaths.cs" />
     <Compile Include="../../IMao-WinUI/StringItems/StringItems.cs" Link="StringItems.cs" />
     <EmbeddedResource Include="../../IMao-WinUI/StringItems/StringItems.json" LogicalName="IMao_WinUI.StringItems.StringItems.json" />

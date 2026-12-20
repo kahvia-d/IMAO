@@ -120,6 +120,8 @@ try
     RegionalProgressTests.Run(root, Check);
     if (args.Contains("--regional-progress")) return;
     MapFilterCatalogTests.Run(root, Check);
+    EnemyFilterTests.Run(root, Check);
+    if (args.Contains("--enemy-filter")) return;
     LocalMarkerProfileTests.Run(root, Check);
     LocalAccountCatalogTests.Run(root, Check);
     LegacyRecoveryTests.Run(root, Check);

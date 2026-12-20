@@ -9,7 +9,9 @@ using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using System.Reflection;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Graphics;
+using Windows.Graphics.Imaging;
 
 namespace MapToolsRuntime;
 
@@ -25,6 +27,7 @@ public partial class App : Application
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         var arguments = Environment.GetCommandLineArgs();
+        if (arguments.Contains("--enemy-filter")) { await RunEnemyFilterAsync(arguments.Last()); return; }
         if(arguments.Contains("--filter-bulk")){await RunFilterBulkAsync();return;}
         if(arguments.Contains("--route-controls")){await RunRouteControlsAsync();return;}
         int source = Array.IndexOf(arguments, "--source");
@@ -304,6 +307,103 @@ public partial class App : Application
         }
         catch (Exception error) { log.WriteLine("FAIL " + error); Environment.ExitCode = 1; }
         finally { keeper.Close(); Exit(); }
+    }
+    private async Task RunEnemyFilterAsync(string mapRoot)
+    {
+        string folder = Path.Combine(AppContext.BaseDirectory, "enemy-filter");
+        Directory.CreateDirectory(folder);
+        using var log = new StreamWriter(Path.Combine(folder,"results.log")) { AutoFlush=true };
+        void Check(bool ok,string label)
+        {
+            if (!ok) throw new InvalidOperationException(label);
+            log.WriteLine("PASS " + label);
+        }
+        Window? window=null;
+        try
+        {
+            using var raw=System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(mapRoot,"filter-items.json")));
+            var available=raw.RootElement.EnumerateObject().SelectMany(c=>c.Value.EnumerateObject()
+                .Select(i=>new MapFilterSourceItem(i.Name,i.Name,c.Name))).ToArray();
+            var catalog=MapFilterCatalog.Load(available,mapRoot,mapRoot);
+            HashSet<string> saved=[];
+            using var filters=new FilterSelectionService(catalog,new Dictionary<string,bool>(),(ids,enable)=>{
+                if (enable) saved.UnionWith(ids); else saved.ExceptWith(ids);
+                return (true,"");
+            },(_,_)=>Task.FromResult(true));
+            var control=new FilterControl(filters);
+            window=new Window { Content=control };
+            window.AppWindow.Resize(new SizeInt32(1150,780));
+            window.Activate();
+            await Task.Delay(400);
+            T Named<T>(string key) where T:class => (T)control.FindName(key);
+            var picker=Named<ComboBox>("CategoryPicker");
+            var entry=Named<Button>("EnemyEntry");
+            var grid=Named<GridView>("FilterItems");
+            var overlay=Named<Grid>("EnemyOverlay");
+            var buttons=GetField<List<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>>(control,"enemyButtons")!;
+            void Click(string key) => ((IInvokeProvider)new ButtonAutomationPeer(Named<Button>(key))
+                .GetPattern(PatternInterface.Invoke)).Invoke();
+            void Toggle(string key)
+            {
+                var button=buttons.Single(b=>((EnemyOption)b.Tag).Key==key);
+                typeof(FilterControl).GetMethod("ToggleEnemy",Private)!.Invoke(control,[button]);
+            }
+            void Pick(string key)=>picker.SelectedItem=picker.Items.Cast<FilterControl.CategoryChoice>().Single(c=>c.Key==key);
+            Check(entry.Visibility==Visibility.Collapsed,"entry initially hidden");
+            Pick(EnemyFilter.CategoryKey);
+            await Task.Delay(120);
+            int total=grid.Items.Count;
+            Check(total>0 && entry.Visibility==Visibility.Visible,"entry in enemy category");
+            Click("EnemyEntry");
+            await Task.Delay(300);
+            Check(overlay.Visibility==Visibility.Visible && buttons.Count==catalog.EnemyOptions.Count,"open desktop panel");
+            int FirstRowSize() => buttons.TakeWhile(b=>Math.Abs(b.TransformToVisual(buttons[0]).TransformPoint(default).Y)<1).Count();
+            Check(FirstRowSize()==3,"desktop first row displays three options");
+            Toggle("Set:1"); Toggle("Cost:3"); Toggle("Material:41100024");
+            await Task.Delay(180);
+            async Task CaptureControl(string name)
+            {
+                var bitmap=new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+                await bitmap.RenderAsync(control);
+                byte[] pixels=(await bitmap.GetPixelsAsync()).ToArray();
+                using var file=File.Create(Path.Combine(folder,name+".png"));
+                using var stream=file.AsRandomAccessStream();
+                var encoder=await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId,stream);
+                encoder.SetPixelData(BitmapPixelFormat.Bgra8,BitmapAlphaMode.Premultiplied,
+                    (uint)bitmap.PixelWidth,(uint)bitmap.PixelHeight,96,96,pixels);
+                await encoder.FlushAsync();
+            }
+            await CaptureControl("desktop");
+            Click("EnemyApply");
+            await Task.Delay(150);
+            int count=grid.Items.Count;
+            Check(count>0 && count<total && saved.Count==0 && overlay.Visibility==Visibility.Collapsed,"apply intersects without saving");
+            Click("SelectResults");
+            await Task.Delay(100);
+            Check(saved.Count==count && grid.Items.Cast<FilterSelectionRow>().All(r=>saved.Contains(r.Id)),"bulk selects just the filtered items");
+            Pick("all");
+            Check(grid.Items.Count>total && entry.Visibility==Visibility.Collapsed,"other categories ignore enemy filters");
+            Pick(EnemyFilter.CategoryKey);
+            Check(grid.Items.Count==count,"restore applied filters");
+            control.CompactMode=true;
+            control.Width=300;
+            await Task.Delay(150);
+            Click("EnemyEntry");
+            await Task.Delay(200);
+            var panel=Named<Border>("EnemyPanel");
+            Check(panel.ActualWidth is >260 and <=300 && buttons.All(b=>b.ActualWidth>0 && b.ActualWidth<=135),"compact panel uses two columns");
+            Check(FirstRowSize()==2,"compact first row displays two options");
+            await CaptureControl("compact");
+            Click("EnemyReset"); await Task.Delay(80);
+            Check(control.HandleGamepad(GamepadAction.Back) && grid.Items.Count==count,"back abandons draft reset");
+            Click("EnemyEntry"); await Task.Delay(80);
+            Click("EnemyReset"); await Task.Delay(80);
+            Click("EnemyApply"); await Task.Delay(80);
+            Check(grid.Items.Count==total && saved.Count==count,"reset preserves saved enemy types");
+            Environment.ExitCode=0;
+        }
+        catch(Exception error) { log.WriteLine("FAIL "+error); Environment.ExitCode=1; }
+        finally { window?.Close(); Exit(); }
     }
     private async Task RunFilterBulkAsync()
     {

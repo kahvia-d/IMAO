@@ -376,6 +376,15 @@ internal sealed partial class GameToolsWindow
                 CheckBox(new(r.X+7,r.Y+6,20,20),e.Active);
                 Text(e.Label,new(r.X+34,r.Y,r.W-37,r.H),14,color);
             }
+            else if (e.Key.StartsWith("facet:",StringComparison.Ordinal))
+            {
+                int left=8;
+                if (e.Icon is {Length:>0} path && Icon(dc,path,S(r.X+7),S(r.Y+(r.H-22)/2),22)) left+=27;
+                if (e.Active) Text("✓",new(r.End-22,r.Y,20,r.H),14,color,true);
+                int span = r.W-left-(e.Active?22:6);
+                bool wrap=Units(e.Label,13)>span;
+                Text(e.Label,new(r.X+left,r.Y+(wrap?3:0),span,r.H-(wrap?4:0)),13,color,false,false,wrap);
+            }
             else if (e.Key is "categories" or "preset" || e.Key.StartsWith("group:"))
             {
                 int left=13;
@@ -422,6 +431,7 @@ internal sealed partial class GameToolsWindow
                 Box(new(LogicalWidth-11,clipTop+(track-thumb)*scroll/maxScroll,3,thumb),0x627087,2);
             }
             string hint=notice.Length>0 ? notice : prompt!=null?UiText.Get("左摇杆选择 · A 确认 · B 取消"):
+                EditingEnemy?filters.L("方向键移动 · A 选择 · B 取消","Move · A select · B cancel"):
                 Filtering && groupPage.Length>0?filters.L("左摇杆选择 · A 确认 · B 收起","Move · A confirm · B close"):
                 Filtering && usingPad?FilterHint:
                 Filtering && filters.English && !state.GapFillModeEnabled?"Changes save automatically · Move · A confirm · B back":

@@ -15,7 +15,7 @@
         <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="IMaoCanvasBrush" />
         <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="IMaoAccentBrush" />
     </UserControl.Resources>
-    <Grid RowSpacing="12">
+    <Grid x:Name="FilterRoot" RowSpacing="12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -43,6 +43,12 @@
                     <controls:WrapPanel x:Name="CategoryTools" Grid.Column="1" Orientation="Horizontal" HorizontalSpacing="8" VerticalSpacing="8" VerticalAlignment="Center">
                         <ComboBox x:Name="CategoryPicker" Width="196" DisplayMemberPath="Name"
                                   SelectionChanged="CategoryPicker_SelectionChanged" />
+                        <Button x:Name="EnemyEntry" Click="EnemyEntry_Click" Visibility="Collapsed" CornerRadius="8">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE71C;" FontSize="14" Foreground="{StaticResource IMaoAccentBrush}" />
+                                <TextBlock x:Name="EnemyLabel" />
+                            </StackPanel>
+                        </Button>
                         <ComboBox x:Name="PresetPicker" Width="210" DisplayMemberPath="DisplayName"
                                   Visibility="Collapsed" SelectionChanged="PresetPicker_SelectionChanged" />
                         <ToggleButton x:Name="SelectedOnly" Click="SelectedOnly_Click" CornerRadius="8" />
@@ -55,6 +61,7 @@
                     </controls:WrapPanel>
                 </Grid>
 
+                <controls:WrapPanel x:Name="EnemyChips" HorizontalSpacing="6" VerticalSpacing="5" Visibility="Collapsed" />
                 <!-- 批量勾选、统计胶囊与实时同步状态同行整合 -->
                 <controls:WrapPanel Orientation="Horizontal" HorizontalSpacing="8" VerticalSpacing="6">
                     <Button x:Name="SelectResults" Click="SelectResults_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" Padding="12,5" />
@@ -77,7 +84,7 @@
         </ScrollViewer>
 
         <!-- 虚拟化点位典藏矩阵（严格保持 224×88 与 8px 间距以匹配手柄网格列数计算） -->
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="1" x:Name="ResultsHost">
             <GridView x:Name="FilterItems" SelectionMode="None" IsItemClickEnabled="False"
                       ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                       ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -122,6 +129,41 @@
             </GridView>
             <TextBlock x:Name="EmptyMessage" Visibility="Collapsed" TextWrapping="Wrap"
                        HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20" Opacity="0.7" />
+        </Grid>
+        <Grid x:Name="EnemyOverlay" Grid.RowSpan="2" Visibility="Collapsed" KeyDown="EnemyOverlay_KeyDown">
+            <Border Background="Transparent" PointerPressed="EnemyDismiss_PointerPressed" />
+            <Border x:Name="EnemyPanel" Background="{StaticResource IMaoSurfaceBrush}"
+                    BorderBrush="{StaticResource IMaoBorderStrongBrush}" BorderThickness="1" CornerRadius="12"
+                    Padding="12" HorizontalAlignment="Left" VerticalAlignment="Top" XYFocusKeyboardNavigation="Enabled"
+                    TabFocusNavigation="Cycle">
+                <Grid RowSpacing="9">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid>
+                        <TextBlock x:Name="EnemyTitle" VerticalAlignment="Center" FontSize="17" FontWeight="SemiBold" />
+                        <Button x:Name="EnemyClose" HorizontalAlignment="Right" Click="EnemyClose_Click"
+                                MinWidth="32" Padding="6" Background="Transparent" BorderThickness="0">
+                            <FontIcon Glyph="&#xE711;" FontSize="13" />
+                        </Button>
+                    </Grid>
+                    <ScrollViewer x:Name="EnemyScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="EnemySections" Spacing="10" Padding="0,0,10,4" />
+                    </ScrollViewer>
+                    <Grid Grid.Row="2" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="EnemyReset" Click="EnemyReset_Click" MinWidth="68" CornerRadius="8" />
+                        <Button x:Name="EnemyApply" Grid.Column="1" Click="EnemyApply_Click" HorizontalAlignment="Stretch"
+                                Foreground="{StaticResource IMaoCanvasBrush}" Background="{StaticResource IMaoAccentBrush}"
+                                CornerRadius="8" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
+                    </Grid>
+                </Grid>
+            </Border>
         </Grid>
     </Grid>
 </UserControl>

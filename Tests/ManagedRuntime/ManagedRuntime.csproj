@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../IMao-WinUI/EnemyFilters.props" />
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
@@ -36,6 +37,7 @@
     <Compile Include="../../IMao-WinUI/Models/GuideWindowFocus.cs" Link="GuideWindowFocus.cs" />
     <Compile Include="../../IMao-WinUI/Models/GuideFocusHandoff.cs" Link="GuideFocusHandoff.cs" />
     <Compile Include="../../IMao-WinUI/Models/MapFilterCatalog.cs" Link="MapFilterCatalog.cs" />
+    <Compile Include="../../IMao-WinUI/Models/EnemyFilter.cs" Link="EnemyFilter.cs" />
     <Compile Include="../../IMao-WinUI/Helpers/UserDataPaths.cs" Link="UserDataPaths.cs" />
     <Compile Include="../../IMao-WinUI/Services/PerformanceMemory*.cs" Link="%(Filename)%(Extension)" />
     <Compile Include="../../IMao-WinUI/Services/PerformanceGpuMemory.cs" Link="PerformanceGpuMemory.cs" />

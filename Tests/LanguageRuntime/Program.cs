@@ -82,6 +82,8 @@ bool Han(string text) => text.Any(c => c is >= '\u3400' and <= '\u9fff');
 var failed = catalog.Items.Where(i => Han(i.EnglishName) || i.EnglishName == i.Id || !i.Matches(i.OfficialName) ||
     !i.Matches(i.EnglishName) || !i.Matches(i.Id)).Select(i => i.OfficialName).ToArray();
 Check(catalog.Items.Count > 0 && failed.Length == 0, $"English names and bilingual search for {ids.Length} filters. Missing {string.Join(", ", failed)}");
+Check(catalog.EnemyOptions.Count > 0 && catalog.EnemyOptions.All(o => !Han(o.Label(true)) &&
+    (o.Facet == EnemyFacet.Cost || File.Exists(o.Icon))), $"English names and offline icons for {catalog.EnemyOptions.Count} enemy filters");
 Check(presets.Length > 0 && presets.All(p => !Han(p.DisplayName) && p.Matches(p.DisplayName) && p.Matches(p.Name)),
     $"Bilingual search for {presets.Length} character and weapon presets");
 var distinct = new HashSet<string>();

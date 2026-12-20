@@ -27,6 +27,10 @@ public static class UiText
             // FilterControl.xaml
             { "点位筛选", "Filters" },
             { "筛选提示", "Filter tips" },
+            { "敌人筛选数据异常：", "Invalid enemy filter data: " },
+            { "敌人筛选名称读取失败：", "Could not load enemy filter names: " },
+            { "缺少敌人筛选图标：", "Missing enemy filter icon: " },
+            { "无法识别的敌人筛选标签：", "Unknown enemy filter tags: " },
             { "重试同步", "Retry sync" },
 
             // PerformancePanel.xaml

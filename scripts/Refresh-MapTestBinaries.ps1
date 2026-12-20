@@ -93,7 +93,7 @@ $syncCandidates = New-Object System.Collections.Generic.List[System.IO.FileInfo]
 foreach ($f in @(Get-MapTestProgramEntries -BinaryRoot $binaryRoot)) {
     if (-not $f.PSIsContainer) { $syncCandidates.Add($f) }
 }
-foreach ($sub in @('Styles', 'Views', '.kuro-bridge')) {
+foreach ($sub in @('Styles', 'Views', 'Languages', '.kuro-bridge')) {
     $subPath = Join-Path $binaryRoot $sub
     if (Test-Path -LiteralPath $subPath) {
         foreach ($f in @(Get-ChildItem -LiteralPath $subPath -Recurse -Force -File)) { $syncCandidates.Add($f) }
@@ -105,8 +105,13 @@ foreach ($entry in $syncCandidates) {
     if (-not (Test-Path -LiteralPath $destination)) {
         # Upgrading a tree created before the service split needs new files.
         # Keep optional tools from incremental build directories out of the tree.
-        if ($relPath -notin $requiredRootFiles) { continue }
-        if (-not $DryRun) { Copy-Item -LiteralPath $entry.FullName -Destination $destination -ErrorAction Stop }
+        $uiResource = $relPath -match '^Views[\\/]EnemyFilters[\\/](labels\.json|(?:groupTag|growUpTag)-[0-9]+\.png)$' -or
+            $relPath -match '^Languages[\\/]en-US[\\/](terms|guides)\.json$'
+        if ($relPath -notin $requiredRootFiles -and -not $uiResource) { continue }
+        if (-not $DryRun) {
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+            Copy-Item -LiteralPath $entry.FullName -Destination $destination -ErrorAction Stop
+        }
         [void]$copied.Add([pscustomobject]@{
                 Name = $relPath
                 From = 'new'

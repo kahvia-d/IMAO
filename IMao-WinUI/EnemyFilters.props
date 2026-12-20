@@ -1,0 +1,6 @@
+<Project>
+  <ItemGroup>
+    <Content Include="$(MSBuildThisFileDirectory)Views/EnemyFilters/*.png;$(MSBuildThisFileDirectory)Views/EnemyFilters/labels.json"
+             Link="Views/EnemyFilters/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

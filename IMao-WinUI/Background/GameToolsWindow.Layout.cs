@@ -102,7 +102,7 @@ internal sealed partial class GameToolsWindow
         }
         else if (Filtering)
         {
-            y=ArrangeFilter(right);
+            y=EditingEnemy ? ArrangeEnemy(right) : ArrangeFilter(right);
         }
         else if (Page=="routes")
         {
@@ -143,6 +143,33 @@ internal sealed partial class GameToolsWindow
         scroll=Math.Clamp(scroll,0,maxScroll);
     }
 
+    private int ArrangeEnemy(int right)
+    {
+        int available = right - 19;
+        int cols = Math.Clamp((available + 6) / (filters.English ? 205 : 158), 1, 4);
+        if (!filters.English && available >= 258) cols = Math.Max(2, cols);
+        int cell = (available + 6) / cols - 6;
+        int height = filters.English ? 54 : cell < 148 ? 48 : 38;
+        int i = 0, y = clipTop;
+        foreach (var group in filters.Catalog.EnemyOptions.GroupBy(o => o.Facet))
+        {
+            captions.Add(new(new(19,y,available,28),EnemyFilter.Heading(group.Key,filters.English),15));
+            y += 32;
+            int offset = 0;
+            foreach (var _ in group)
+            {
+                slots[i++] = new(19 + offset % cols * (cell + 6), y + offset / cols * (height + 6), cell, height);
+                ++offset;
+            }
+            y += ((offset + cols - 1) / cols) * (height + 6) + 7;
+        }
+        limit -= 46;
+        int reset = Math.Min(105,available/3);
+        slots[i++] = new(19,limit+6,reset,36,true);
+        slots[i] = new(19+reset+8,limit+6,available-reset-8,36,true);
+        return y;
+    }
+
     private int ArrangeFilter(int right)
     {
         int x=19,y=75;
@@ -159,10 +186,18 @@ internal sealed partial class GameToolsWindow
         editor=slots[entries.FindIndex(e=>e.Key=="search")];
         int clear=entries.FindIndex(e=>e.Key=="clear-search");
         if (clear>=0) slots[clear]=new(editor.End-30,editor.Y,30,32,true);
-        Tool("categories",196);
+        bool enemy = entries.Any(e => e.Key == "enemy");
+        Tool("categories",enemy && !english ? 134 : 196);
+        Tool("enemy",english?164:120);
         Tool("preset",160);
         Tool("selected",english?115:80);
         Tool("gapFill",109);
+        if (enemy && enemyFilter.Count > 0)
+        {
+            x=19; y+=39;
+            foreach (var chip in entries.Where(e => e.Key.StartsWith("remove:",StringComparison.Ordinal) || e.Key=="clearEnemy"))
+                Tool(chip.Key, Math.Min(right-19,Units(chip.Label,14)+24));
+        }
         x=19; y+=39;
         Tool("enable",english?120:106);
         Tool("disable",english?120:106);

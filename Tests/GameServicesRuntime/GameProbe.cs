@@ -258,6 +258,32 @@ internal sealed partial class GameToolsWindow
             ui.Capture(Path.Combine(temp,"game-preset.bmp"));
             CheckLayout();
             ui.InvokeAsync("back").GetAwaiter().GetResult();
+            ui.InvokeAsync("categories").GetAwaiter().GetResult();
+            ui.InvokeAsync("group:category:敌人").GetAwaiter().GetResult();
+            Check(ui.entries.Any(e=>e.Key=="enemy"), "enemy category exposes the filter entry");
+            int enemyCount=ui.visibleIds.Count;
+            var version=filters.Version;
+            ui.InvokeAsync("enemy").GetAwaiter().GetResult();
+            Check(ui.EditingEnemy && ui.entries.Count>12 && ui.maxScroll>0,"scrollable enemy options");
+            CheckLayout();
+            ui.Capture(Path.Combine(temp,"enemy-options.bmp"));
+            ui.InvokeAsync("facet:Set:1").GetAwaiter().GetResult();
+            ui.InvokeAsync("facet:Cost:3").GetAwaiter().GetResult();
+            ui.InvokeAsync("facet:Material:41100024").GetAwaiter().GetResult();
+            ui.Select(ui.entries.Count-1);
+            CheckLayout();
+            Pad(GamepadAction.Accept);
+            Check(ui.visibleIds.Count>0 && ui.visibleIds.Count<enemyCount && filters.Version==version &&
+                ui.entries[ui.selected].Key=="enemy" && ui.visibleIds.All(id=>ui.byId[id].Item.Enemy is { } tags &&
+                    tags.Sets.Contains("1") && tags.Costs.Contains("3") && tags.Materials.Contains("41100024")),
+                "enemy intersection only changes visible items");
+            CheckLayout();
+            Pad(GamepadAction.Accept);
+            ui.InvokeAsync("resetEnemy").GetAwaiter().GetResult();
+            Pad(GamepadAction.Back);
+            Check(ui.enemyFilter.Count==3 && !ui.EditingEnemy, "gamepad back cancels draft");
+            ui.InvokeAsync("clearEnemy").GetAwaiter().GetResult();
+            Check(ui.visibleIds.Count==enemyCount && filters.Version==version, "clear enemy chips restores results without saving");
             ui.ShowPage("route");
             ui.RenderRoute(new(){Enabled=true,SelectedCount=4,Start=new(){Valid=true}});
             ui.Capture(Path.Combine(temp,"game-route.bmp"));

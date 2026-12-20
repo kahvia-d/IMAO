@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="../Version.props" />
+  <Import Project="../IMao-WinUI/EnemyFilters.props" />
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
@@ -28,6 +29,7 @@
     <Compile Include="$(Shared)/Models/GamepadInput.cs" />
     <Compile Include="$(Shared)/Models/GamepadDirectionSelection.cs" />
     <Compile Include="$(Shared)/Models/MapFilterCatalog.cs" />
+    <Compile Include="$(Shared)/Models/EnemyFilter.cs" />
     <Compile Include="$(Shared)/Models/RuntimeConfiguration.cs" />
     <Compile Include="$(Shared)/Models/CoreRuntimeStatus.cs" />
     <Compile Include="$(Shared)/Models/CoreLogEntry.cs" />

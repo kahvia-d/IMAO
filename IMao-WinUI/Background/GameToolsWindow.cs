@@ -25,6 +25,9 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
     private List<ToolEntry> entries = [];
     private List<string> visibleIds = [];
     private MapFilterGroup? category;
+    private EnemyFilter enemyFilter = new();
+    private EnemyFilter? enemyDraft;
+    private bool EditingEnemy => Filtering && groupPage == "enemy";
     private string mode = "", groupPage = "", query = "", name = "", title = "", subtitle = "", notice = "", loan = "";
     private bool selectedOnly, busy, returnFailed;
     private int selected, columns=1, gridStart;
@@ -71,7 +74,7 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
     public void SetBusy(bool value) { busy = value; Draw(); }
     public void SetNotice(string message) { notice = message; Draw(); }
     public void SetReturnFailed(string message) { returnFailed = true; notice = message; Render(true); }
-    public void ShowPage(string page) { Page = page; CanvasTool = "pan"; groupPage = notice = ""; Render(true); }
+    public void ShowPage(string page) { Page = page; CanvasTool = "pan"; groupPage = notice = ""; enemyDraft = null; Render(true); }
     public void SetCanvas(string tool) { CanvasTool = tool; Render(true); }
     public void FocusCurrent() { if (!IsClosed && GetForegroundWindow() == Handle) SetFocus(Handle); }
     public void RenderRoute(RoutePlanningState next)
@@ -143,7 +146,7 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
         {
             ++SelectionVersion; selected = scroll = 0;
             if (prompt!=null && !farmQuestion) selected=entries.FindIndex(e=>e.Key=="cancel");
-            else if (Filtering && groupPage.Length>0 && entries.Count>gridStart)
+            else if (Filtering && !EditingEnemy && groupPage.Length>0 && entries.Count>gridStart)
                 selected=Math.Max(gridStart,entries.FindIndex(gridStart,e=>e.Active));
             else selected=Math.Max(0,entries.FindIndex(e=>e.Enabled));
         }
@@ -178,13 +181,36 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
             (category.Name.Contains(text,StringComparison.OrdinalIgnoreCase) ||
              GameText.InEnglish(category.Name).Contains(text,StringComparison.OrdinalIgnoreCase) ||
              category.Acronym.Contains(text,StringComparison.OrdinalIgnoreCase));
-        visibleIds = items.Where(i => (preset || i.Matches(text)) && (!selectedOnly || byId[i.Id].IsEnabled)).Select(i => i.Id).ToList();
+        bool enemy = category?.Key == EnemyFilter.CategoryKey && filters.Catalog.EnemyOptions.Count > 0;
+        var candidates = items.Where(i => (preset || i.Matches(text)) && (!selectedOnly || byId[i.Id].IsEnabled));
+        string enemyTitle = filters.L("敌人筛选", "Enemy filters");
+        if (EditingEnemy && enemyDraft != null)
+        {
+            title = enemyTitle;
+            gridStart = 0;
+            foreach (var option in filters.Catalog.EnemyOptions)
+                entries.Add(new("facet:" + option.Key, option.Label(filters.English), Active: enemyDraft.Contains(option), Icon: option.Icon));
+            int count = candidates.Count(enemyDraft.Matches);
+            entries.Add(new("resetEnemy", filters.L("重置", "Reset")));
+            entries.Add(new("applyEnemy", filters.L($"应用 · {count} 类敌人", $"Apply · {count} types"), Active: true));
+            return;
+        }
+        if (enemy) candidates = candidates.Where(enemyFilter.Matches);
+        visibleIds = candidates.Select(i => i.Id).ToList();
         subtitle = filters.Summary(visibleIds.Count);
         string label = mode switch { "characters" => filters.Characters, "weapons" => filters.Weapons, _ => category==null ? filters.AllCategories : filters.CategoryLabel(category.Name) };
         entries.Add(new("categories",label));
+        if (enemy)
+            entries.Add(new("enemy",enemyTitle + (enemyFilter.Count > 0 ? $" · {enemyFilter.Count}" : ""), Active: enemyFilter.Count > 0));
         if (isPreset) entries.Add(new("preset",category?.DisplayName ?? UiText.Get("无匹配预设"),"",groups.Length > 0,false,category?.IconPath));
         entries.Add(new("selected",filters.SelectedOnly,"",true,selectedOnly));
         entries.Add(new("gapFill",state.GapFillModeEnabled ? UiText.Get("查漏补缺：开") : UiText.Get("查漏补缺：关"),"",true,state.GapFillModeEnabled));
+        if (enemy && enemyFilter.Count > 0)
+        {
+            foreach (var option in filters.Catalog.EnemyOptions.Where(enemyFilter.Contains))
+                entries.Add(new("remove:" + option.Key, option.Label(filters.English) + " ×"));
+            if (enemyFilter.Count > 1) entries.Add(new("clearEnemy",filters.L("清空条件","Clear filters")));
+        }
         entries.Add(new("enable",filters.EnableResults,"",visibleIds.Any(id=>!byId[id].IsEnabled)));
         entries.Add(new("disable",filters.DisableResults,"",visibleIds.Any(id=>byId[id].IsEnabled)));
         if (filters.CatalogWarning.Length > 0) entries.Add(new("warning",UiText.Get("目录提示")));
@@ -218,7 +244,7 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
         if (selected<slots.Length)
         {
             var slot=slots[selected];
-            if (slot.Pinned) scroll=0;
+            if (slot.Pinned) { if (!EditingEnemy) scroll=0; }
             else
             {
                 if (slot.Y+slot.H-scroll>limit) scroll=slot.Y+slot.H-limit;
@@ -235,6 +261,18 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
         if (prompt!=null) return selected+delta;
         if (Filtering)
         {
+            if (EditingEnemy)
+            {
+                int footer = entries.Count - 2;
+                if (action is GamepadAction.Left or GamepadAction.Right)
+                    return Math.Clamp(selected + delta, 0, entries.Count - 1);
+                if (selected >= footer) return delta < 0 ? footer - 1 : entries.Count - 1;
+                var currentSlot = slots[selected];
+                var next = Enumerable.Range(0,footer).Where(i => (slots[i].Y-currentSlot.Y)*delta > 0)
+                    .OrderBy(i => Math.Abs(slots[i].Y-currentSlot.Y)).ThenBy(i => Math.Abs(slots[i].X-currentSlot.X))
+                    .FirstOrDefault(delta < 0 ? 0 : entries.Count - 1);
+                return next;
+            }
             if (groupPage.Length>0) return Math.Clamp(selected+delta,Math.Min(gridStart,entries.Count-1),entries.Count-1);
             if (selected>=gridStart)
             {
@@ -290,8 +328,29 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
         {
             notice = "";
             var picker=groupPage;
+            if (EditingEnemy && enemyDraft != null)
+            {
+                switch (key)
+                {
+                    case "resetEnemy": enemyDraft.Clear(); Render(); return;
+                    case "applyEnemy": enemyFilter = enemyDraft; break;
+                    case "back": case "close": break;
+                    default:
+                        if (key.StartsWith("facet:", StringComparison.Ordinal))
+                            enemyDraft.Toggle(filters.Catalog.EnemyOptions.First(o => o.Key == key[6..]));
+                        Render();
+                        return;
+                }
+                groupPage = "";
+                enemyDraft = null;
+                Render(true);
+                Select(entries.FindIndex(e => e.Key == "enemy"));
+                return;
+            }
             switch (key)
             {
+                case "enemy": enemyDraft=enemyFilter.Copy(); groupPage="enemy"; break;
+                case "clearEnemy": enemyFilter.Clear(); groupPage=""; break;
                 case "back" when groupPage.Length>0: groupPage=""; break;
                 case "categories": case "preset": groupPage=groupPage==key?"":key; break;
                 case "characters": case "weapons": mode=key; category=null; groupPage=""; break;
@@ -305,6 +364,12 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
                     if (!filters.SetEnabled(visibleIds,key == "enable")) SetNotice(filters.Message);
                     return;
                 default:
+                    if (key.StartsWith("remove:", StringComparison.Ordinal))
+                    {
+                        enemyFilter.Toggle(filters.Catalog.EnemyOptions.First(o => o.Key == key[7..]));
+                        groupPage="";
+                        break;
+                    }
                     if (key.StartsWith("item:",StringComparison.Ordinal))
                     {
                         var row = byId[key[5..]];

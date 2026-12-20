@@ -80,6 +80,7 @@ public sealed partial class FilterControl : UserControl
     }
     private void Control_Unloaded(object sender, RoutedEventArgs e)
     {
+        CloseEnemyPanel(false, false);
         if (subscribed) { selection.Changed -= Selection_Changed; subscribed = false; }
         CategoryPicker.IsDropDownOpen = PresetPicker.IsDropDownOpen = false;
         CatalogNotice.Flyout.Hide();
@@ -112,6 +113,7 @@ public sealed partial class FilterControl : UserControl
         FilterWarning.IsOpen = !compact && selection.CatalogWarning.Length > 0;
         CatalogNotice.Visibility = compact && selection.CatalogWarning.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         FilterToolbarScroll.MaxHeight = Math.Max(100, height - 108);
+        if (enemyDraft != null) LayoutEnemyPanel();
     }
     private void RefreshResults()
     {
@@ -125,6 +127,8 @@ public sealed partial class FilterControl : UserControl
             (group.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
              IMao_WinUI.Core.Helpers.GameText.InEnglish(group.Name).Contains(query, StringComparison.OrdinalIgnoreCase) ||
              group.Acronym.Contains(query, StringComparison.OrdinalIgnoreCase));
+        UpdateEnemyTools(choice?.Key);
+        if (choice?.Key == EnemyFilter.CategoryKey) items = items.Where(enemyFilter.Matches);
         var next = items.Where(item => groupNameMatches || item.Matches(query)).Select(item => rows[item.Id])
             .Where(row => SelectedOnly.IsChecked != true || row.IsEnabled).ToList();
         if (!next.SequenceEqual(visibleRows))
@@ -145,6 +149,7 @@ public sealed partial class FilterControl : UserControl
         SyncStatus.Text = selection.Message;
         SyncStatus.Foreground = (Brush)Application.Current.Resources[selection.HasSaveError ? "IMaoDangerBrush" : selection.IsSyncPending ? "IMaoWarningBrush" : "IMaoSecondaryTextBrush"];
         RetrySync.Visibility = selection.IsSyncPending && !selection.IsSynchronizing ? Visibility.Visible : Visibility.Collapsed;
+        if (enemyDraft != null) PreviewEnemyFilter();
         if (gamepadActive) UpdateGamepadHint();
     }
     private void RefreshPresets(bool reset)
@@ -191,6 +196,7 @@ public sealed partial class FilterControl : UserControl
     public bool HandleGamepad(GamepadAction action)
     {
         if (!IsLoaded || !IsEnabled) return false;
+        if (enemyDraft != null) return HandleEnemyGamepad(action);
         if (action == GamepadAction.Back)
         {
             if (catalogNoticeOpen) { CatalogNotice.Flyout.Hide(); return true; }
@@ -236,6 +242,7 @@ public sealed partial class FilterControl : UserControl
             toolIndex = Math.Clamp(toolIndex, 0, tools.Count - 1);
             var tool = tools[toolIndex];
             if (tool is ComboBox combo) combo.IsDropDownOpen = true;
+            else if (ReferenceEquals(tool, EnemyEntry)) OpenEnemyPanel();
             else if (ReferenceEquals(tool, SelectedOnly)) { SelectedOnly.IsChecked = SelectedOnly.IsChecked != true; RefreshResults(); }
             else if (ReferenceEquals(tool, AdditionalFilterButton)) InvokeAdditionalFilterButton?.Invoke();
             else if (ReferenceEquals(tool, SelectResults)) SelectResults_Click(tool, new());
@@ -252,7 +259,7 @@ public sealed partial class FilterControl : UserControl
         }
         UpdateGamepadHint(); return true;
     }
-    private List<Control> Tools() => new Control?[] { SearchBox, CategoryPicker, PresetPicker, SelectedOnly, AdditionalFilterButton, SelectResults, ClearResults, CatalogNotice, RetrySync }
+    private List<Control> Tools() => new Control?[] { SearchBox, CategoryPicker, EnemyEntry, PresetPicker, SelectedOnly, AdditionalFilterButton, SelectResults, ClearResults, CatalogNotice, RetrySync }
         .OfType<Control>()
         .Where(control => control.Visibility == Visibility.Visible && control.IsEnabled).ToList();
     private void FocusTool()

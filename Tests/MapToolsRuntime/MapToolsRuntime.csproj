@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../IMao-WinUI/EnemyFilters.props" />
   <PropertyGroup>
     <OutputType>WinExe</OutputType><TargetFramework>net8.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion><SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
@@ -18,6 +19,7 @@
     <Page Include="../../IMao-WinUI/Styles/IMaoTheme.xaml" Link="Styles/IMaoTheme.xaml" />
     <Page Include="../../IMao-WinUI/Views/Controls/FilterControl.xaml" Link="Views/Controls/FilterControl.xaml" />
     <Compile Include="../../IMao-WinUI/Views/Controls/FilterControl.xaml.cs" Link="Production/FilterControl.xaml.cs" />
+    <Compile Include="../../IMao-WinUI/Views/Controls/FilterControl.Enemy.cs" Link="Production/FilterControl.Enemy.cs" />
     <Compile Include="../../IMao-WinUI/Views/MapToolsWindow.cs" Link="Production/MapToolsWindow.cs" />
     <Compile Include="../../IMao-WinUI/Views/RouteGamepadInputHost.cs" Link="Production/RouteGamepadInputHost.cs" />
     <!-- Folders rather than a hand-picked list. The list this replaces named each production file one by one,

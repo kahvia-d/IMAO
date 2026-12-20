@@ -13,6 +13,7 @@ public sealed class MapFilterItem
     public string Category { get; }
     public string LegacyCategory { get; }
     public string? IconPath { get; }
+    internal EnemyTags? Enemy { get; init; }
 
     internal MapFilterItem(MapFilterSourceItem source, string officialName, string category, string? iconPath)
     {
@@ -69,11 +70,12 @@ public sealed class MapFilterCatalog
     public IReadOnlyList<MapFilterGroup> Categories { get; }
     public IReadOnlyList<MapFilterGroup> CharacterGroups { get; }
     public IReadOnlyList<MapFilterGroup> WeaponGroups { get; }
+    internal IReadOnlyList<EnemyOption> EnemyOptions { get; }
     public IReadOnlyList<string> Warnings { get; }
     public string LastError => string.Join(Environment.NewLine, Warnings);
     public bool HasOfficialCatalog { get; }
 
-    private sealed record OfficialItem(string Name, string Category, int Order);
+    private sealed record OfficialItem(string Name, string Category, int Order, EnemyTags? Enemy);
     private sealed class Shortcut(string id, string name, string kind, string acronym)
     {
         public string Id { get; } = id;
@@ -85,12 +87,13 @@ public sealed class MapFilterCatalog
 
     private MapFilterCatalog(IEnumerable<MapFilterItem> items, IEnumerable<MapFilterGroup> categories,
         IEnumerable<MapFilterGroup> characters, IEnumerable<MapFilterGroup> weapons,
-        IEnumerable<string> warnings, bool hasOfficialCatalog)
+        List<string> warnings, bool hasOfficialCatalog)
     {
         Items = Array.AsReadOnly(items.ToArray());
         Categories = Array.AsReadOnly(categories.ToArray());
         CharacterGroups = Array.AsReadOnly(characters.ToArray());
         WeaponGroups = Array.AsReadOnly(weapons.ToArray());
+        EnemyOptions = EnemyFilter.Options(Items, warnings);
         Warnings = Array.AsReadOnly(warnings.Distinct(StringComparer.Ordinal).ToArray());
         HasOfficialCatalog = hasOfficialCatalog;
     }
@@ -168,7 +171,10 @@ public sealed class MapFilterCatalog
                     {
                         string id = NormalizeOfficialId(Text(item, "id")), name = Text(item, "name");
                         if (id.Length == 0 || name.Length == 0 || Children(item, out _)) continue;
-                        official.TryAdd(id, new OfficialItem(name, categoryName, official.Count));
+                        if (official.ContainsKey(id)) continue;
+                        var tags = categoryName == "敌人" && available.ContainsKey(id)
+                            ? EnemyTags.Read(id, item, warnings) : null;
+                        official.Add(id, new OfficialItem(name, categoryName, official.Count, tags));
                     }
                 }
             }
@@ -184,7 +190,7 @@ public sealed class MapFilterCatalog
         {
             official.TryGetValue(source.Id, out OfficialItem? metadata);
             return new MapFilterItem(source, metadata?.Name ?? source.Name, metadata?.Category ?? "补充分类",
-                icons.GetValueOrDefault(source.Id));
+                icons.GetValueOrDefault(source.Id)) { Enemy = metadata?.Enemy };
         }).ToArray();
         var byId = items.ToDictionary(item => item.Id, StringComparer.Ordinal);
         var categories = items.GroupBy(item => item.Category, StringComparer.Ordinal)
