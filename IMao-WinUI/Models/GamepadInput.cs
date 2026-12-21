@@ -2,7 +2,7 @@ namespace IMao_WinUI.Models;
 
 public enum GamepadInputMode { Disabled, Map, List, Detail, Menu, Image, Gameplay,
     /// <summary>手柄开出的攻略窗口开着，但聚焦在游戏上：这段手柄输入全部留给游戏，只等 LS 的切换请求。</summary>
-    GuidePassive }
+    GuidePassive, EnemyFilter }
 public readonly record struct GamepadInputContext(GamepadInputMode Mode, string Token, bool CanComplete = false,
     GamepadButtons EntryButton = GamepadButtons.LB, bool CanCollectAll = false, bool CanSkip = false);
 public enum GamepadAction
@@ -16,7 +16,7 @@ public enum GamepadAction
     CloseGuide,
     // The nearby completion list: hold to collect every listed point; the guide detail
     // page: one press enlarges the picture; the enlarged picture: trigger zoom.
-    CompleteAll, ExpandImage, ZoomIn, ZoomOut
+    CompleteAll, ExpandImage, ZoomIn, ZoomOut, ResetEnemyFilters, ApplyEnemyFilters
 }
 
 [Flags]
@@ -229,6 +229,10 @@ public sealed class GamepadInputInterpreter
         if (sample.AxesNeutral && sample.Buttons == GamepadButtons.X &&
             context.Mode == GamepadInputMode.List && context.CanCollectAll)
         { pendingRelease = GamepadButtons.X; repeating = null; return Hold(GamepadAction.CompleteAll, now); }
+        // Unlike a guide action, an early release of X in the filter has no tap fallback.
+        if (context.Mode == GamepadInputMode.EnemyFilter && sample.AxesNeutral &&
+            sample.Buttons == GamepadButtons.X && pendingRelease is GamepadButtons.None or GamepadButtons.X)
+        { pendingRelease = GamepadButtons.X; repeating = null; return Hold(GamepadAction.ResetEnemyFilters, now); }
         holdAction = null;
 
         // Discrete actions fire on release. A close/accept press cannot survive into
@@ -236,7 +240,7 @@ public sealed class GamepadInputInterpreter
         // X joins them on a detail page, where one press enlarges the guide picture.
         GamepadButtons discrete = GamepadButtons.A | GamepadButtons.B | GamepadButtons.Y |
             GamepadButtons.LB | GamepadButtons.RB;
-        if (context.Mode == GamepadInputMode.Detail) discrete |= GamepadButtons.X;
+        if (context.Mode is GamepadInputMode.Detail or GamepadInputMode.EnemyFilter) discrete |= GamepadButtons.X;
         if (pendingRelease != GamepadButtons.None)
         {
             if (sample.Neutral)
@@ -366,6 +370,9 @@ public sealed class GamepadInputInterpreter
         // HoldAction 必须一路带着：攻略窗口用它区分"长按 A 完成"和"长按 Y 跳过"，
         // 两者共用同一条进度通道，丢了动作就会把跳过进度画到完成条上。
         if (progress < 1) return new(HoldProgress: progress, HoldAction: action);
+        // The neutral sample after a completed hold clears the barrier. No tap
+        // may survive it and swallow the next button (e.g. X reset then Y apply).
+        pendingRelease = GamepadButtons.None;
         holdAction = null; waiting = true;
         return new(action, 1, true, action);
     }
@@ -387,6 +394,7 @@ public sealed class GamepadInputInterpreter
     {
         GamepadButtons.A => GamepadAction.Accept,
         GamepadButtons.B => GamepadAction.Back,
+        GamepadButtons.Y when mode == GamepadInputMode.EnemyFilter => GamepadAction.ApplyEnemyFilters,
         GamepadButtons.Y when mode is GamepadInputMode.List or GamepadInputMode.Detail => GamepadAction.OpenRouteMenu,
         GamepadButtons.X when mode == GamepadInputMode.Detail => GamepadAction.ExpandImage,
         GamepadButtons.LB when mode is GamepadInputMode.Detail or GamepadInputMode.Image => GamepadAction.PreviousPage,

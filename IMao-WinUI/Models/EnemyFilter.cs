@@ -5,6 +5,13 @@ namespace IMao_WinUI.Models;
 
 internal enum EnemyFacet { Set, Cost, Material }
 
+internal enum EnemyPadPhase { Idle, HoldingReset, ResetDone, PressingApply, Applied }
+
+internal readonly record struct EnemyPadFeedback(EnemyPadPhase Phase, double Progress = 0)
+{
+    public bool Confirmed => Phase is EnemyPadPhase.ResetDone or EnemyPadPhase.Applied;
+}
+
 internal sealed record EnemyOption(EnemyFacet Facet, string Id, string Name, string? Icon)
 {
     public string Key => $"{Facet}:{Id}";

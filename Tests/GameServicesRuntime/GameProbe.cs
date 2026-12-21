@@ -284,6 +284,48 @@ internal sealed partial class GameToolsWindow
             Check(ui.enemyFilter.Count==3 && !ui.EditingEnemy, "gamepad back cancels draft");
             ui.InvokeAsync("clearEnemy").GetAwaiter().GetResult();
             Check(ui.visibleIds.Count==enemyCount && filters.Version==version, "clear enemy chips restores results without saving");
+            using (var shortcuts = new MapToolsController(core,filters))
+            {
+                var surface=typeof(MapToolsController).GetField("window",
+                    System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
+                surface.SetValue(shortcuts,ui);
+                long clock=Environment.TickCount64;
+                void Feed(GamepadButtons buttons, int elapsed=50) => shortcuts.Feed(new(true,0,buttons),clock+=elapsed);
+                Feed(GamepadButtons.None);
+                ui.InvokeAsync("enemy").GetAwaiter().GetResult();
+                Feed(GamepadButtons.None);
+                Feed(GamepadButtons.A);
+                Feed(GamepadButtons.None);
+                int focusBefore=ui.selected;
+                Check(ui.enemyDraft?.Count==1 && focusBefore==0,"first facet selected without leaving the grid");
+                Feed(GamepadButtons.X);
+                Feed(GamepadButtons.X,180);
+                Feed(GamepadButtons.X,180);
+                Check(ui.enemyFeedback.Phase==EnemyPadPhase.HoldingReset && ui.enemyFeedback.Progress==0.6 &&
+                    ui.enemyDraft?.Count==1 && ui.selected==focusBefore,"X shows proportional progress without moving focus");
+                ui.Capture(Path.Combine(temp,"enemy-hold.bmp"));
+                Feed(GamepadButtons.None);
+                Check(ui.enemyFeedback==default && ui.enemyDraft?.Count==1,"short X cancels the reset");
+                Feed(GamepadButtons.X);
+                for(int i=0;i<4;i++) Feed(GamepadButtons.X,150);
+                Check(ui.enemyFeedback.Phase==EnemyPadPhase.ResetDone && ui.enemyDraft?.Count==0 && ui.EditingEnemy &&
+                    ui.selected==focusBefore && filters.Version==version,"holding X resets only the draft at the same focus");
+                ui.Capture(Path.Combine(temp,"enemy-reset.bmp"));
+                Feed(GamepadButtons.None);
+                Feed(GamepadButtons.A);
+                Feed(GamepadButtons.None);
+                Feed(GamepadButtons.Y);
+                Check(ui.enemyFeedback.Phase==EnemyPadPhase.PressingApply && ui.EditingEnemy,"Y press lights up Apply");
+                Feed(GamepadButtons.None);
+                Check(!ui.EditingEnemy && ui.enemyFeedback.Phase==EnemyPadPhase.Applied && ui.enemyFilter.Count==1 &&
+                    ui.entries[ui.selected].Key=="enemy" && ui.visibleIds.Count<enemyCount && filters.Version==version,
+                    "Y applies from the grid, restores focus, and leaves map selection alone");
+                ui.Capture(Path.Combine(temp,"enemy-applied.bmp"));
+                Feed(GamepadButtons.None,1100);
+                Check(ui.enemyFeedback==default,"application confirmation clears");
+                ui.InvokeAsync("remove:Set:1").GetAwaiter().GetResult();
+                surface.SetValue(shortcuts,null);
+            }
             ui.ShowPage("route");
             ui.RenderRoute(new(){Enabled=true,SelectedCount=4,Start=new(){Valid=true}});
             ui.Capture(Path.Combine(temp,"game-route.bmp"));

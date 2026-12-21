@@ -15,11 +15,47 @@ internal static class GamepadInputTests
         VerifyNewReleaseBoundaries(check);
         VerifyCompletion(check);
         VerifyGuideSkip(check);
+        VerifyEnemyFilters(check);
         VerifyReleasedActions(check);
         VerifyCancellationBoundaries(check);
         VerifyDirectionalRepeat(check);
         VerifyConfiguration(root, check);
         VerifyToolToggleChord(check);
+    }
+
+    private static void VerifyEnemyFilters(Action<bool,string> check)
+    {
+        var context = new GamepadInputContext(GamepadInputMode.EnemyFilter, "tools:filter:1");
+        var run = new InputRun(context);
+        var hold = run.Hold(GamepadButtons.X, GamepadInputInterpreter.HoldMilliseconds - 1);
+        check(hold.All(u => u.Action == null) && hold.Any(u => u.HoldAction == GamepadAction.ResetEnemyFilters &&
+            u.HoldProgress is > 0 and < 1) && run.Step(GamepadButtons.None) == default,
+            "enemy reset shows progress and an early X release never resets");
+        var full = run.Hold(GamepadButtons.X, GamepadInputInterpreter.HoldMilliseconds);
+        check(full[^1].Action == GamepadAction.ResetEnemyFilters && full[^1].HoldProgress == 1 &&
+            run.Hold(GamepadButtons.X, 900).All(u => u.Action == null) && run.Step(GamepadButtons.None).Action == null,
+            "enemy reset fires at 600 ms, only once until X is released");
+        check(run.Step(GamepadButtons.Y).Action == null && run.Step(GamepadButtons.None).Action == GamepadAction.ApplyEnemyFilters &&
+            run.Step(GamepadButtons.None).Action == null, "enemy Y applies once on release");
+        foreach (var interrupt in new[] { Sample(GamepadButtons.X | GamepadButtons.Y),
+            Sample(GamepadButtons.X) with { LeftX = 16000 }, Sample(GamepadButtons.X) with { Connected = false },
+            Sample(GamepadButtons.Y), Sample(GamepadButtons.X) with { RightTrigger = 99 } })
+        {
+            run.Hold(GamepadButtons.X, 400);
+            check(run.Step(interrupt).WaitingForRelease && run.Hold(GamepadButtons.X, 700).All(u => u.Action == null) &&
+                run.Step(GamepadButtons.None).Action == null, "mixed input or disconnect cancels the enemy hold");
+        }
+        run.Hold(GamepadButtons.X, 450);
+        check(run.Step(GamepadButtons.X, 251).WaitingForRelease && run.Step(GamepadButtons.None).Action == null,
+            "a stale sample cannot finish an enemy reset");
+        run.Step(GamepadButtons.Y);
+        run.Context = context with { Token = "tools:filter:2" };
+        check(run.Step(GamepadButtons.None).Action == null, "a pending Y cannot apply a reopened draft");
+        run.Context = new(GamepadInputMode.Menu, "tools:filter");
+        run.Step(GamepadButtons.None);
+        check(run.Hold(GamepadButtons.X, 800).All(u => u.Action == null) && run.Step(GamepadButtons.None).Action == null &&
+            run.Step(GamepadButtons.Y).Action == null && run.Step(GamepadButtons.None).Action == null,
+            "X and Y outside enemy editing do not trigger filter shortcuts");
     }
 
     // 攻略内「长按 Y 跳过当前导航目标」：只有 CanSkip（当前导航目标的攻略）才把 Y 变成

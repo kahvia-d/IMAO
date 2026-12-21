@@ -163,10 +163,10 @@ internal sealed partial class GameToolsWindow
             }
             y += ((offset + cols - 1) / cols) * (height + 6) + 7;
         }
-        limit -= 46;
-        int reset = Math.Min(105,available/3);
-        slots[i++] = new(19,limit+6,reset,36,true);
-        slots[i] = new(19+reset+8,limit+6,available-reset-8,36,true);
+        limit -= 52;
+        int reset = Math.Min(filters.English ? 168 : 144, (available-8)*45/100);
+        slots[i++] = new(19,limit+8,reset,40,true);
+        slots[i] = new(19+reset+8,limit+8,available-reset-8,40,true);
         return y;
     }
 

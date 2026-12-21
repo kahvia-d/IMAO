@@ -27,7 +27,13 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
     private MapFilterGroup? category;
     private EnemyFilter enemyFilter = new();
     private EnemyFilter? enemyDraft;
-    private bool EditingEnemy => Filtering && groupPage == "enemy";
+    public bool EditingEnemy => Filtering && groupPage == "enemy";
+    private EnemyPadFeedback enemyFeedback;
+    public void SetEnemyPadFeedback(EnemyPadFeedback feedback)
+    {
+        enemyFeedback = feedback;
+        if (!IsClosed && Filtering) Draw();
+    }
     private string mode = "", groupPage = "", query = "", name = "", title = "", subtitle = "", notice = "", loan = "";
     private bool selectedOnly, busy, returnFailed;
     private int selected, columns=1, gridStart;
@@ -191,7 +197,7 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
             foreach (var option in filters.Catalog.EnemyOptions)
                 entries.Add(new("facet:" + option.Key, option.Label(filters.English), Active: enemyDraft.Contains(option), Icon: option.Icon));
             int count = candidates.Count(enemyDraft.Matches);
-            entries.Add(new("resetEnemy", filters.L("重置", "Reset")));
+            entries.Add(new("resetEnemy", filters.L("长按重置", "Hold to reset")));
             entries.Add(new("applyEnemy", filters.L($"应用 · {count} 类敌人", $"Apply · {count} types"), Active: true));
             return;
         }
@@ -305,6 +311,8 @@ internal sealed partial class GameToolsWindow : IMapToolsSurface
         if (GetFocus()==edit) SetFocus(Handle);
         switch (action)
         {
+            case GamepadAction.ResetEnemyFilters when EditingEnemy: return InvokeAsync("resetEnemy");
+            case GamepadAction.ApplyEnemyFilters when EditingEnemy: return InvokeAsync("applyEnemy");
             case GamepadAction.Back: return InvokeAsync("back");
             case GamepadAction.Accept: return InvokeAsync(entries.ElementAtOrDefault(selected)?.Key ?? "");
             case GamepadAction.Down: case GamepadAction.Up: case GamepadAction.Left: case GamepadAction.Right:

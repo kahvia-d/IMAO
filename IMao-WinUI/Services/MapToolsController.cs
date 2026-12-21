@@ -43,6 +43,8 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     private readonly DispatcherQueueTimer? timer;
 #endif
     private readonly GamepadInputInterpreter navigation = new();
+    private EnemyPadFeedback enemyFeedback;
+    private long feedbackUntil;
     private readonly LinkedList<(GamepadSample Sample, long At)> samples = new();
     private readonly SemaphoreSlim transport = new(1, 1);
     private IMapToolsSurface? window;
@@ -298,6 +300,8 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
 #endif
     internal async void Tick()
     {
+        if (enemyFeedback != default && Environment.TickCount64 >= feedbackUntil)
+            SetEnemyFeedback(default, 0);
         if (disposed || window is null || opening || querying || closing) return;
         // The coordinator owns the lease and cancels its own request on timeout.
         // Do not retire the source while a delayed activation still depends on it.
@@ -379,11 +383,43 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
         }
     }
 
+    private void SetEnemyFeedback(EnemyPadFeedback next, long now)
+    {
+        // The ordinary tools tick also clears feedback if controller samples stop.
+        feedbackUntil = now + (next.Confirmed ? 1000 : 250);
+        if (enemyFeedback == next) return;
+        enemyFeedback = next;
+        window?.SetEnemyPadFeedback(next);
+    }
+
+    private void FeedMenu(IMapToolsSurface surface, GamepadSample sample, long now)
+    {
+        bool editing = surface.EditingEnemy;
+        var mode = editing ? GamepadInputMode.EnemyFilter : GamepadInputMode.Menu;
+        var update = navigation.Update(sample, new(mode, $"tools:{generation}:{surface.Page}:{returnFailed}:{surface.SelectionVersion}"), now);
+        if (update.Action is { } action) _ = surface.HandleGamepadAsync(action);
+
+        if (!editing && enemyFeedback == default) return;
+        if (update.Action == GamepadAction.ResetEnemyFilters)
+            SetEnemyFeedback(new(EnemyPadPhase.ResetDone), now);
+        else if (update.Action == GamepadAction.ApplyEnemyFilters)
+            SetEnemyFeedback(new(EnemyPadPhase.Applied), now);
+        else if (update.HoldAction == GamepadAction.ResetEnemyFilters)
+            SetEnemyFeedback(new(EnemyPadPhase.HoldingReset, update.HoldProgress), now);
+        else if (editing && !update.WaitingForRelease && sample.Buttons == GamepadButtons.Y && sample.AxesNeutral)
+            SetEnemyFeedback(new(EnemyPadPhase.PressingApply), now);
+        else if (!enemyFeedback.Confirmed || update.Action != null || now >= feedbackUntil ||
+                 surface.EditingEnemy != (enemyFeedback.Phase == EnemyPadPhase.ResetDone))
+            SetEnemyFeedback(default, now);
+    }
+
     public void Feed(GamepadSample sample, long now)
     {
-        if (window is null || opening || closing || handoff || !OwnsForeground()) { navigation.Reset(); return; }
+        if (window is null || opening || closing || handoff || !OwnsForeground())
+        { navigation.Reset(); SetEnemyFeedback(default, now); return; }
         if (!sample.Connected)
         {
+            SetEnemyFeedback(default, now);
             navigation.Reset(); samples.Clear();
             bool cancel = controllerConnected && canvasControllerOwned;
             controllerConnected = canvasControllerOwned = false; lastSampleAt = 0;
@@ -396,11 +432,10 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
             if(update.Action is { } action)window.HandleHandFarmGamepad(action);
             return;
         }
-        if (!window.CanInteract || commandBusy) { navigation.Reset(); return; }
+        if (!window.CanInteract || commandBusy) { navigation.Reset(); SetEnemyFeedback(default, now); return; }
         if (window.CanvasTool == "pan")
         {
-            var update = navigation.Update(sample, new(GamepadInputMode.Menu, $"tools:{generation}:{window.Page}:{returnFailed}:{window.SelectionVersion}"), now);
-            if (update.Action is { } action) _ = window.HandleGamepadAsync(action);
+            FeedMenu(window, sample, now);
             return;
         }
         if (canvasControllerOwned && lastSampleAt != 0 && now - lastSampleAt > 250)
@@ -886,7 +921,7 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     private async Task RetireAsync()
     {
         var retired = window; var session = sessionId;
-        window = null; sessionId = 0; ++generation;
+        window = null; enemyFeedback = default; sessionId = 0; ++generation;
         var cancellation = sessionCancellation; sessionCancellation = null;
         cancellation?.Cancel(); cancellation?.Dispose();
         samples.Clear(); navigation.Reset(); opening = handoff = returnFailed = closing = querying = sending = commandBusy = false;

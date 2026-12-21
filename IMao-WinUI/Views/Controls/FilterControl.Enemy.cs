@@ -18,6 +18,52 @@ public sealed partial class FilterControl
     private readonly List<ToggleButton> enemyButtons = [];
     private int enemyFocus;
     private string EnemyCaption => L("敌人筛选", "Enemy filters");
+    internal bool EditingEnemy => enemyDraft != null;
+    internal event Action? EnemyPanelChanged;
+    private EnemyPadFeedback enemyFeedback;
+    private bool ShowPadShortcuts => CompactMode || gamepadActive;
+    private static Brush EnemyBrush(byte r, byte g, byte b) => new SolidColorBrush(Windows.UI.Color.FromArgb(255, r, g, b));
+
+    internal void SetEnemyPadFeedback(EnemyPadFeedback feedback)
+    {
+        var last = enemyFeedback.Phase;
+        enemyFeedback = feedback;
+        if (last == EnemyPadPhase.Applied || feedback.Phase == EnemyPadPhase.Applied)
+            UpdateEnemyTools((CategoryPicker.SelectedItem as CategoryChoice)?.Key);
+        if (!EditingEnemy) return;
+        if (last != feedback.Phase) RefreshEnemyBadges();
+        ResetScale.ScaleX = feedback.Progress;
+    }
+
+    private void RefreshEnemyBadges()
+    {
+        bool pad = ShowPadShortcuts;
+        var phase = enemyFeedback.Phase;
+        bool holding = phase == EnemyPadPhase.HoldingReset;
+        bool done = phase == EnemyPadPhase.ResetDone;
+        string x = FormatGamepadButtons("X"), y = FormatGamepadButtons("Y");
+        var resetTint = x == "□" ? EnemyBrush(255,151,205) : EnemyBrush(131,199,255);
+        var success = EnemyBrush(103,223,188);
+        ResetBadge.Visibility = ApplyBadge.Visibility = pad ? Visibility.Visible : Visibility.Collapsed;
+        ResetGlyph.Text = done ? "✓" : x;
+        ResetGlyph.FontSize = !done && x == "□" ? 20 : 15;
+        ResetGlyph.Foreground = done ? success : resetTint;
+        ApplyGlyph.Text = y;
+        ApplyGlyph.FontSize = y == "△" ? 20 : 15;
+        ApplyGlyph.Foreground = y == "△" ? EnemyBrush(100,226,205) : EnemyBrush(255,211,109);
+        // Keep the adjacent Apply target still while the shorter confirmation is visible.
+        bool narrow = selection.English && EnemyPanel.Width < 360;
+        EnemyReset.MinWidth = !pad ? 68 : !selection.English ? 112 : narrow ? 124 : 146;
+        ResetCaption.Text = done ? L("已重置","Reset") : !pad ? L("重置","Reset") :
+            narrow ? "Hold reset" : L("长按重置","Hold to reset");
+        ResetCaption.Foreground = done ? success : (Brush)Application.Current.Resources["IMaoTextBrush"];
+        EnemyReset.BorderBrush = done ? success : holding ? resetTint : (Brush)Application.Current.Resources["IMaoBorderStrongBrush"];
+        ResetFill.Background = resetTint;
+        ResetTrack.Visibility = holding ? Visibility.Visible : Visibility.Collapsed;
+        EnemyApply.Background = phase == EnemyPadPhase.PressingApply ? EnemyBrush(255,223,153) :
+            (Brush)Application.Current.Resources["IMaoAccentBrush"];
+        Automation.SetName(EnemyReset, pad ? L($"长按 {x} 重置", $"Hold {x} to reset") : ResetCaption.Text);
+    }
 
     private void UpdateEnemyTools(string? key)
     {
@@ -26,7 +72,11 @@ public sealed partial class FilterControl
         EnemyEntry.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         EnemyChips.Visibility = enabled && enemyFilter.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (!enabled) return;
-        EnemyLabel.Text = enemyFilter.Count == 0 ? EnemyCaption : $"{EnemyCaption} · {enemyFilter.Count}";
+        bool applied = enemyFeedback.Phase == EnemyPadPhase.Applied;
+        EnemyEntryIcon.Glyph = applied ? "\uE73E" : "\uE71C";
+        EnemyEntryIcon.Foreground = applied ? EnemyBrush(103,223,188) : (Brush)Application.Current.Resources["IMaoAccentBrush"];
+        EnemyLabel.Text = applied ? L("已应用","Applied") :
+            enemyFilter.Count == 0 ? EnemyCaption : $"{EnemyCaption} · {enemyFilter.Count}";
         Automation.SetName(EnemyEntry, EnemyLabel.Text);
     }
 
@@ -51,7 +101,6 @@ public sealed partial class FilterControl
     private void BuildEnemyOptions()
     {
         EnemyTitle.Text = EnemyCaption;
-        EnemyReset.Content = L("重置", "Reset");
         Automation.SetName(EnemyClose, L("取消筛选更改", "Cancel filter changes"));
         foreach (var group in selection.Catalog.EnemyOptions.GroupBy(o => o.Facet))
         {
@@ -108,11 +157,14 @@ public sealed partial class FilterControl
                 Grid.SetRow((FrameworkElement)grid.Children[i], i / columns);
             }
         }
+        RefreshEnemyBadges();
+        PreviewEnemyFilter();
     }
 
     private void OpenEnemyPanel()
     {
         if (EnemyEntry.Visibility != Visibility.Visible || enemyDraft != null) return;
+        SetEnemyPadFeedback(default);
         if (enemyButtons.Count == 0) BuildEnemyOptions();
         enemyDraft = enemyFilter.Copy();
         gamepadInGrid = false;
@@ -121,7 +173,7 @@ public sealed partial class FilterControl
         EnemyOverlay.Visibility = Visibility.Visible;
         FilterToolbarScroll.IsHitTestVisible = ResultsHost.IsHitTestVisible = false;
         LayoutEnemyPanel();
-        PreviewEnemyFilter();
+        EnemyPanelChanged?.Invoke();
         EnemyScroll.ChangeView(null, 0, null, true);
         FocusEnemy(0);
     }
@@ -132,7 +184,9 @@ public sealed partial class FilterControl
         foreach (var button in enemyButtons) button.IsChecked = enemyDraft.Contains((EnemyOption)button.Tag);
         int count = choice.Items.Count(i => enemyDraft.Matches(i) && i.Matches(SearchBox.Text)
             && (SelectedOnly.IsChecked != true || rows[i.Id].IsEnabled));
-        EnemyApply.Content = L($"应用 · {count} 类敌人", $"Apply · {count} types");
+        ApplyCaption.Text = EnemyPanel.Width < (selection.English ? 380 : 340) && ShowPadShortcuts
+            ? L($"应用 · {count}", $"Apply · {count}") : L($"应用 · {count} 类敌人", $"Apply · {count} types");
+        Automation.SetName(EnemyApply, (ShowPadShortcuts ? FormatGamepadButtons("Y") + " " : "") + ApplyCaption.Text);
     }
 
     private void ToggleEnemy(ToggleButton button)
@@ -146,6 +200,9 @@ public sealed partial class FilterControl
         if (enemyDraft == null) return;
         if (apply) enemyFilter = enemyDraft;
         enemyDraft = null;
+        enemyFeedback = default;
+        ResetScale.ScaleX = 0;
+        EnemyPanelChanged?.Invoke();
         EnemyOverlay.Visibility = Visibility.Collapsed;
         FilterToolbarScroll.IsHitTestVisible = ResultsHost.IsHitTestVisible = true;
         if (apply) { RebuildEnemyChips(); RefreshResults(); }
@@ -169,6 +226,8 @@ public sealed partial class FilterControl
         int count = enemyButtons.Count;
         switch (action)
         {
+            case GamepadAction.ResetEnemyFilters: ResetEnemy(); break;
+            case GamepadAction.ApplyEnemyFilters: CloseEnemyPanel(true); break;
             case GamepadAction.Back: CloseEnemyPanel(false); break;
             case GamepadAction.Accept:
                 if (enemyFocus == count + 1) CloseEnemyPanel(true);

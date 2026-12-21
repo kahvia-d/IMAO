@@ -340,10 +340,48 @@ internal sealed partial class GameToolsWindow
                 Text(Filtering?SearchHint:UiText.Get("手绘路线名称"),Pad(r,10),14,dim);
             Box(new(r.X+2,r.Bottom-2,r.W-4,2),focus?gold:0x596372u);
         }
+        void EnemyShortcut(Slot r, ToolEntry e, bool focus, bool hot)
+        {
+            bool reset = e.Key == "resetEnemy";
+            bool holding = reset && enemyFeedback.Phase == EnemyPadPhase.HoldingReset;
+            bool done = reset && enemyFeedback.Phase == EnemyPadPhase.ResetDone;
+            bool pressed = !reset && enemyFeedback.Phase == EnemyPadPhase.PressingApply;
+            string glyph = ButtonsForDevice(reset ? "X" : "Y");
+            uint tint = glyph switch { "□" => 0xff97cd, "△" => 0x64e2cd, "X" => 0x83c7ff, _ => 0xffd36d };
+            const uint success = 0x67dfbc;
+            uint edge = done ? success : holding ? tint : focus || pressed ? ink : hot ? 0x63768cu : 0x304052u;
+            uint fill = reset ? done ? 0x14332du : holding || hot ? 0x24334bu : card : pressed || hot ? 0xffdf99u : gold;
+            Box(r,edge,9);
+            Box(r,fill,9,focus || pressed ? 2 : 1);
+            string label = done ? filters.L("已重置","Reset") : e.Label;
+            if (r.W < Units(label,14)+44)
+                label = reset ? filters.L("重置","Reset") : filters.L("应用","Apply");
+            int span = Math.Min(Units(label,14)+6, r.W-40);
+            int x = r.X + (r.W-span-29)/2;
+            int y = r.Y + (r.H-22)/2 - (holding ? 1 : 0);
+            Box(new(x,y,22,22),done ? success : canvas,11);
+            int glyphSize = !done && glyph is "□" or "△" ? 18 : 15;
+            Text(done ? "✓" : glyph,new(x,y,22,22),glyphSize,done ? canvas : tint,true,true);
+            Text(label,new(x+29,y,span,22),14,done ? success : reset ? ink : canvas,true,true);
+            if (holding)
+            {
+                var track = new Slot(r.X+9,r.Bottom-6,r.W-18,3);
+                Box(track,0x42536cu,1);
+                Box(track with { W=(int)Math.Round(track.W*enemyFeedback.Progress) },tint,1);
+            }
+        }
         void Button(int i,Slot r)
         {
             var e=entries[i];
             bool focus=selected==i, hot=hover==i && e.Enabled;
+            if (e.Key is "resetEnemy" or "applyEnemy") { EnemyShortcut(r,e,focus,hot); return; }
+            if (e.Key=="enemy" && enemyFeedback.Phase==EnemyPadPhase.Applied)
+            {
+                Box(r,focus?ink:0x67dfbcu,9);
+                Box(r,0x14332d,9,focus?2:1);
+                Text(filters.L("✓ 已应用","✓ Applied"),r,14,0x67dfbc,true,true);
+                return;
+            }
             bool item=e.Key.StartsWith("item:"), saved=e.Key.StartsWith("switch:");
             bool bright=e.Enabled && e.Active && !item && !saved && e.Key!="autoRotate";
             if (e.Key=="search") { EditBox(r,focus); return; }

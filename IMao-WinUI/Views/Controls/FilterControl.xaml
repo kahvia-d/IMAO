@@ -45,7 +45,7 @@
                                   SelectionChanged="CategoryPicker_SelectionChanged" />
                         <Button x:Name="EnemyEntry" Click="EnemyEntry_Click" Visibility="Collapsed" CornerRadius="8">
                             <StackPanel Orientation="Horizontal" Spacing="6">
-                                <FontIcon Glyph="&#xE71C;" FontSize="14" Foreground="{StaticResource IMaoAccentBrush}" />
+                                <FontIcon x:Name="EnemyEntryIcon" Glyph="&#xE71C;" FontSize="14" Foreground="{StaticResource IMaoAccentBrush}" />
                                 <TextBlock x:Name="EnemyLabel" />
                             </StackPanel>
                         </Button>
@@ -157,10 +157,40 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <Button x:Name="EnemyReset" Click="EnemyReset_Click" MinWidth="68" CornerRadius="8" />
+                        <Grid>
+                            <Button x:Name="EnemyReset" Click="EnemyReset_Click" MinWidth="68" MinHeight="40"
+                                    CornerRadius="8" Padding="10,5" HorizontalAlignment="Stretch">
+                                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                    <Border x:Name="ResetBadge" Width="22" Height="22" CornerRadius="11"
+                                            Background="{StaticResource IMaoCanvasBrush}" Visibility="Collapsed">
+                                        <TextBlock x:Name="ResetGlyph" FontSize="15" FontWeight="Bold"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <TextBlock x:Name="ResetCaption" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Grid x:Name="ResetTrack" Margin="9,0,9,3" Height="3" CornerRadius="1.5"
+                                  Background="{StaticResource IMaoBorderStrongBrush}" IsHitTestVisible="False"
+                                  VerticalAlignment="Bottom" Visibility="Collapsed">
+                                <Border x:Name="ResetFill" CornerRadius="1.5">
+                                    <Border.RenderTransform>
+                                        <ScaleTransform x:Name="ResetScale" ScaleX="0" />
+                                    </Border.RenderTransform>
+                                </Border>
+                            </Grid>
+                        </Grid>
                         <Button x:Name="EnemyApply" Grid.Column="1" Click="EnemyApply_Click" HorizontalAlignment="Stretch"
                                 Foreground="{StaticResource IMaoCanvasBrush}" Background="{StaticResource IMaoAccentBrush}"
-                                CornerRadius="8" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
+                                CornerRadius="8" MinHeight="40" Padding="6,5" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite">
+                            <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                <Border x:Name="ApplyBadge" Width="22" Height="22" CornerRadius="11"
+                                        Background="{StaticResource IMaoCanvasBrush}" Visibility="Collapsed">
+                                    <TextBlock x:Name="ApplyGlyph" FontSize="15" FontWeight="Bold"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <TextBlock x:Name="ApplyCaption" FontSize="14" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                     </Grid>
                 </Grid>
             </Border>

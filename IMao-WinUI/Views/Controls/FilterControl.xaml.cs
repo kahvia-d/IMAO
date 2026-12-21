@@ -189,6 +189,7 @@ public sealed partial class FilterControl : UserControl
     public void FocusGamepad()
     {
         if (!IsLoaded) return;
+        if (EditingEnemy) { gamepadActive = true; FocusEnemy(enemyFocus); RefreshEnemyBadges(); return; }
         gamepadActive = true; gamepadInGrid = false; focusedPointId = null;
         toolIndex = Math.Max(0, Tools().IndexOf(CategoryPicker));
         FocusTool(); UpdateGamepadHint();

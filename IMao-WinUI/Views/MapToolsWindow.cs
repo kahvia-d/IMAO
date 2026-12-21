@@ -82,6 +82,9 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
     public bool IsAnimating { get; private set; }
     public bool IsClosed => closed;
     public bool CanInteract => !closed && !busy && !IsAnimating;
+    public bool EditingEnemy => Page == "filter" && !failedReturn && filter.EditingEnemy;
+    public long SelectionVersion { get; private set; }
+    public void SetEnemyPadFeedback(EnemyPadFeedback feedback) => filter.SetEnemyPadFeedback(feedback);
     public nint Handle { get; }
     public event Action? GeometryChanged;
     /// <summary>诊断出口：记录方向选择实际看到的几何候选（由控制器写进 gamepad 日志）。</summary>
@@ -122,6 +125,14 @@ internal sealed class MapToolsWindow : Window, IMapToolsSurface
         Grid.SetRow(notice, 2); root.Children.Add(notice);
         notice.Foreground = GamepadWindowChrome.Brush("IMaoMutedBrush", 0xA4B8C8);
         filter = new FilterControl(filters) { CompactMode = true, FormatGamepadButtons = this.formatButtons };
+        filter.EnemyPanelChanged += () =>
+        {
+            ++SelectionVersion;
+            if (Page != "filter" || failedReturn || closed) return;
+            notice.Text = this.formatButtons(EditingEnemy
+                ? filters.L("方向键移动 · A 选择 · B 取消", "Move · A select · B cancel")
+                : GameToolPages.Hint(Page));
+        };
         gapFillButton = MakeButton(UiText.Get("查漏补缺：关"), "gapFill");
         gapFillButton.MinHeight = 32; gapFillButton.FontSize = 14; gapFillButton.Padding = new Thickness(10, 4, 10, 4);
         filter.AdditionalFilterButton = gapFillButton;

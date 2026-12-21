@@ -11,6 +11,8 @@ internal interface IMapToolsSurface
     string CanvasTool { get; }
     string HandRouteName { get; }
     bool HandFarmDialogOpen { get; }
+    bool EditingEnemy { get; }
+    void SetEnemyPadFeedback(EnemyPadFeedback feedback);
     long SelectionVersion => 0;
     bool IsAnimating { get; }
     bool IsClosed { get; }

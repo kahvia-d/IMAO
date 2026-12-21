@@ -400,6 +400,37 @@ public partial class App : Application
             Click("EnemyReset"); await Task.Delay(80);
             Click("EnemyApply"); await Task.Delay(80);
             Check(grid.Items.Count==total && saved.Count==count,"reset preserves saved enemy types");
+            control.FormatGamepadButtons = s=>GamepadLabels.Format(s,GamepadButtonLayout.PlayStation);
+            Click("EnemyEntry"); await Task.Delay(150);
+            Check(Named<TextBlock>("ResetGlyph").Text=="□" && Named<TextBlock>("ApplyGlyph").Text=="△",
+                "PS shortcut badges use square and triangle");
+            Toggle("Cost:3");
+            control.SetEnemyPadFeedback(new(EnemyPadPhase.HoldingReset,0.55));
+            await Task.Delay(100);
+            Check(Named<Grid>("ResetTrack").Visibility==Visibility.Visible &&
+                Math.Abs(Named<ScaleTransform>("ResetScale").ScaleX-0.55)<0.001, "reset track follows the controller hold");
+            await CaptureControl("compact-ps-hold");
+            Check(control.HandleGamepad(GamepadAction.ResetEnemyFilters) && control.EditingEnemy &&
+                GetField<EnemyFilter>(control,"enemyDraft")!.Count==0 && saved.Count==count,
+                "reset from the first option clears only the open draft");
+            control.SetEnemyPadFeedback(new(EnemyPadPhase.ResetDone));
+            Check(Named<TextBlock>("ResetGlyph").Text=="✓","reset completion gets a checkmark");
+            Toggle("Cost:1");
+            control.SetEnemyPadFeedback(new(EnemyPadPhase.PressingApply));
+            Check(control.HandleGamepad(GamepadAction.ApplyEnemyFilters) && !control.EditingEnemy &&
+                grid.Items.Count>0 && grid.Items.Count<total && saved.Count==count, "apply shortcut returns to results without changing map selection");
+            control.SetEnemyPadFeedback(new(EnemyPadPhase.Applied));
+            Check(Named<TextBlock>("EnemyLabel").Text=="已应用","the entry acknowledges apply");
+            control.SetEnemyPadFeedback(default);
+            control.FormatGamepadButtons = s=>s;
+            control.Width=850;
+            await Task.Delay(100);
+            Click("EnemyEntry"); await Task.Delay(150);
+            Check(Named<TextBlock>("ResetGlyph").Text=="X" && Named<TextBlock>("ApplyGlyph").Text=="Y",
+                "X and Y badges return after switching to Xbox");
+            control.SetEnemyPadFeedback(new(EnemyPadPhase.HoldingReset,0.64));
+            await Task.Delay(100);
+            await CaptureControl("xbox-hold");
             Environment.ExitCode=0;
         }
         catch(Exception error) { log.WriteLine("FAIL "+error); Environment.ExitCode=1; }
