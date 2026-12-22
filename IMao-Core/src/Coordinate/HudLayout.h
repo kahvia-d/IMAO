@@ -55,12 +55,19 @@ struct Box {
 inline constexpr Box kMinimap = { 30, 23, 184, 177, AnchorX::Left, AnchorY::Top };
 inline constexpr Box kTaskIcon = { 12, 183, 39, 207, AnchorX::Left, AnchorY::Top };
 inline constexpr Box kWavePlateCrystal = { 969, 37, 999, 66, AnchorX::Right, AnchorY::Top };
-// The gameplay timestamp starts immediately after the readout on current clients, so the readout box
+// The gameplay timestamp starts immediately after the readout on current clients, so the legacy box
 // ends at the historical 160px right edge: including the timestamp makes the recognizer return one
 // long mixed string that the strict coordinate parser has to reject. The left padding is kept for the
 // leading minus sign, and the bottom edge is the client's own bottom, which is what makes this box
 // land within 6px of the truth on any client.
 inline constexpr Box kCoordinateReadout = { 20, 865, 160, 900, AnchorX::Left, AnchorY::Bottom };
+inline constexpr Box kCtcCoordinateLine = { 20, 878, 400, 899, AnchorX::Left, AnchorY::Bottom };
+
+// CTC uses a 10:1 strip based on the line's height after rounding to client pixels.
+inline int CtcStripWidth(int lineHeight) {
+    return (std::max)(16, lineHeight * 10);
+}
+
 inline constexpr Box kMapCenterArea = { 160, 135, 1440, 765, AnchorX::Center, AnchorY::Center };
 inline constexpr Box kBigMapCompass = { 10, 52, 82, 116, AnchorX::Left, AnchorY::Top };
 inline constexpr Box kBigMapZoomStrip = { 1480, 235, 1540, 645, AnchorX::Right, AnchorY::Center };
@@ -143,8 +150,12 @@ inline std::array<cv::Rect, 5> CaptureRegions(const Layout& layout) {
     compass += cv::Size(2 * kCompassSearchRadius, 2 * kCompassSearchRadius);
     compass -= cv::Point(kCompassSearchRadius, kCompassSearchRadius);
     compass &= cv::Rect(0, 0, cvRound(layout.width), cvRound(layout.height));
+    // Packed frames fill missing pixels with black. Cover both readers without
+    // transferring the unused right half of the full coordinate line.
+    auto strip = MapBox(layout, kCtcCoordinateLine);
+    strip.width = (std::min)(strip.width, CtcStripWidth(strip.height));
     return {MapBox(layout, kMinimap), MapBox(layout, kTaskIcon), compass,
-        MapBox(layout, kBigMapZoomStrip), MapBox(layout, kCoordinateReadout)};
+        MapBox(layout, kBigMapZoomStrip), MapBox(layout, kCoordinateReadout) | strip};
 }
 
 /// The scale a consumer gets after normalising a client crop by dividing through by `layout.scale`.

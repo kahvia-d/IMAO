@@ -1,5 +1,7 @@
+#include "Coordinate/HudLayout.h"
 #include "Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.h"
 #include "Coordinate/IdentifyWorldCoordinates/CtcCoordinateRecognizer.h"
+#include "Runtime/CapturePixels.h"
 #include "Runtime/RuntimeStatus.h"
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -29,9 +31,28 @@ public:
     }
     void deallocate(cv::UMatData* data) const override { base->deallocate(data); }
 };
+// Partial HUD frames must preserve the whole 10:1 CTC input, including Z.
+static void CheckPackedCoordinatePixels() {
+    for (const auto size : {cv::Size(1280, 720), cv::Size(1600, 900), cv::Size(1920, 1080),
+                            cv::Size(2560, 1440), cv::Size(2560, 1600), cv::Size(3440, 1440),
+                            cv::Size(3840, 2160)}) {
+        const auto region = CtcCoordinateRecognizer::Region(size);
+        const auto box = hud::CaptureRegions(hud::Layout::For(size)).back();
+        cv::Mat pixels(1, box.area(), CV_8UC4, cv::Scalar::all(255));
+        const auto crop = CapturePixels::Packed(pixels, size, {box}).OwnedCrop(region);
+        const int width = region.height * 10;
+        if (crop.empty() || width > crop.cols ||
+            cv::countNonZero(crop.colRange(0, width).reshape(1)) != 4 * width * region.height) {
+            std::cerr << "client=" << size << " captured=" << box << " CTC width=" << width << '\n';
+            throw std::runtime_error("packed HUD frame lost coordinate pixels");
+        }
+    }
+}
+
 int main(int argc,char**argv) {
     auto require=[](bool b){if(!b)throw std::runtime_error("coordinate runtime invariant failed");};
     try {
+        CheckPackedCoordinatePixels();
         const bool fullFrame = argc == 4 && std::string_view(argv[3]) == "--snapshot";
         if(argc!=3 && !fullFrame)throw std::runtime_error("Usage: model-directory image.png [--snapshot]");
         const auto model=std::filesystem::absolute(argv[1]);
