@@ -24,8 +24,13 @@ foreach ($group in 'groupTag','growUpTag') {
         $labels.Add($id, [string]$tag.name)
         $path = Join-Path $stage "$group-$id.png"
         $url = "https://web-static.kurobbs.com/$($tag.icon)"
-        & curl.exe --fail --silent --show-error --retry 2 --max-time 25 --max-filesize 1000000 $url --output $path
-        if ($LASTEXITCODE -or [BitConverter]::ToString([IO.File]::ReadAllBytes($path),0,8) -ne '89-50-4E-47-0D-0A-1A-0A') { throw "Invalid icon $id" }
+        for ($attempt = 1; $attempt -le 5; $attempt++) {
+            & curl.exe --fail --silent --show-error --retry 2 --max-time 25 --max-filesize 1000000 $url --output $path
+            if ($LASTEXITCODE -ne 35 -or $attempt -eq 5) { break }
+            Start-Sleep -Seconds 1
+        }
+        if ($LASTEXITCODE) { throw "Enemy tag icon $id download failed (curl $LASTEXITCODE)" }
+        if ([BitConverter]::ToString([IO.File]::ReadAllBytes($path),0,8) -ne '89-50-4E-47-0D-0A-1A-0A') { throw "Invalid icon $id" }
     }
     if (!$labels.Count) { throw "Missing $group" }
     $index[$group] = $labels

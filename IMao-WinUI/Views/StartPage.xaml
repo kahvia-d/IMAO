@@ -103,7 +103,7 @@
         <!-- 第二行：地区收集物完成度看板（严格统计「收集物」分类，采用静态确定性进度条避免动画闪烁） -->
         <Border Style="{StaticResource IMaoCardStyle}">
             <StackPanel Spacing="14">
-                <!-- 顶栏：左标题 + 右四大国度切换栏 -->
+                <!-- 顶栏：左标题 + 右国度切换栏 -->
                 <Grid ColumnSpacing="16" RowSpacing="10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -121,6 +121,7 @@
                             <Button x:Name="CountryBtn_900" Content="{loc:Localized Source='黑海岸'}" Tag="900" Click="CountryTab_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" Padding="14,6" />
                             <Button x:Name="CountryBtn_3" Content="{loc:Localized Source='黎那汐塔'}" Tag="3" Click="CountryTab_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" Padding="14,6" />
                             <Button x:Name="CountryBtn_4" Content="{loc:Localized Source='罗伊冰原'}" Tag="4" Click="CountryTab_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" Padding="14,6" />
+                            <Button x:Name="CountryBtn_5" Visibility="Collapsed" Content="{loc:Localized Source='新联邦'}" Tag="5" Click="CountryTab_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" Padding="14,6" />
                         </controls:WrapPanel>
                     </Border>
                 </Grid>

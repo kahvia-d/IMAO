@@ -371,8 +371,10 @@ public sealed partial class StartPage : Page
         var accentBrush = (Brush)Application.Current.Resources["IMaoAccentBrush"];
         var successBrush = (Brush)Application.Current.Resources["IMaoSuccessBrush"];
 
-        // 1. 同步四大国度按钮高亮
-        foreach (var btn in new[] { CountryBtn_1, CountryBtn_900, CountryBtn_3, CountryBtn_4 })
+        // 旧版地图资源没有新联邦收集物，避免显示空白进度页。
+        CountryBtn_5.Visibility = loadedIndex.GroupsByRegion.TryGetValue("buffalo", out var buffaloGroups) && buffaloGroups.Count > 0
+            ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var btn in new[] { CountryBtn_1, CountryBtn_900, CountryBtn_3, CountryBtn_4, CountryBtn_5 })
         {
             bool isCurrent = int.TryParse(btn.Tag as string, out int cid) && cid == selectedCountryId;
             if (activeStyle is not null && normalStyle is not null)
@@ -515,7 +517,8 @@ public sealed partial class StartPage : Page
         RegionCollectibleItemsControl.ItemsSource = Array.Empty<CollectibleProgressRow>();
         SelectedRegionTitleText.Text = selectedCountryId switch
         {
-            1 => UiText.Get("瑝珑"), 900 => UiText.Get("黑海岸"), 3 => UiText.Get("黎那汐塔"), 4 => UiText.Get("罗伊冰原"), _ => UiText.Get("当前国度")
+            1 => UiText.Get("瑝珑"), 900 => UiText.Get("黑海岸"), 3 => UiText.Get("黎那汐塔"), 4 => UiText.Get("罗伊冰原"),
+            5 => UiText.Get("新联邦"), _ => UiText.Get("当前国度")
         };
         SelectedRegionFractionText.Text = UiText.Get("暂无统计");
         SelectedRegionPercentText.Text = "—";
@@ -680,7 +683,8 @@ public sealed partial class StartPage : Page
             new("fabricatorium", "隐海试验场", 3, "黎那汐塔", 5),
             new("roysurface", "冰原地表", 4, "罗伊冰原", 1),
             new("lahai", "拉海洛", 4, "罗伊冰原", 2),
-            new("darkplain", "黯原", 4, "罗伊冰原", 3)
+            new("darkplain", "黯原", 4, "罗伊冰原", 3),
+            new("buffalo", "布法罗山脉", 5, "新联邦", 1)
         };
 
         // 4. 读取大世界（stateId=8）的全部二级与三级区域锚点，统一按全图坐标归属大世界点位

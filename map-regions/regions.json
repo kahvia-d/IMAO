@@ -6,7 +6,7 @@
     "calibrations": "Assets/KuroMap/scene-calibrations.json",
     "validation": "Assets/KuroMap/scene-validation.json",
     "sceneTable": "IMao-Core/src/Coordinate/CoordinateStruct.h",
-    "kuroResourceVersion": "3196C23C984644BDA0C1D816A0C2855B",
+    "kuroResourceVersion": "3538E23D9AF44531BB17D2486E8DF487",
     "kuroStateCount": 9
   },
   "tileGrid": {
@@ -156,7 +156,7 @@
         "pointMaxY": 2,
         "coverageMargin": 0,
         "tightened": false,
-        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation B50F4135DCCC4D8DA87ED33CE95EA31D)",
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation 3538E23D9AF44531BB17D2486E8DF487)",
         "ownedTiles": [
           {
             "x": -4,
@@ -426,7 +426,7 @@
           "maxY": 4.0,
           "present": 65,
           "requested": 65,
-          "generation": "B50F4135DCCC4D8DA87ED33CE95EA31D",
+          "generation": "3538E23D9AF44531BB17D2486E8DF487",
           "usable": true,
           "emptyInWindow": 0
         }
@@ -458,7 +458,7 @@
           "rawX": -691572.0,
           "rawY": -90388.0,
           "gameX": -6940.5,
-          "gameY": -923.4,
+          "gameY": -923.5,
           "tileX": -8,
           "tileY": 2,
           "stateMatchValid": true
@@ -512,7 +512,7 @@
         "pointMaxY": 2,
         "coverageMargin": 0,
         "tightened": false,
-        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation B50F4135DCCC4D8DA87ED33CE95EA31D)",
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation 3538E23D9AF44531BB17D2486E8DF487)",
         "ownedTiles": [
           {
             "x": -12,
@@ -774,7 +774,7 @@
           "maxY": 4.0,
           "present": 63,
           "requested": 63,
-          "generation": "B50F4135DCCC4D8DA87ED33CE95EA31D",
+          "generation": "3538E23D9AF44531BB17D2486E8DF487",
           "usable": true,
           "emptyInWindow": 0
         }
@@ -920,7 +920,7 @@
         "pointMaxY": -3,
         "coverageMargin": 0,
         "tightened": false,
-        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation B50F4135DCCC4D8DA87ED33CE95EA31D)",
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation 3538E23D9AF44531BB17D2486E8DF487)",
         "ownedTiles": [
           {
             "x": 5,
@@ -1246,7 +1246,7 @@
           "maxY": 0.0,
           "present": 79,
           "requested": 79,
-          "generation": "B50F4135DCCC4D8DA87ED33CE95EA31D",
+          "generation": "3538E23D9AF44531BB17D2486E8DF487",
           "usable": true,
           "emptyInWindow": 0
         }
@@ -1287,7 +1287,7 @@
           "name": "桑古伊斯狩原",
           "rawX": 1175419.0,
           "rawY": 1334125.0,
-          "gameX": 11729.4,
+          "gameX": 11729.5,
           "gameY": 13321.7,
           "tileX": 14,
           "tileY": -15,
@@ -1312,7 +1312,7 @@
         "pointMaxY": -12,
         "coverageMargin": 0,
         "tightened": false,
-        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation B50F4135DCCC4D8DA87ED33CE95EA31D)",
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation 3538E23D9AF44531BB17D2486E8DF487)",
         "ownedTiles": [
           {
             "x": 12,
@@ -1442,7 +1442,7 @@
           "maxY": -10.0,
           "present": 30,
           "requested": 30,
-          "generation": "B50F4135DCCC4D8DA87ED33CE95EA31D",
+          "generation": "3538E23D9AF44531BB17D2486E8DF487",
           "usable": true,
           "emptyInWindow": 0
         }
@@ -1538,7 +1538,7 @@
         "pointMaxY": 11,
         "coverageMargin": 0,
         "tightened": false,
-        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation B50F4135DCCC4D8DA87ED33CE95EA31D)",
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation 3538E23D9AF44531BB17D2486E8DF487)",
         "ownedTiles": [
           {
             "x": -4,
@@ -1820,7 +1820,7 @@
           "maxY": 13.0,
           "present": 68,
           "requested": 68,
-          "generation": "B50F4135DCCC4D8DA87ED33CE95EA31D",
+          "generation": "3538E23D9AF44531BB17D2486E8DF487",
           "usable": true,
           "emptyInWindow": 0
         }
@@ -1836,6 +1836,264 @@
       "approvalReason": "",
       "points": 1531,
       "outliers": 30
+    },
+    {
+      "id": "buffalo",
+      "name": "布法罗山脉",
+      "kind": "overworld",
+      "frame": 8,
+      "scene": "World",
+      "mapState": "9",
+      "countryId": 5,
+      "country": "新联邦",
+      "areas": [
+        {
+          "name": "无法地带",
+          "rawX": 1150901.0,
+          "rawY": -503604.0,
+          "gameX": 11484.3,
+          "gameY": -5055.6,
+          "tileX": 14,
+          "tileY": 6,
+          "stateMatchValid": true
+        },
+        {
+          "name": "荒弃平原",
+          "rawX": 1293000.0,
+          "rawY": -569000.0,
+          "gameX": 12905.3,
+          "gameY": -5709.6,
+          "tileX": 16,
+          "tileY": 7,
+          "stateMatchValid": true
+        },
+        {
+          "name": "大盐瑚泉",
+          "rawX": 1188500.0,
+          "rawY": -386000.0,
+          "gameX": 11860.3,
+          "gameY": -3879.6,
+          "tileX": 14,
+          "tileY": 5,
+          "stateMatchValid": true
+        },
+        {
+          "name": "布法罗南脉",
+          "rawX": 1138700.0,
+          "rawY": -325000.0,
+          "gameX": 11362.3,
+          "gameY": -3269.6,
+          "tileX": 14,
+          "tileY": 4,
+          "stateMatchValid": true
+        },
+        {
+          "name": "穹泉山底",
+          "rawX": 1305000.0,
+          "rawY": -526500.0,
+          "gameX": 13025.3,
+          "gameY": -5284.6,
+          "tileX": 16,
+          "tileY": 7,
+          "stateMatchValid": true
+        },
+        {
+          "name": "沙中海渊",
+          "rawX": 1140500.0,
+          "rawY": -411300.0,
+          "gameX": 11380.3,
+          "gameY": -4132.6,
+          "tileX": 14,
+          "tileY": 5,
+          "stateMatchValid": true
+        },
+        {
+          "name": "沉落海",
+          "rawX": 1212500.0,
+          "rawY": -334000.0,
+          "gameX": 12100.3,
+          "gameY": -3359.6,
+          "tileX": 15,
+          "tileY": 4,
+          "stateMatchValid": true
+        }
+      ],
+      "anchor": {
+        "x": 11382.0,
+        "y": -2970.0
+      },
+      "anchorSource": "observation",
+      "anchorEvidence": {
+        "source": "buffalo.json",
+        "capture": "map-regions/references/buffalo.png",
+        "referenceImage": "buffalo.png"
+      },
+      "tileBounds": {
+        "minX": 13.0,
+        "maxX": 18.0,
+        "minY": 3.0,
+        "maxY": 8.0,
+        "count": 32,
+        "pointMinX": 13,
+        "pointMaxX": 16,
+        "pointMinY": 4,
+        "pointMaxY": 7,
+        "coverageMargin": 0,
+        "tightened": false,
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation 3538E23D9AF44531BB17D2486E8DF487)",
+        "ownedTiles": [
+          {
+            "x": 13,
+            "y": 3
+          },
+          {
+            "x": 13,
+            "y": 4
+          },
+          {
+            "x": 13,
+            "y": 5
+          },
+          {
+            "x": 13,
+            "y": 6
+          },
+          {
+            "x": 13,
+            "y": 7
+          },
+          {
+            "x": 13,
+            "y": 8
+          },
+          {
+            "x": 14,
+            "y": 3
+          },
+          {
+            "x": 14,
+            "y": 4
+          },
+          {
+            "x": 14,
+            "y": 5
+          },
+          {
+            "x": 14,
+            "y": 6
+          },
+          {
+            "x": 14,
+            "y": 7
+          },
+          {
+            "x": 14,
+            "y": 8
+          },
+          {
+            "x": 15,
+            "y": 3
+          },
+          {
+            "x": 15,
+            "y": 4
+          },
+          {
+            "x": 15,
+            "y": 5
+          },
+          {
+            "x": 15,
+            "y": 6
+          },
+          {
+            "x": 15,
+            "y": 7
+          },
+          {
+            "x": 15,
+            "y": 8
+          },
+          {
+            "x": 16,
+            "y": 3
+          },
+          {
+            "x": 16,
+            "y": 4
+          },
+          {
+            "x": 16,
+            "y": 5
+          },
+          {
+            "x": 16,
+            "y": 6
+          },
+          {
+            "x": 16,
+            "y": 7
+          },
+          {
+            "x": 16,
+            "y": 8
+          },
+          {
+            "x": 17,
+            "y": 3
+          },
+          {
+            "x": 17,
+            "y": 4
+          },
+          {
+            "x": 17,
+            "y": 5
+          },
+          {
+            "x": 17,
+            "y": 6
+          },
+          {
+            "x": 17,
+            "y": 7
+          },
+          {
+            "x": 17,
+            "y": 8
+          },
+          {
+            "x": 18,
+            "y": 6
+          },
+          {
+            "x": 18,
+            "y": 7
+          }
+        ],
+        "archivePresent": {
+          "minX": 13.0,
+          "maxX": 18.0,
+          "minY": 3.0,
+          "maxY": 8.0,
+          "present": 32,
+          "requested": 32,
+          "generation": "3538E23D9AF44531BB17D2486E8DF487",
+          "usable": true,
+          "emptyInWindow": 0
+        }
+      },
+      "untrustedPointWindow": null,
+      "tileConfidence": "validated",
+      "buildable": true,
+      "originEvidence": null,
+      "footprintEvidence": null,
+      "transformSource": "builtin",
+      "requiresGameValidation": false,
+      "approved": true,
+      "approvalReason": "",
+      "points": 2753,
+      "outliers": 56
     },
     {
       "id": "blackshores",
@@ -1876,7 +2134,7 @@
         "pointMaxY": 0,
         "coverageMargin": 0,
         "tightened": false,
-        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation B50F4135DCCC4D8DA87ED33CE95EA31D)",
+        "basis": "exclusive overworld tile partition (Voronoi over archived imagery, generation 3538E23D9AF44531BB17D2486E8DF487)",
         "ownedTiles": [
           {
             "x": 3,
@@ -1950,7 +2208,7 @@
           "maxY": 2.0,
           "present": 16,
           "requested": 16,
-          "generation": "B50F4135DCCC4D8DA87ED33CE95EA31D",
+          "generation": "3538E23D9AF44531BB17D2486E8DF487",
           "usable": true,
           "emptyInWindow": 0
         }
@@ -2579,7 +2837,7 @@
       "requiresGameValidation": true,
       "approved": true,
       "approvalReason": "",
-      "points": 458,
+      "points": 473,
       "outliers": 10
     }
   ]

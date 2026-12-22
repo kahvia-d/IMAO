@@ -1,6 +1,10 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$RunRoot, [Parameter(Mandatory)][string]$BinaryRoot,
-    [Parameter(Mandatory)][string]$EvidenceRoot)
+    [Parameter(Mandatory)][string]$EvidenceRoot,
+    # dotnet publish supplies the complete UI and data, CMake supplies these two runtime files.
+    [string]$NativeRoot,
+    # Add one verified local World pack without replacing the other physical test packs.
+    [string]$AddRegionPackRoot)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'MapTestPackageIdentity.ps1')
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Use PowerShell 7.' }
@@ -12,7 +16,14 @@ if ($RunRoot -eq $BinaryRoot -or $EvidenceRoot.StartsWith($RunRoot + '\', [Strin
     throw 'Test tree, build and backup must be separate directories.'
 }
 if (Test-Path -LiteralPath $EvidenceRoot) { throw 'Use a new evidence/backup directory.' }
-foreach ($name in @('IMao-WinUI.exe','IMao-WinUI.dll','IMao-CoreHost.exe','SDL3.dll','SDL3-LICENSE.txt','build-info.json')) {
+$nativeFiles = @('IMao-CoreHost.exe', 'opencv_world4110.dll')
+if (-not $NativeRoot) { $NativeRoot = $BinaryRoot }
+$NativeRoot = [IO.Path]::GetFullPath($NativeRoot).TrimEnd('\')
+if ($NativeRoot -eq $RunRoot) { throw 'Native build and test tree must be separate.' }
+foreach ($name in $nativeFiles) {
+    if (-not (Test-Path -LiteralPath (Join-Path $NativeRoot $name) -PathType Leaf)) { throw "Incomplete native build: $name" }
+}
+foreach ($name in @('IMao-WinUI.exe','IMao-WinUI.dll','resources.pri','SDL3.dll','SDL3-LICENSE.txt','build-info.json')) {
     if (-not (Test-Path -LiteralPath (Join-Path $BinaryRoot $name))) { throw "Incomplete build: $name" }
 }
 $assets = Join-Path $RunRoot 'Assets'
@@ -21,8 +32,8 @@ if ((Get-Item -LiteralPath $RunRoot).LinkType -or (Get-Item -LiteralPath $assets
 foreach ($name in @('Map_features.imf','Map_visual_index.imx')) {
     if (Test-Path -LiteralPath (Join-Path $assets "FeaturesDatas/$name")) { throw 'This updater preserves only the existing no-base-atlas layout.' }
 }
-foreach ($process in @(Get-CimInstance Win32_Process -Filter "name = 'IMao-WinUI.exe' OR name = 'IMao-CoreHost.exe'")) {
-    if ($process.ExecutablePath -and $process.ExecutablePath.StartsWith($RunRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+foreach ($process in @(Get-CimInstance Win32_Process -Filter "name = 'IMao-WinUI.exe' OR name = 'IMao-CoreHost.exe' OR name = 'IMao-GameServices.exe'")) {
+    if (!$process.ExecutablePath -or $process.ExecutablePath.StartsWith($RunRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Close the maptest application before updating. Other installations are not stopped.'
     }
 }
@@ -55,7 +66,16 @@ $bootstrapOutput = Join-Path $EvidenceRoot 'bootstrap-probe'
 & $bootstrapDotnet build (Join-Path $PSScriptRoot '../Tests/ResourceBootstrapRuntime/ResourceBootstrapRuntime.csproj') -c Release -o $bootstrapOutput -p:NuGetAudit=false
 if ($LASTEXITCODE -ne 0) { throw 'Client bootstrap probe build failed before deployment.' }
 $links = @()
-foreach ($name in @('KuroMap','KuroMapIcons','Updates')) {
+$resourceNames = @('KuroMap','KuroMapIcons','Updates')
+if ($AddRegionPackRoot) {
+    $featureRoot = Join-Path $assets 'FeaturesDatas'
+    if ((Get-Item -LiteralPath $featureRoot).LinkType -or
+        (Get-ChildItem -LiteralPath $featureRoot -Recurse -Force -Attributes ReparsePoint)) {
+        throw 'Adding a test region requires a physical feature tree.'
+    }
+    $resourceNames += 'FeaturesDatas'
+}
+foreach ($name in $resourceNames) {
     $existing = Get-Item -LiteralPath (Join-Path $assets $name)
     if ($existing.LinkType -and $existing.LinkType -ne 'Junction') { throw 'Only physical or junction resource directories are supported.' }
     $links += [ordered]@{ name = $name; linkType = $existing.LinkType; target = $existing.Target }
@@ -68,6 +88,15 @@ foreach ($name in @('KuroMap','KuroMapIcons','Updates')) {
         Get-ChildItem -LiteralPath (Join-Path $BinaryRoot "Assets/$name") |
             Where-Object Name -NotIn @('icons','icon-manifest.json') |
             Copy-Item -Destination $destination -Recurse
+    } elseif ($name -eq 'FeaturesDatas') {
+        # Copy before updating the registry, which may be hard-linked to the build.
+        $staged = Join-Path $replacement $name
+        Copy-Item -LiteralPath $existing.FullName -Destination $staged -Recurse
+        . (Join-Path $PSScriptRoot 'MapTestRegionPack.ps1')
+        $mapVersion = (Get-Content (Join-Path $replacement 'KuroMap/manifest.json') -Raw | ConvertFrom-Json).resourceVersion
+        $added = Add-MapTestRegionPack -PackRoot $AddRegionPackRoot -FeatureRoot $staged -Version $build.appVersion -ResourceVersion $mapVersion
+        if ($added.id -in $oldSnapshot.packages.id) { throw "Snapshot already contains $($added.id)" }
+        $oldSnapshot.packages += $added
     } else {
         Copy-Item -LiteralPath (Join-Path $BinaryRoot "Assets/$name") -Destination (Join-Path $replacement $name) -Recurse
     }
@@ -80,8 +109,12 @@ foreach ($name in @('scene-calibrations.json','scene-validation.json')) {
 # The snapshot inventory below hashes the preserved calibration and approval files.
 # Compute all binary replacements and validate parent paths before touching any program file.
 $changes = @()
-foreach ($file in Get-ChildItem -LiteralPath $BinaryRoot -Recurse -File) {
-    $relative = $file.FullName.Substring($BinaryRoot.Length + 1)
+$programFiles = @(Get-ChildItem -LiteralPath $BinaryRoot -Recurse -File | Where-Object {
+    $_.DirectoryName -ne $BinaryRoot -or $_.Name -notin $nativeFiles
+})
+$programFiles += @($nativeFiles | ForEach-Object { Get-Item -LiteralPath (Join-Path $NativeRoot $_) })
+foreach ($file in $programFiles) {
+    $relative = if ($file.DirectoryName -eq $NativeRoot -and $file.Name -in $nativeFiles) { $file.Name } else { $file.FullName.Substring($BinaryRoot.Length + 1) }
     if ($relative -eq 'maptest-build-receipt.json' -or $relative.StartsWith('Assets\') -or $relative -match '(^|\\)(publish|SavedPoints|SavedRoutes|ProgramUpdates|\.maptest-state)(\\|$)' -or $relative -match 'Tests\.exe$') { continue }
     $target = Join-Path $RunRoot $relative
     $parent = [IO.Path]::GetDirectoryName($target)
@@ -98,6 +131,9 @@ foreach ($package in $oldSnapshot.packages | Where-Object kind -ne 'map-features
     $directory = if ([IO.Path]::IsPathRooted($package.directory)) { [IO.Path]::GetFullPath($package.directory) } else { [IO.Path]::GetFullPath((Join-Path $assets $package.directory)) }
     if (-not $directory.StartsWith($assets + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Snapshot package escaped test Assets.' }
     $sourceDirectory = if ($package.kind -eq 'map-data') { Join-Path $replacement 'KuroMap' } elseif ($package.kind -eq 'map-icons') { Join-Path $replacement 'KuroMapIcons' } else { $directory }
+    if ($AddRegionPackRoot -and $package.kind -eq 'tile') {
+        $sourceDirectory = Join-Path $replacement ([IO.Path]::GetRelativePath($assets, $directory))
+    }
     $manifestName = if ($package.kind -eq 'map-icons') { 'icon-manifest.json' } else { 'manifest.json' }
     $null = Get-Content (Join-Path $sourceDirectory $manifestName) -Raw -Encoding UTF8 | ConvertFrom-Json
 }
@@ -128,7 +164,8 @@ foreach ($entry in $changes) {
     # Unlink hard-linked files instead of overwriting their installed source bytes.
     if ($entry.existed) { [IO.File]::Delete($target) }
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
-    Copy-Item -LiteralPath (Join-Path $BinaryRoot $entry.path) -Destination $target
+    $from = if ($entry.path -in $nativeFiles) { $NativeRoot } else { $BinaryRoot }
+    Copy-Item -LiteralPath (Join-Path $from $entry.path) -Destination $target
 }
 foreach ($entry in $links) {
     $target = Join-Path $assets $entry.name

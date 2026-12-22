@@ -132,8 +132,26 @@ internal static class RegionalProgressTests
         {
             var realAnchors = RegionalMapRegionResolver.LoadOverworldAnchors(Path.Combine(repoMapRoot, "country.json"));
             var distinctRegions = realAnchors.Select(a => a.RegionId).Distinct(StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
-            check(realAnchors.Count >= 100 && distinctRegions.SetEquals(["jinzhou", "mengzhou", "blackshores", "laguna", "qiqiu", "roysurface"]),
-                "real country.json loads full level-2/level-3 anchors for all 6 overworld regions");
+            using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(repoMapRoot, "manifest.json")));
+            bool buffaloSnapshot = manifest.RootElement.GetProperty("resourceVersion").GetString() == "3538E23D9AF44531BB17D2486E8DF487";
+            if (buffaloSnapshot)
+            {
+                check(realAnchors.Count >= 100 && distinctRegions.SetEquals(["jinzhou", "mengzhou", "blackshores", "laguna", "qiqiu", "roysurface", "buffalo"]),
+                    "4.0 loads all seven World regions with a dedicated Buffalo Mountains region");
+                check(RegionalMapRegionResolver.ResolveRegionId("qzx_02", 8, 1, 1226216, -307161, realAnchors) == "buffalo",
+                    "a mislabelled underwater chest belongs to Buffalo Mountains by location");
+                check(RegionalMapRegionResolver.ResolveRegionId("qzx_02", 8, 5, 0, 0, []) == "buffalo",
+                    "New Federation has its own fallback when anchors are unavailable");
+            }
+            else
+            {
+                check(realAnchors.Count >= 100 && distinctRegions.SetEquals(["jinzhou", "mengzhou", "blackshores", "laguna", "qiqiu", "roysurface"]),
+                    "real country.json loads full level-2/level-3 anchors for all 6 overworld regions");
+            }
+            int buffaloPoints = 0, buffaloCollectibles = 0, buffaloExceptions = 0, buffaloExceptionCollectibles = 0;
+            using var catalog = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(repoMapRoot, "catalogs", "catalog-8.json")));
+            var collectibles = catalog.RootElement.EnumerateArray().Single(c => c.GetProperty("name").GetString() == "收集物")
+                .GetProperty("children").EnumerateArray().Select(c => c.GetProperty("id").GetString()).ToHashSet();
 
             using var state8 = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(repoMapRoot, "states", "state-8.json")));
             int jinzhouRadiant = 0;
@@ -155,6 +173,18 @@ internal static class RegionalProgressTests
                     double x = loc.TryGetProperty("x", out var xEl) && xEl.TryGetDouble(out double xv) ? xv : 0;
                     double y = loc.TryGetProperty("y", out var yEl) && yEl.TryGetDouble(out double yv) ? yv : 0;
                     string reg = RegionalMapRegionResolver.ResolveRegionId(typeId, sid, cid, x, y, realAnchors);
+                    if (reg == "buffalo")
+                    {
+                        ++buffaloPoints;
+                        if (cid == 1) ++buffaloExceptions;
+                        if (collectibles.Contains(rawId))
+                        {
+                            ++buffaloCollectibles;
+                            if (cid == 1) ++buffaloExceptionCollectibles;
+                        }
+                    }
+                    if (pid == "1584162721042874368")
+                        check(cid == 1 && reg == "buffalo" && loc.GetProperty("level").GetString() == "-3/78", "raw country and underwater floor identity preserved");
 
                     if (typeId == "qzx_04")
                     {
@@ -167,6 +197,9 @@ internal static class RegionalProgressTests
                 }
             }
 
+            if (buffaloSnapshot)
+                check((buffaloPoints, buffaloCollectibles, buffaloExceptions, buffaloExceptionCollectibles) == (2753, 280, 19, 18),
+                    $"Buffalo points/collectibles and country exceptions match 4.0 ({buffaloPoints}/{buffaloCollectibles}/{buffaloExceptions}/{buffaloExceptionCollectibles})");
             check(jinzhouRadiant == 32, $"real state-8.json resolves exactly 32 Radiant Tidal Heritage chests in Jinzhou (got {jinzhouRadiant})");
             check(mislabelledCheck.GetValueOrDefault("1357474586609147904") == "laguna"
                 && mislabelledCheck.GetValueOrDefault("1408785257487798272") == "qiqiu"

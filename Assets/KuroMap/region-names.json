@@ -5,7 +5,8 @@
     "1": { "name": "瑝珑", "order": 1 },
     "900": { "name": "黑海岸", "order": 2 },
     "3": { "name": "黎那汐塔", "order": 3 },
-    "4": { "name": "罗伊冰原", "order": 4 }
+    "4": { "name": "罗伊冰原", "order": 4 },
+    "5": { "name": "新联邦", "order": 5 }
   },
   "regions": {
     "jinzhou": { "name": "今州", "countryId": 1, "order": 1 },
@@ -21,6 +22,7 @@
     "avinoleum": { "name": "阿维纽林", "countryId": 3, "order": 10 },
     "fabricatorium": { "name": "隐海试验场", "countryId": 3, "order": 11 },
     "tethys": { "name": "泰缇斯之底", "countryId": 900, "order": 12 },
-    "timeriftruins": { "name": "时隙废都", "countryId": 900, "order": 13 }
+    "timeriftruins": { "name": "时隙废都", "countryId": 900, "order": 13 },
+    "buffalo": { "name": "布法罗山脉", "countryId": 5, "order": 14 }
   }
 }

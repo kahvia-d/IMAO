@@ -16,13 +16,15 @@ $ErrorActionPreference = 'Stop'
 # every scene the full sync stages (supported = $false) reaches the runtime.
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $mapRoot = Join-Path $repoRoot 'Assets\KuroMap'
+. (Join-Path $PSScriptRoot 'KuroMapSnapshotBaselines.ps1')
+$snapshot = Assert-KuroMapSnapshotBaseline $mapRoot
 # The expected counts are the review gate: this script refuses to publish when an
 # upstream resync changes a state's shape, so the new snapshot is looked at first.
 $routes = [ordered]@{
     '902' = [ordered]@{ scene = 'LowerVault';     itemTypes = 37; points = 238 }
     '909' = [ordered]@{ scene = 'Darkplain';      itemTypes = 48; points = 706 }
     '910' = [ordered]@{ scene = 'TimeRiftRuins';  itemTypes = 9;  points = 59 }
-    '912' = [ordered]@{ scene = 'MengshuTianluo'; itemTypes = 32; points = 458 }
+    '912' = [ordered]@{ scene = 'MengshuTianluo'; itemTypes = $snapshot.MengshuTypes; points = $snapshot.MengshuPoints }
 }
 $middleDot = [char]0x00B7
 $idAliases = @{ ("sx${middleDot}qq") = 'sx_qq'; ("sx${middleDot}lgn") = 'sx_lgn' }
@@ -144,5 +146,5 @@ if ($Apply) {
     }
     Write-Utf8Json $filterItems $filterPath
     Write-Utf8Json $sceneMap $sceneMapPath
-    Write-Host 'Published three additive runtime lists, one filter list, and one scene mapping.' -ForegroundColor Green
+    Write-Host "Published $($runtimeData.Count) additive runtime lists, one filter list, and one scene mapping." -ForegroundColor Green
 }

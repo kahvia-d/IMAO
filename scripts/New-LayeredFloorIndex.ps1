@@ -257,8 +257,13 @@ foreach ($group in $groups | Sort-Object Name) {
     $tileShared = @{}
     foreach ($tile in $group.Group) {
         $key = "$([int]$tile.x),$([int]$tile.y)"
-        $overlayPath = Join-Path $LayerArchiveRoot "$tileVersion/$state/$($tile.overlay)"
-        if (-not (Test-Path -LiteralPath $overlayPath)) { continue }
+        if ($tileOverlays.ContainsKey($key)) { throw "Duplicate composite cell $tag $key" }
+        $overlayPath = if ($tile.overlay -like 'merged/*') {
+            Join-Path (Split-Path -Parent $CompositeRoot) $tile.overlay
+        } else {
+            Join-Path $LayerArchiveRoot "$tileVersion/$state/$($tile.overlay)"
+        }
+        if (-not (Test-Path -LiteralPath $overlayPath)) { throw "Missing overlay for $tag $key at $overlayPath" }
         $surfacePath = Join-Path $tileRoot "$state/${state}_$([int]$tile.x)_$([int]$tile.y).png"
         $tileOverlays[$key] = $overlayPath
         $tileOccupancy[$key] = Get-OccupancyHex $overlayPath

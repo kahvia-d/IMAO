@@ -1,7 +1,7 @@
 # Point synchronization supplies runtime point data. New scenes remain release-gated until their
 # independently verified Kuro tile feature pack and game validation evidence are present.
 #
-# This script writes Assets\KuroMap only. Two other things carry the same data and are NOT written here, so a
+# This script writes Assets\KuroMap and directly integrated IMao-Core point lists. Two other steps remain, so a
 # points refresh that stops after -Apply leaves the program serving the old set (2026-10-02):
 #   * Assets\KuroMapIcons does not exist in the repository. Staging splits the icons out of KuroMap into a
 #     separate package (Stage-UpdateResources.ps1), and the packaged copy under x64\Release\Assets - which
@@ -9,14 +9,15 @@
 #     point category then has no icon reference, and the native validator rejects the whole snapshot with
 #     "point category missing icon reference", failing Test-ResourceUpdates' region-selection check.
 #   * Publish-KuroMapNewStates.ps1 refuses to publish a gated scene whose count no longer matches its own
-#     expected table, and Test-KuroMapNewStates.ps1 keeps a second copy of that table. Both are deliberate
-#     review gates: update them by hand after looking at what upstream changed.
+#     reviewed snapshot. Inspect upstream changes before registering new snapshot digests.
 [CmdletBinding(DefaultParameterSetName = 'Check')]
 param(
     [Parameter(ParameterSetName = 'Check')]
     [switch]$Check,
     [Parameter(Mandatory = $true, ParameterSetName = 'Apply')]
-    [switch]$Apply
+    [switch]$Apply,
+    # Reuse only reviewed, byte-identical archived icons with unchanged upstream paths.
+    [switch]$ReuseArchivedIcons
 )
 
 Set-StrictMode -Version Latest
@@ -239,6 +240,33 @@ try {
         }
     }
 
+    $cachedIcons = @{}
+    if ($ReuseArchivedIcons) {
+        $stable = Get-Content -LiteralPath (Join-Path $repoRoot 'updates/stable.json') -Raw | ConvertFrom-Json
+        $published = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($stable.payload)) | ConvertFrom-Json
+        $iconHashes = @{}
+        foreach ($pkg in $published.resources[0].packages) {
+            if ($pkg.id -ne 'map-icons') { continue }
+            foreach ($file in $pkg.files) { $iconHashes[$file.path] = $file.sha256 }
+        }
+        foreach ($stateId in $routes.Keys) {
+            $oldPath = Join-Path $repoRoot "Assets/KuroMap/states/state-$stateId.json"
+            if (!(Test-Path -LiteralPath $oldPath)) { continue }
+            foreach ($item in (Get-Content -LiteralPath $oldPath -Raw -Encoding UTF8 | ConvertFrom-Json)) {
+                $id = Normalize-ItemId ([string]$item.id)
+                if (!$existingIconNames.ContainsKey($id) -or $cachedIcons.ContainsKey($id) -or
+                    $iconSources[$id] -cne $item.icon) { continue }
+                $name = $existingIconNames[$id]
+                if ($name -notmatch '^icons/icon-\d{4}\.png$' -or !$iconHashes.ContainsKey($name)) { continue }
+                $filePath = Join-Path $repoRoot "Assets/KuroMap/$name"
+                if ((Test-Path -LiteralPath $filePath) -and
+                    (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash -eq $iconHashes[$name]) {
+                    $cachedIcons[$id] = $filePath
+                }
+            }
+        }
+        Write-Host "Reusing $($cachedIcons.Count) archived icons matching the stable catalog."
+    }
     $sortedItemIds = @($iconSources.Keys | Sort-Object)
     $iconNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $iconNameById = @{}
@@ -265,7 +293,8 @@ try {
         Assert-KuroUri $iconUrl @($kuroStaticHost)
         $asciiName = $iconNameById[$itemId]
         $downloadedIcon = Join-Path $rawDir ("icon-$iconDownloadIndex.download")
-        Invoke-KuroDownload $iconUrl $downloadedIcon
+        if ($cachedIcons.ContainsKey($itemId)) { $downloadedIcon = $cachedIcons[$itemId] }
+        else { Invoke-KuroDownload $iconUrl $downloadedIcon }
         Copy-ValidatedPng $downloadedIcon (Join-Path $generatedDir $asciiName)
         $iconManifest.icons[$itemId] = $asciiName
         $iconDownloadIndex++
@@ -290,12 +319,12 @@ try {
     $manifest = [ordered]@{
         formatVersion = 1; generatedAtUtc = [DateTime]::UtcNow.ToString('o'); resourceVersion = $resource
         source = [ordered]@{ api = "https://$kuroApiHost"; static = "https://$kuroStaticHost"; states = @($publishedStates) }
-        aliases = $idAliases; states = @($stateManifest); iconCount = $iconIndex; runtimeFilterItemCount = $runtimeTypeIds.Count
+        aliases = $idAliases; states = @($stateManifest); iconCount = $iconSources.Count; runtimeFilterItemCount = $runtimeTypeIds.Count
     }
     Write-Utf8Json $manifest (Join-Path $generatedDir 'manifest.json')
 
     $report = @(
-        '# Kuro Map sync report', '', "- Resource version: $resource", "- Generated (UTC): $($manifest.generatedAtUtc)", "- Icons: $iconIndex PNG files with ASCII names", "- Runtime filter item IDs: $($runtimeTypeIds.Count)", '',
+        '# Kuro Map sync report', '', "- Resource version: $resource", "- Generated (UTC): $($manifest.generatedAtUtc)", "- Icons: $($iconSources.Count) PNG files with ASCII names", "- Runtime filter item IDs: $($runtimeTypeIds.Count)", '',
         '| state | runtime scene | item types | points | status |', '| --- | --- | ---: | ---: | --- |'
     )
     foreach ($state in $stateManifest) {
@@ -311,6 +340,11 @@ try {
     foreach ($state in $stateManifest) { Write-Host " state=$($state.state) types=$($state.itemTypes) points=$($state.points) supported=$($state.supported)" }
 
     if ($Apply) {
+        . (Join-Path $PSScriptRoot 'KuroMapSnapshotBaselines.ps1')
+        $null = Assert-KuroMapSnapshotBaseline $generatedDir
+        if ((Get-KuroResourceVersion (Join-Path $rawDir 'resource-after.json')) -ne $resource) {
+            throw 'Kuro map generation changed during sync. No files have been applied.'
+        }
         New-Item -ItemType Directory -Force -Path $target | Out-Null
         Copy-Item -Path (Join-Path $generatedDir '*') -Destination $target -Recurse -Force
         # Stable icon names mean an id that disappeared upstream leaves its file

@@ -20,6 +20,7 @@ frame 8（大世界平面）
 ├── mapState 3  拉古那      laguna        10
 ├── mapState 4  七丘        qiqiu          2
 ├── mapState 6  冰原地表    roysurface     5
+├── mapState 9  布法罗山脉  buffalo        7
 └── (空)        黑海岸群岛  blackshores    1
 独立小世界（各自一个 frame）
 ├── 906 拉海洛   lahai      9 个子区域
@@ -32,7 +33,7 @@ frame 8（大世界平面）
 └── 912 梦枢天罗 mengshutianluo 1
 ```
 
-**14 个地区、52 个子区域、24066 个点位（大世界 19187）全部归入，0 冲突。**
+**4.0 快照共 15 个地区、59 个二级区域、27,126 个点位，其中大世界 22,001 点。** 注册表统计区域归属。客户端的定位包还需单独通过实机参考图校验。
 
 > 梦枢天罗挂在瑝珑（`countryId=1`）下，而且它的 `mapState` 也是 **8**（与梦州相同）。它仍然是**独立地区**：
 > 地区身份是 `(frame, mapState)`，frame 912 把它和梦州分开，`region ⊆ frame` 的不变量照旧成立。
@@ -42,11 +43,13 @@ frame 8（大世界平面）
 ```
 1. frame = 点位自身的 stateId                        （权威）
 2. frame != 8  ->  该 frame 就是该地区
-3. frame == 8  ->  只在【同一 countryId】的子区域锚点里找最近锚点
+3. frame == 8  ->  在整个大世界的锚点里找最近锚点
                    region = 该锚点的 mapState
 ```
 
-**第 3 步的 `countryId` 过滤是硬要求。** 不加过滤时有 **477** 个点被分到别的国家，而且**全部是跨国冲突、没有一例同国家内部冲突**——说明不同 country 的原始坐标不在同一个画布上，跨国算距离本身无意义。`scripts/Test-MapRegionRegistry.ps1` 会把 477 作为证据打印出来。
+注册表使用二级区域锚点，首页使用二、三级锚点。两者均保留源 `countryId`，不按国家预筛。4.0 的 496 个点与最近区域的国家不同，其中 19 个标为瑝珑的点归属布法罗山脉，18 个计入首页收集进度。
+
+大世界使用 `tiles/world.manifest.json` 记录同代 353 张地表瓦片的 SHA-256。旧六区的 321 格归属不变，布法罗山脉占 32 格。复核时按清单的 `resourceVersion` 选择 `tiles/<代次>/8`，保留旧代次 `tiles.manifest.json` 及独立小世界的实测足迹。分层以各 frame 的 `resourceVersion` 为准。布法罗山脉 14 组、18 层，57 条路径合成 56 格，奥瑞亚海域 `-2/78` 的 `14_5.png` 由两张透明片组成。
 
 ## 三、坐标换算（已用地面真值验证）
 
@@ -303,7 +306,11 @@ pwsh -File scripts\Approve-KuroSceneRelease.ps1 -Region <id> -GameEvidencePath <
 登记与 `approved=true` 必须同时发生，那正是 `Approve-KuroSceneRelease.ps1` 做的事。
 `scripts/Test-KuroMapNewStates.ps1` 会拒绝"未开放却已登记"的状态。
 
-## 九、当前状态与未决项
+## 九、4.0 接入状态
+
+布法罗山脉已用实机地表锚点 `(11382, -2970)` 通过参考图校验，误差 2.63 像素。测试树已加载 15 个区域包。正式发布前还需实测连续移动与海域切层。原始截图仅存于本机 `references/`，测试树只接收运行时文件。详见[实施计划及验收记录](../Docs/plans/2026-12-22-wuwa-4.0-buffalo.md)。
+
+### 早期 14 区归档记录
 
 **已完成**：注册表（14 地区，校验全绿）；瓦片归档（既有 13 地区 638 块，跨地区去重；梦枢天罗另在 13CCF/C9D8F 代次下各 12 块，**逐字节相同**）；代次替换取证（302/302 一致）；六个脚本；重建脚本补强；blackshores 试点（28 块、15168 关键点）；**梦枢天罗接入**（点位/图标/筛选表已入库，实测足迹 12 块 / 窗口 16 块，四点校准 0.534 px，**已验证包 2.745 px**、26 101 → **41 424 关键点**，**分层 6 组 8 层**）。
 
@@ -337,7 +344,7 @@ pwsh -File scripts\Approve-KuroSceneRelease.ps1 -Region <id> -GameEvidencePath <
 - `map-regions/tiles/`（上游瓦片归档，230 MB；可重建，且是第三方公开素材）
 - `out/map-regions/packs/`（`features.imf` / `features.yml` / `visual-index.imx`）
 
-提交：`regions.json`、`regions.report.md`、`tiles.manifest.json`（哈希清单）、`footprints/`（实测足迹与每块 sha256，
+提交：`regions.json`、`regions.report.md`、`tiles.manifest.json`、`world.manifest.json`（哈希清单）、`footprints/`（实测足迹与每块 sha256，
 体积只有几十 KB，是**唯一**记录新 frame 瓦片身份的证据）、`anchors/`（锚点观测：读数 + 截图路径 + 参考图文件名）、
 `references/`（自己的实机截图）、以及所有脚本。
 

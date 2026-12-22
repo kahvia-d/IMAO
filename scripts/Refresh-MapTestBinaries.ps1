@@ -29,7 +29,9 @@ param(
     [string]$SourceRoot,
     [string]$RunRoot,
     [string]$BinaryRoot,
-    [switch]$DryRun
+    [switch]$DryRun,
+    # An independently staged pack set can have a different floor-index format.
+    [string]$LayerSourceRoot
 )
 
 Set-StrictMode -Version Latest
@@ -41,7 +43,11 @@ if (-not $RunRoot) { $RunRoot = Join-Path $SourceRoot 'out/map-test' }
 if (-not $BinaryRoot) { $BinaryRoot = Join-Path $SourceRoot 'x64/Release' }
 $BinaryRoot = [IO.Path]::GetFullPath($BinaryRoot)
 $packsRoot = Join-Path $RunRoot 'Assets/FeaturesDatas/KuroTilePacks'
-$sharedPacksRoot = Join-Path $SourceRoot 'Assets/FeaturesDatas/KuroTilePacks'
+if (-not $LayerSourceRoot) { $LayerSourceRoot = $SourceRoot }
+$sharedPacksRoot = Join-Path $LayerSourceRoot 'Assets/FeaturesDatas/KuroTilePacks'
+if ($LayerSourceRoot -ne $SourceRoot -and -not (Test-Path -LiteralPath $sharedPacksRoot -PathType Container)) {
+    throw "Missing staged layer source: $sharedPacksRoot"
+}
 
 if (-not (Test-Path -LiteralPath $RunRoot)) { throw "run root does not exist: $RunRoot" }
 if (-not (Test-Path -LiteralPath $binaryRoot)) { throw "build output does not exist: $binaryRoot" }
@@ -79,6 +85,10 @@ $running = @(Get-Process -Name 'IMao-CoreHost', 'IMao-GameServices', 'IMao-WinUI
 if ($running.Count -gt 0 -and -not $DryRun) {
     throw ("the test tree is running (pid {0}); close it first, its binaries are locked" -f ($running.Id -join ', '))
 }
+
+# Only trees already configured for dense map confirmation carry MapTiles.
+. (Join-Path $PSScriptRoot 'MapTestWorldTiles.ps1')
+Sync-MapTestWorldTiles -SourceRoot $SourceRoot -RunRoot $RunRoot -DryRun:$DryRun
 
 . (Join-Path $PSScriptRoot 'MapTestModelPayload.ps1')
 # Models are executable runtime dependencies too. Old test trees linked them into

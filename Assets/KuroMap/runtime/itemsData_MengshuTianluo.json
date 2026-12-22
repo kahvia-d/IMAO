@@ -3078,6 +3078,143 @@
     "name": "朴素奇藏箱"
   },
   {
+    "icon": "adminConfig/63/props_namephoto/1789910849134.png",
+    "id": "320000700",
+    "location": [
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554273250956009472",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000700",
+        "x": -5445.0,
+        "y": 15115.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554273747041509376",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000700",
+        "x": 14763.0,
+        "y": -11706.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554274221400514560",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000700",
+        "x": -6169.0,
+        "y": -52040.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554274241705140224",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000700",
+        "x": -5630.0,
+        "y": -51874.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554274587894603776",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000700",
+        "x": -26419.0,
+        "y": -36595.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554274611172990976",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000700",
+        "x": -26170.0,
+        "y": -36387.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554274962756329472",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000700",
+        "x": -25868.0,
+        "y": -35939.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554274985590120448",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000700",
+        "x": -25511.0,
+        "y": -36246.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554275186333704192",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000700",
+        "x": -40422.0,
+        "y": -15759.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554275210346094592",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000700",
+        "x": -40039.0,
+        "y": -16091.0
+      }
+    ],
+    "name": "解形煞"
+  },
+  {
     "icon": "adminConfig/51/props_namephoto/1762500745491.png",
     "id": "IconMap_WYQ",
     "location": [
@@ -4018,6 +4155,78 @@
       }
     ],
     "name": "解形煞"
+  },
+  {
+    "icon": "adminConfig/63/props_namephoto/1789911322938.png",
+    "id": "320000690",
+    "location": [
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554271063964610560",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000690",
+        "x": -28420.0,
+        "y": 13122.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554271237438431232",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000690",
+        "x": -27816.0,
+        "y": 13202.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554271654977200128",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000690",
+        "x": -28190.0,
+        "y": 49159.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "",
+        "gravityType": 1,
+        "id": "1554271708970475520",
+        "level": "0",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000690",
+        "x": -27692.0,
+        "y": 49159.0
+      },
+      {
+        "countryId": 1,
+        "description": "",
+        "floorId": "62",
+        "gravityType": 1,
+        "id": "1554272094447984640",
+        "level": "-1/62",
+        "online": false,
+        "stateId": 912,
+        "typeId": "320000690",
+        "x": -53046.0,
+        "y": 51567.0
+      }
+    ],
+    "name": "巡霄枪卫"
   },
   {
     "icon": "adminConfig/51/props_namephoto/1789910581139.png",

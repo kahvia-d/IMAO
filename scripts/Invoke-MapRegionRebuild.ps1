@@ -3,8 +3,7 @@ param(
     [string]$SourceRoot,
     # Named *Path so it cannot collide with the parsed registry object.
     [string]$RegistryPath,
-    # Tile archive generation directory. Defaults to the generation recorded in
-    # map-regions/tiles/tiles.manifest.json.
+    # Explicit generation directory overrides the per-frame archive defaults.
     [string]$TileArchive,
     # Regenerated features are build products and are never written into the repository.
     [string]$OutputRoot,
@@ -58,6 +57,21 @@ if (-not (Test-Path -LiteralPath $RegistryPath)) { throw "Missing region registr
 $registry = Get-Content -LiteralPath $RegistryPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
 if ([int]$registry['formatVersion'] -ne 1) { throw 'Unsupported region registry format.' }
 
+$worldArchive = $null
+$worldManifestPath = Join-Path $SourceRoot 'map-regions/tiles/world.manifest.json'
+if ((Test-Path -LiteralPath $worldManifestPath) -and
+    @($registry.regions | Where-Object { $_.frame -eq 8 -and (!$RegionId.Count -or $_.id -in $RegionId) }).Count) {
+    $world = Get-Content -LiteralPath $worldManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+    $worldVersion = [string]$world.resourceVersion
+    if ($world.frame -ne 8 -or $worldVersion -notmatch '^[A-Fa-f0-9]{32}$' -or
+        $worldVersion -ne $registry.generatedFrom.kuroResourceVersion) { throw 'World archive generation mismatch.' }
+    $worldArchive = if ($TileArchive) { [IO.Path]::GetFullPath($TileArchive) } else { Join-Path $SourceRoot "map-regions/tiles/$worldVersion" }
+    if (!(Test-Path -LiteralPath "$worldArchive/8" -PathType Container)) { throw "Missing World tiles: $worldArchive/8" }
+    if (!@($registry.regions | Where-Object { $_.frame -ne 8 -and (!$RegionId.Count -or $_.id -in $RegionId) }).Count) {
+        $TileArchive = $worldArchive
+    }
+    Write-Host "World archive: $worldArchive"
+}
 if (-not $TileArchive) {
     $archiveManifestPath = Join-Path $SourceRoot 'map-regions/tiles/tiles.manifest.json'
     if (-not (Test-Path -LiteralPath $archiveManifestPath)) {
@@ -120,6 +134,19 @@ Write-Host ''
 Write-Host ("{0,-14} {1,-12} {2,-6} {3,-6} {4}" -f 'region', 'scene', 'frame', 'tiles', 'window')
 foreach ($record in $buildable) {
     $bounds = $record['tileBounds']
+    if ($record.frame -eq 8 -and $worldArchive) {
+        if (!$bounds.ownedTiles.Count -or $bounds.ownedTiles.Count -ne $bounds.count) {
+            throw "Incomplete World tile list for $($record.id)"
+        }
+        foreach ($cell in $bounds.ownedTiles) {
+            $name = "8_$($cell.x)_$($cell.y).png"
+            $path = Join-Path $worldArchive "8/$name"
+            if (!$world.tiles.Contains($name) -or !(Test-Path -LiteralPath $path -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $world.tiles[$name]) {
+                throw "Missing or changed World tile for $($record.id): $name"
+            }
+        }
+    }
     Write-Host ("{0,-14} {1,-12} {2,-6} {3,-6} x {4}..{5} y {6}..{7}" -f `
         $record['id'], $record['scene'], $record['frame'], $bounds['count'], $bounds['minX'], $bounds['maxX'], $bounds['minY'], $bounds['maxY'])
 }
@@ -197,7 +224,10 @@ foreach ($shippedDirectory in @(Get-ChildItem -LiteralPath $shippedRoot -Directo
 if ($UseShippedReference) {
     Write-Host "Reusing shipped anchors and reference minimaps from $shippedRoot"
 }
+$defaultArchive = $TileArchive
 foreach ($record in $buildable) {
+    $TileArchive = if ($worldArchive -and [int]$record['frame'] -eq 8) { $worldArchive } else { $defaultArchive }
+    $tileVersion = Split-Path -Leaf $TileArchive
     $bounds = $record['tileBounds']
     $anchor = $record['anchor']
     $currentRegion = [string]$record['id']

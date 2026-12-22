@@ -6,8 +6,8 @@
 #   . (Join-Path $PSScriptRoot 'LayeredRegionAttribution.ps1')
 #   $owned = Get-OwnedLayeredIds -RegionId 'qiqiu' -SourceRoot $root
 #
-# Why it is not a one-liner: a layer manifest is published per FRAME, and frame 8 carries six
-# regions at once (今州/梦州/拉古那/七丘/冰原/黑海岸). Attributing by the nearest anchor of any
+# Why it is not a one-liner: a layer manifest is published per FRAME, and frame 8 carries
+# multiple regions. Attributing by the nearest anchor of any
 # level looked right until it was tried: dozens of level-3 nodes carry an empty mapState, so
 # 石龙寝 (七丘) and 天槎空间站 (冰原) were handed to 黑海岸 - whose mapState is also empty - and
 # 七丘/冰原 were told they had no layered maps at all.
@@ -24,7 +24,7 @@ function Get-LayeredAnchors {
     $country = Get-Content -LiteralPath (Join-Path $SourceRoot 'Assets/KuroMap/country.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $anchors = New-Object System.Collections.ArrayList
     function Add-Level2($node) {
-        if ($node.level -eq 2) {
+        if ($node.level -eq 2 -and [int]$node.stateId -eq 8) {
             $mapState = [string]$node.mapState
             if ($AllowedMapStates -contains $mapState) {
                 [void]$anchors.Add([pscustomobject]@{ name = $node.name; countryId = $node.countryId; mapState = $mapState

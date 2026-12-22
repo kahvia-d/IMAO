@@ -119,6 +119,7 @@ internal static class RegionalMapRegionResolver
             900 => "blackshores",
             3 => "laguna",
             4 => "roysurface",
+            5 => "buffalo",
             _ => "jinzhou"
         };
     }
@@ -130,6 +131,7 @@ internal static class RegionalMapRegionResolver
         "3" => "laguna",
         "4" => "qiqiu",
         "6" => "roysurface",
+        "9" => "buffalo",
         _ => "blackshores"
     };
 

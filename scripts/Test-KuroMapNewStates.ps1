@@ -8,6 +8,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $mapRoot = Join-Path $RepoRoot 'Assets\KuroMap'
+. (Join-Path $PSScriptRoot 'KuroMapSnapshotBaselines.ps1')
+$snapshot = Assert-KuroMapSnapshotBaseline $mapRoot
 # Every scene the sync stages has its runtime list published here.  `released` is the
 # separate question of whether the scene may be switched on for players: that is what
 # needs an approved tile pack and an explicit release approval, and it is the only part
@@ -16,7 +18,7 @@ $expected = [ordered]@{
     LowerVault     = [ordered]@{ state = 902; types = 37; points = 238; released = $true }
     Darkplain      = [ordered]@{ state = 909; types = 48; points = 706; released = $true }
     TimeRiftRuins  = [ordered]@{ state = 910; types = 9;  points = 59;  released = $true }
-    MengshuTianluo = [ordered]@{ state = 912; types = 32; points = 458; released = $true }
+    MengshuTianluo = [ordered]@{ state = 912; types = $snapshot.MengshuTypes; points = $snapshot.MengshuPoints; released = $true }
 }
 
 function Read-Json([string]$Path) {

@@ -3,8 +3,7 @@ param(
     [string]$SourceRoot,
     # Named *Path so it cannot collide with the parsed $registry object.
     [string]$RegistryPath,
-    # The cross-canvas conflict count without the countryId filter is reported, not
-    # failed: it is the evidence for why the filter is mandatory.
+    # Country discrepancies are informational. World assignment uses all frame-8 anchors.
     [switch]$Detailed
 )
 
@@ -30,11 +29,16 @@ function Get-TileY([double]$GameY) { return [int][Math]::Ceiling(-$GameY / $virt
 
 if (-not (Test-Path -LiteralPath $RegistryPath)) { throw "Missing region registry: $RegistryPath" }
 $registry = Get-Content -LiteralPath $RegistryPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+. (Join-Path $PSScriptRoot 'KuroMapSnapshotBaselines.ps1')
+$mapRoot = Join-Path $SourceRoot 'Assets/KuroMap'
+$baseline = Assert-KuroMapSnapshotBaseline $mapRoot
+$sourceVersion = (Get-Content -LiteralPath "$mapRoot/manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json).resourceVersion
+Check ($registry['generatedFrom']['kuroResourceVersion'] -eq $sourceVersion) 'registry generation matches the reviewed snapshot'
 
 Write-Host 'Registry structure'
 Check ([int]$registry['formatVersion'] -eq 1) 'formatVersion is 1'
 $regions = @($registry['regions'])
-Check ($regions.Count -eq 14) "registry declares 14 regions (found $($regions.Count))"
+Check ($regions.Count -eq $baseline.RegionCount) "registry declares $($baseline.RegionCount) regions (found $($regions.Count))"
 $ids = @($regions | ForEach-Object { [string]$_['id'] })
 Check (($ids | Select-Object -Unique).Count -eq $ids.Count) 'region ids are unique'
 $keys = @($regions | ForEach-Object { "$($_['frame'])|$(if ([string]::IsNullOrEmpty([string]$_['mapState'])) { @($_['areas'])[0]['name'] } else { $_['mapState'] })" })
@@ -98,7 +102,7 @@ foreach ($country in $countries) {
         })
     }
 }
-Check ($areas.Count -eq 52) "the public hierarchy yields 52 areas (found $($areas.Count))"
+Check ($areas.Count -eq $baseline.AreaCount) "the public hierarchy yields $($baseline.AreaCount) areas (found $($areas.Count))"
 
 Write-Host 'Area coverage'
 $registryAreaKeys = @{}
@@ -166,6 +170,22 @@ $archiveManifestPath = Join-Path $SourceRoot 'map-regions/tiles/tiles.manifest.j
 if (Test-Path -LiteralPath $archiveManifestPath) {
     $archiveManifest = Get-Content -LiteralPath $archiveManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
     $state8Dir = Join-Path $SourceRoot (Join-Path ([string]$archiveManifest['archiveRoot']) '8')
+    $worldManifestPath = Join-Path $SourceRoot 'map-regions/tiles/world.manifest.json'
+    if (Test-Path -LiteralPath $worldManifestPath) {
+        $world = Get-Content -LiteralPath $worldManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+        Check ($world.frame -eq 8 -and $world.resourceVersion -eq $resourceVersion) 'World inventory has correct frame and generation'
+        $state8Dir = Join-Path $SourceRoot "map-regions/tiles/$resourceVersion/8"
+        $badTiles = foreach ($name in $world.tiles.Keys) {
+            if ($name -notmatch '^8_(-?\d+)_(-?\d+)\.png$' -or !$overworldOwnerByTile.ContainsKey("$($Matches[1]),$($Matches[2])")) {
+                $name; continue
+            }
+            $file = Join-Path $state8Dir $name
+            if ((Test-Path -LiteralPath $state8Dir) -and (!(Test-Path -LiteralPath $file) -or
+                (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $world.tiles[$name])) { $name }
+        }
+        Check (@($badTiles).Count -eq 0 -and $world.tiles.Count -eq $overworldOwnerByTile.Count) "every World inventory tile assigned once, invalid: $($badTiles -join ',')"
+        if (!(Test-Path -LiteralPath $state8Dir)) { Write-Warning 'World PNG cache unavailable. Only inventory coverage was checked.' }
+    }
     if (Test-Path -LiteralPath $state8Dir -PathType Container) {
         $archivedState8 = @(Get-ChildItem -LiteralPath $state8Dir -Filter '8_*.png' -File | ForEach-Object {
             if ($_.BaseName -match '^8_(-?\d+)_(-?\d+)$') { "$($Matches[1]),$($Matches[2])" }
@@ -196,7 +216,13 @@ foreach ($sceneName in $sceneNames) {
     }
 }
 $overworldPoints = @($points | Where-Object { $_.Frame -eq 8 })
-Check ($overworldPoints.Count -eq 19187) "overworld snapshot holds 19187 points (found $($overworldPoints.Count))"
+Check ($overworldPoints.Count -eq $baseline.WorldPoints) "overworld snapshot holds $($baseline.WorldPoints) points (found $($overworldPoints.Count))"
+if ($baseline.RegionCount -eq 15) {
+    $buffalo = @($regions | Where-Object { $_.id -eq 'buffalo' })
+    Check ($buffalo.Count -eq 1 -and $buffalo[0].frame -eq 8 -and $buffalo[0].mapState -eq '9' -and
+        $buffalo[0].countryId -eq 5 -and $buffalo[0].areas.Count -eq 7 -and $buffalo[0].points -eq 2753) 'Buffalo Mountains is one World region with seven areas and 2753 points'
+    Check ($points.Count -eq 27126) '4.0 snapshot holds 27126 points across nine states'
+}
 
 # Region key -> registry id，大世界（frame=8）统一在全画布子区域锚点中取最近者归属
 $idByKey = @{}

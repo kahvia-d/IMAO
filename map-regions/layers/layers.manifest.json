@@ -1,12 +1,13 @@
 {
   "formatVersion": 1,
-  "registryResourceVersion": "13CCF182D6AF491CA1AC2A02754E5345",
-  "layerResourceVersion": "C9D8F32B5FC7430A808FFCFCBE0ED9F8",
-  "generatedAtUtc": "2026-09-30T12:05:06.9445329Z",
-  "archiveRoot": "map-regions/layers/C9D8F32B5FC7430A808FFCFCBE0ED9F8",
+  "registryResourceVersion": "3538E23D9AF44531BB17D2486E8DF487",
+  "layerResourceVersion": "3538E23D9AF44531BB17D2486E8DF487",
+  "generatedAtUtc": "2026-12-22T03:26:57.9883740Z",
+  "archiveRoot": "map-regions/layers/3538E23D9AF44531BB17D2486E8DF487",
   "states": {
     "8": {
       "hasLayers": true,
+      "resourceVersion": "3538E23D9AF44531BB17D2486E8DF487",
       "layers": [
         {
           "id": "1",
@@ -17,8 +18,8 @@
               "name": "叩天关·上层",
               "sort": 1,
               "tiles": [
-                "/1/-1/3_-3.png",
-                "/1/-1/3_-4.png"
+                "/1/T_MapSubTiles_3_-3_YBYJ_LAYER1_UI/-1/3_-3.png",
+                "/1/T_MapSubTiles_3_-4_YBYJ_LAYER1_UI/-1/3_-4.png"
               ]
             },
             {
@@ -26,8 +27,8 @@
               "name": "叩天关·中层",
               "sort": 2,
               "tiles": [
-                "/1/-2/3_-3.png",
-                "/1/-2/3_-4.png"
+                "/1/T_MapSubTiles_3_-3_YBYJ_LAYER2_UI/-2/3_-3.png",
+                "/1/T_MapSubTiles_3_-4_YBYJ_LAYER2_UI/-2/3_-4.png"
               ]
             },
             {
@@ -35,8 +36,24 @@
               "name": "叩天关·下层",
               "sort": 3,
               "tiles": [
-                "/1/-3/3_-4.png",
-                "/1/-3/3_-3.png"
+                "/1/T_MapSubTiles_3_-4_YBYJ_LAYER3_UI/-3/3_-4.png",
+                "/1/T_MapSubTiles_3_-3_YBYJ_LAYER3_UI/-3/3_-3.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "66",
+          "name": "锈骨哨卡",
+          "floors": [
+            {
+              "id": "-1/66",
+              "name": "锈骨哨卡",
+              "sort": 1,
+              "tiles": [
+                "/66/T_MapSubTiles_14_7_BFL01_LAYER1_UI/-1/14_7.png",
+                "/66/T_MapSubTiles_14_8_BFL01_LAYER1_UI/-1/14_8.png",
+                "/66/T_MapSubTiles_15_7_BFL01_LAYER1_UI/-1/15_7.png"
               ]
             }
           ]
@@ -50,8 +67,8 @@
               "name": "环木阙·上层",
               "sort": 1,
               "tiles": [
-                "/2/-1/4_-4.png",
-                "/2/-1/4_-3.png"
+                "/2/T_MapSubTiles_4_-4_DXLX_LAYER1_UI/-1/4_-4.png",
+                "/2/T_MapSubTiles_4_-3_DXLX_LAYER1_UI/-1/4_-3.png"
               ]
             },
             {
@@ -59,8 +76,8 @@
               "name": "环木阙·中层",
               "sort": 2,
               "tiles": [
-                "/2/-2/4_-3.png",
-                "/2/-2/4_-4.png"
+                "/2/T_MapSubTiles_4_-3_DXLX_LAYER2_UI/-2/4_-3.png",
+                "/2/T_MapSubTiles_4_-4_DXLX_LAYER2_UI/-2/4_-4.png"
               ]
             },
             {
@@ -68,9 +85,23 @@
               "name": "环木阙·下层",
               "sort": 3,
               "tiles": [
-                "/2/-3/3_-3.png",
-                "/2/-3/4_-3.png",
-                "/2/-3/4_-4.png"
+                "/2/T_MapSubTiles_3_-3_DXLX_LAYER3_UI/-3/3_-3.png",
+                "/2/T_MapSubTiles_4_-3_DXLX_LAYER3_UI/-3/4_-3.png",
+                "/2/T_MapSubTiles_4_-4_DXLX_LAYER3_UI/-3/4_-4.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "67",
+          "name": "游隼之瞳",
+          "floors": [
+            {
+              "id": "-1/67",
+              "name": "游隼之瞳",
+              "sort": 1,
+              "tiles": [
+                "/67/T_MapSubTiles_14_7_BFL02_LAYER1_UI/-1/14_7.png"
               ]
             }
           ]
@@ -84,8 +115,8 @@
               "name": "眠龙庭·上层",
               "sort": 1,
               "tiles": [
-                "/3/-1/3_-3.png",
-                "/3/-1/4_-3.png"
+                "/3/T_MapSubTiles_3_-3_PYM_LAYER1_UI/-1/3_-3.png",
+                "/3/T_MapSubTiles_4_-3_PYM_LAYER1_UI/-1/4_-3.png"
               ]
             },
             {
@@ -93,7 +124,66 @@
               "name": "眠龙庭·下层",
               "sort": 2,
               "tiles": [
-                "/3/-2/4_-3.png"
+                "/3/T_MapSubTiles_4_-3_PYM_LAYER2_UI/-2/4_-3.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "68",
+          "name": "蚀骨洞窟",
+          "floors": [
+            {
+              "id": "-1/68",
+              "name": "蚀骨洞窟",
+              "sort": 1,
+              "tiles": [
+                "/68/T_MapSubTiles_14_6_BFL03_LAYER1_UI/-1/14_6.png",
+                "/68/T_MapSubTiles_14_7_BFL03_LAYER1_UI/-1/14_7.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "69",
+          "name": "提灯海窟",
+          "floors": [
+            {
+              "id": "-1/69",
+              "name": "提灯海窟",
+              "sort": 1,
+              "tiles": [
+                "/69/T_MapSubTiles_14_6_BFL04_LAYER1_UI/-1/14_6.png",
+                "/69/T_MapSubTiles_15_6_BFL04_LAYER1_UI/-1/15_6.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "70",
+          "name": "日光岩洞",
+          "floors": [
+            {
+              "id": "-1/70",
+              "name": "日光岩洞",
+              "sort": 1,
+              "tiles": [
+                "/70/T_MapSubTiles_15_6_BFL05_LAYER1_UI/-1/15_6.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "71",
+          "name": "褐瑚洞",
+          "floors": [
+            {
+              "id": "-1/71",
+              "name": "褐瑚洞",
+              "sort": 1,
+              "tiles": [
+                "/71/T_MapSubTiles_13_5_BFL06_LAYER1_UI/-1/13_5.png",
+                "/71/T_MapSubTiles_14_5_BFL06_LAYER1_UI/-1/14_5.png"
               ]
             }
           ]
@@ -107,7 +197,23 @@
               "name": "寒雾深坑",
               "sort": 1,
               "tiles": [
-                "/7/-1/0_-2.png"
+                "/7/T_MapSubTiles_0_-2_HWSK_LAYER1_UI/-1/0_-2.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "72",
+          "name": "赤瑚洞",
+          "floors": [
+            {
+              "id": "-1/72",
+              "name": "赤瑚洞",
+              "sort": 1,
+              "tiles": [
+                "/72/T_MapSubTiles_15_4_BFL07_LAYER1_UI/-1/15_4.png",
+                "/72/T_MapSubTiles_15_5_BFL07_LAYER1_UI/-1/15_5.png",
+                "/72/T_MapSubTiles_16_5_BFL07_LAYER1_UI/-1/16_5.png"
               ]
             }
           ]
@@ -121,7 +227,21 @@
               "name": "浮光海窟",
               "sort": 1,
               "tiles": [
-                "/8/-1/10_-5.png"
+                "/8/T_MapSubTiles_10_-5_ONE_LAYER1_UI/-1/10_-5.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "73",
+          "name": "红丝绒之路",
+          "floors": [
+            {
+              "id": "-1/73",
+              "name": "红丝绒之路",
+              "sort": 1,
+              "tiles": [
+                "/73/T_MapSubTiles_15_4_BFL08_LAYER1_UI/-1/15_4.png"
               ]
             }
           ]
@@ -135,7 +255,22 @@
               "name": "愚人乐土",
               "sort": 1,
               "tiles": [
-                "/9/-1/10_-5.png"
+                "/9/T_MapSubTiles_10_-5_ONE_LAYER2_UI/-1/10_-5.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "74",
+          "name": "穹泉山",
+          "floors": [
+            {
+              "id": "-1/74",
+              "name": "穹泉山",
+              "sort": 1,
+              "tiles": [
+                "/74/T_MapSubTiles_14_4_BFL09_LAYER1_UI/-1/14_4.png",
+                "/74/T_MapSubTiles_14_5_BFL09_LAYER1_UI/-1/14_5.png"
               ]
             }
           ]
@@ -149,7 +284,22 @@
               "name": "赞悼圣迹 · 地下",
               "sort": 1,
               "tiles": [
-                "/10/-1/10_-6.png"
+                "/10/T_MapSubTiles_10_-6_THREE_LAYER1_UI/-1/10_-6.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "75",
+          "name": "穹泉山北",
+          "floors": [
+            {
+              "id": "-1/75",
+              "name": "穹泉山北",
+              "sort": 1,
+              "tiles": [
+                "/75/T_MapSubTiles_16_6_BFL10_LAYER1_UI/-1/16_6.png",
+                "/75/T_MapSubTiles_16_7_BFL10_LAYER1_UI/-1/16_7.png"
               ]
             }
           ]
@@ -163,7 +313,24 @@
               "name": "岩栖残垣",
               "sort": 1,
               "tiles": [
-                "/11/-1/10_-6.png"
+                "/11/T_MapSubTiles_10_-6_TWO_LAYER1_UI/-1/10_-6.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "76",
+          "name": "康耐特隧道",
+          "floors": [
+            {
+              "id": "-1/76",
+              "name": "康耐特隧道",
+              "sort": 1,
+              "tiles": [
+                "/76/T_MapSubTiles_16_6_BFL11_LAYER1_UI/-1/16_6.png",
+                "/76/T_MapSubTiles_16_7_BFL11_LAYER1_UI/-1/16_7.png",
+                "/76/T_MapSubTiles_17_6_BFL11_LAYER1_UI/-1/17_6.png",
+                "/76/T_MapSubTiles_17_7_BFL11_LAYER1_UI/-1/17_7.png"
               ]
             }
           ]
@@ -177,7 +344,21 @@
               "name": "沉没幻想·遗址",
               "sort": 1,
               "tiles": [
-                "/12/-1/10_-7.png"
+                "/12/T_MapSubTiles_10_-7_FIVE_LAYER1_UI/-1/10_-7.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "77",
+          "name": "盲窟",
+          "floors": [
+            {
+              "id": "-1/77",
+              "name": "盲窟",
+              "sort": 1,
+              "tiles": [
+                "/77/T_MapSubTiles_14_7_BFL12_LAYER1_UI/-1/14_7.png"
               ]
             }
           ]
@@ -191,7 +372,94 @@
               "name": "青栎庭院·下层",
               "sort": 1,
               "tiles": [
-                "/13/-1/11_-6.png"
+                "/13/T_MapSubTiles_11_-6_FOUR_LAYER1_UI/-1/11_-6.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "78",
+          "name": "奥瑞亚海域表层区域",
+          "floors": [
+            {
+              "id": "-1/78",
+              "name": "奥瑞亚海域表层区域",
+              "sort": 1,
+              "tiles": [
+                "/78/T_MapSubTiles_15_4_HX_LAYER1_UI/-1/15_4.png",
+                "/78/T_MapSubTiles_14_4_HX_LAYER3_UI/-1/14_4.png",
+                "/78/T_MapSubTiles_14_5_HX_LAYER3_UI/-1/14_5.png"
+              ]
+            },
+            {
+              "id": "-2/78",
+              "name": "奥瑞亚海域中层区域",
+              "sort": 2,
+              "tiles": [
+                "/78/T_MapSubTiles_14_7_HX_LAYER2_UI/-2/14_7.png",
+                "/78/T_MapSubTiles_15_6_HX_LAYER2_UI/-2/15_6.png",
+                "/78/T_MapSubTiles_15_7_HX_LAYER2_UI/-2/15_7.png",
+                "/78/T_MapSubTiles_14_5_HX_LAYER4_UI/-2/14_5.png",
+                "/78/T_MapSubTiles_15_5_HX_LAYER4_UI/-2/15_5.png",
+                "/78/T_MapSubTiles_15_4_HX_LAYER5_UI/-2/15_4.png",
+                "/78/T_MapSubTiles_14_5_HX_LAYER6_UI/-2/14_5.png"
+              ]
+            },
+            {
+              "id": "-3/78",
+              "name": "奥瑞亚海域全景区域",
+              "sort": 3,
+              "tiles": [
+                "/78/T_MapSubTiles_13_5_HX_LAYER7_UI/-3/13_5.png",
+                "/78/T_MapSubTiles_14_4_HX_LAYER7_UI/-3/14_4.png",
+                "/78/T_MapSubTiles_14_5_HX_LAYER7_UI/-3/14_5.png",
+                "/78/T_MapSubTiles_14_6_HX_LAYER7_UI/-3/14_6.png",
+                "/78/T_MapSubTiles_14_7_HX_LAYER7_UI/-3/14_7.png",
+                "/78/T_MapSubTiles_15_4_HX_LAYER7_UI/-3/15_4.png",
+                "/78/T_MapSubTiles_15_5_HX_LAYER7_UI/-3/15_5.png",
+                "/78/T_MapSubTiles_15_6_HX_LAYER7_UI/-3/15_6.png",
+                "/78/T_MapSubTiles_15_7_HX_LAYER7_UI/-3/15_7.png",
+                "/78/T_MapSubTiles_15_8_HX_LAYER7_UI/-3/15_8.png",
+                "/78/T_MapSubTiles_16_6_HX_LAYER7_UI/-3/16_6.png",
+                "/78/T_MapSubTiles_16_7_HX_LAYER7_UI/-3/16_7.png",
+                "/78/T_MapSubTiles_16_8_HX_LAYER7_UI/-3/16_8.png",
+                "/78/T_MapSubTiles_17_6_HX_LAYER7_UI/-3/17_6.png",
+                "/78/T_MapSubTiles_17_7_HX_LAYER7_UI/-3/17_7.png",
+                "/78/T_MapSubTiles_17_8_HX_LAYER7_UI/-3/17_8.png"
+              ]
+            },
+            {
+              "id": "-4/78",
+              "name": "奥瑞亚海域底层区域",
+              "sort": 4,
+              "tiles": [
+                "/78/T_MapSubTiles_16_6_HX_LAYER8_UI/-4/16_6.png",
+                "/78/T_MapSubTiles_16_7_HX_LAYER8_UI/-4/16_7.png",
+                "/78/T_MapSubTiles_14_5_HX_LAYER9_UI/-4/14_5.png",
+                "/78/T_MapSubTiles_14_6_HX_LAYER9_UI/-4/14_6.png",
+                "/78/T_MapSubTiles_15_4_HX_LAYER10_UI/-4/15_4.png"
+              ]
+            },
+            {
+              "id": "-5/78",
+              "name": "奥瑞亚海域深渊区域",
+              "sort": 5,
+              "tiles": [
+                "/78/T_MapSubTiles_15_4_HX_LAYER11_UI/-5/15_4.png"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "79",
+          "name": "弃梦隧道",
+          "floors": [
+            {
+              "id": "-1/79",
+              "name": "弃梦隧道",
+              "sort": 1,
+              "tiles": [
+                "/79/T_MapSubTiles_16_7_BFL13_LAYER1_UI/-1/16_7.png"
               ]
             }
           ]
@@ -205,8 +473,8 @@
               "name": "秘藏之地·地下一层",
               "sort": 1,
               "tiles": [
-                "/18/-1/12_-6.png",
-                "/18/-1/12_-7.png"
+                "/18/T_MapSubTiles_12_-6_DX_LAYER2_UI/-1/12_-6.png",
+                "/18/T_MapSubTiles_12_-7_DX_LAYER2_UI/-1/12_-7.png"
               ]
             },
             {
@@ -214,8 +482,8 @@
               "name": "秘藏之地·地下二层",
               "sort": 2,
               "tiles": [
-                "/18/-2/12_-6.png",
-                "/18/-2/12_-7.png"
+                "/18/T_MapSubTiles_12_-6_DX_LAYER1_UI/-2/12_-6.png",
+                "/18/T_MapSubTiles_12_-7_DX_LAYER1_UI/-2/12_-7.png"
               ]
             }
           ]
@@ -229,7 +497,7 @@
               "name": "阿维纽林·地下旧址",
               "sort": 1,
               "tiles": [
-                "/19/-1/12_-9.png"
+                "/19/T_MapSubTiles_12_-9_DX_LAYER1_UI/-1/12_-9.png"
               ]
             }
           ]
@@ -243,7 +511,7 @@
               "name": "石龙寝上层",
               "sort": 1,
               "tiles": [
-                "/20/-1/14_-13.png"
+                "/20/T_MapSubTiles_14_-13_LM_LAYER1_UI/-1/14_-13.png"
               ]
             },
             {
@@ -251,8 +519,8 @@
               "name": "石龙寝下层",
               "sort": 2,
               "tiles": [
-                "/20/-2/14_-13.png",
-                "/20/-2/14_-14.png"
+                "/20/T_MapSubTiles_14_-13_LM_LAYER2_UI/-2/14_-13.png",
+                "/20/T_MapSubTiles_14_-14_LM_LAYER2_UI/-2/14_-14.png"
               ]
             }
           ]
@@ -266,10 +534,10 @@
               "name": "弥诺斯地下水道",
               "sort": 1,
               "tiles": [
-                "/21/-1/14_-13.png",
-                "/21/-1/14_-14.png",
-                "/21/-1/15_-13.png",
-                "/21/-1/15_-14.png"
+                "/21/T_MapSubTiles_14_-13_XSD_LAYER1_UI/-1/14_-13.png",
+                "/21/T_MapSubTiles_14_-14_XSD_LAYER1_UI/-1/14_-14.png",
+                "/21/T_MapSubTiles_15_-13_XSD_LAYER1_UI/-1/15_-13.png",
+                "/21/T_MapSubTiles_15_-14_XSD_LAYER1_UI/-1/15_-14.png"
               ]
             }
           ]
@@ -283,7 +551,7 @@
               "name": "静思所",
               "sort": 1,
               "tiles": [
-                "/23/-1/14_-15.png"
+                "/23/T_MapSubTiles_14_-15_SFDN_LAYER2_UI/-1/14_-15.png"
               ]
             }
           ]
@@ -297,8 +565,8 @@
               "name": "鸣猎之穴",
               "sort": 1,
               "tiles": [
-                "/24/-1/14_-15.png",
-                "/24/-1/15_-15.png"
+                "/24/T_MapSubTiles_14_-15_XD_LAYER1_UI/-1/14_-15.png",
+                "/24/T_MapSubTiles_15_-15_XD_LAYER1_UI/-1/15_-15.png"
               ]
             }
           ]
@@ -312,8 +580,8 @@
               "name": "赤林岩窟",
               "sort": 1,
               "tiles": [
-                "/25/-1/14_-16.png",
-                "/25/-1/15_-16.png"
+                "/25/T_MapSubTiles_14_-16_EHTDDK_LAYER1_UI/-1/14_-16.png",
+                "/25/T_MapSubTiles_15_-16_EHTDDK_LAYER1_UI/-1/15_-16.png"
               ]
             }
           ]
@@ -327,7 +595,7 @@
               "name": "赤林西喉",
               "sort": 1,
               "tiles": [
-                "/26/-1/14_-16.png"
+                "/26/T_MapSubTiles_14_-16_SHTDDK_LAYER1_UI/-1/14_-16.png"
               ]
             }
           ]
@@ -341,7 +609,7 @@
               "name": "溶蚀地窟",
               "sort": 1,
               "tiles": [
-                "/27/-1/14_-16.png"
+                "/27/T_MapSubTiles_14_-16_LXDK_LAYER1_UI/-1/14_-16.png"
               ]
             }
           ]
@@ -355,12 +623,12 @@
               "name": "天槎空间站",
               "sort": 1,
               "tiles": [
-                "/44/-1/0_8.png",
-                "/44/-1/0_9.png",
-                "/44/-1/-1_8.png",
-                "/44/-1/-1_9.png",
-                "/44/-1/-2_8.png",
-                "/44/-1/-2_9.png"
+                "/44/T_MapSubTiles_0_8_TCKJZ_LAYER1_UI/-1/0_8.png",
+                "/44/T_MapSubTiles_0_9_TCKJZ_LAYER1_UI/-1/0_9.png",
+                "/44/T_MapSubTiles_-1_8_TCKJZ_LAYER1_UI/-1/-1_8.png",
+                "/44/T_MapSubTiles_-1_9_TCKJZ_LAYER1_UI/-1/-1_9.png",
+                "/44/T_MapSubTiles_-2_8_TCKJZ_LAYER1_UI/-1/-2_8.png",
+                "/44/T_MapSubTiles_-2_9_TCKJZ_LAYER1_UI/-1/-2_9.png"
               ]
             },
             {
@@ -368,7 +636,7 @@
               "name": "封锁舱段·天槎空间站",
               "sort": 2,
               "tiles": [
-                "/44/-2/-1_9.png"
+                "/44/T_MapSubTiles_-1_9_TCKJZ_LAYER2_UI/-2/-1_9.png"
               ]
             },
             {
@@ -376,8 +644,8 @@
               "name": "实验舱段一区·天槎空间站",
               "sort": 3,
               "tiles": [
-                "/44/-3/-1_9.png",
-                "/44/-3/-1_8.png"
+                "/44/T_MapSubTiles_-1_9_TCKJZ_LAYER3_UI/-3/-1_9.png",
+                "/44/T_MapSubTiles_-1_8_TCKJZ_LAYER3_UI/-3/-1_8.png"
               ]
             },
             {
@@ -385,8 +653,8 @@
               "name": "实验舱段二区·天槎空间站",
               "sort": 4,
               "tiles": [
-                "/44/-4/-1_9.png",
-                "/44/-4/-1_8.png"
+                "/44/T_MapSubTiles_-1_9_TCKJZ_LAYER4_UI/-4/-1_9.png",
+                "/44/T_MapSubTiles_-1_8_TCKJZ_LAYER4_UI/-4/-1_8.png"
               ]
             }
           ]
@@ -400,7 +668,7 @@
               "name": "观测廊道",
               "sort": 1,
               "tiles": [
-                "/45/-1/-1_8.png"
+                "/45/T_MapSubTiles_-1_8_YDYH_LAYER1_UI/-1/-1_8.png"
               ]
             }
           ]
@@ -414,7 +682,7 @@
               "name": "永冻遗航",
               "sort": 1,
               "tiles": [
-                "/46/-1/-1_9.png"
+                "/46/T_MapSubTiles_-1_9_GCLD_LAYER1_UI/-1/-1_9.png"
               ]
             }
           ]
@@ -428,10 +696,10 @@
               "name": "渐湖",
               "sort": 1,
               "tiles": [
-                "/47/-1/0_9.png",
-                "/47/-1/0_10.png",
-                "/47/-1/1_9.png",
-                "/47/-1/1_10.png"
+                "/47/T_MapSubTiles_0_9_JH_LAYER1_UI/-1/0_9.png",
+                "/47/T_MapSubTiles_0_10_JH_LAYER1_UI/-1/0_10.png",
+                "/47/T_MapSubTiles_1_9_JH_LAYER1_UI/-1/1_9.png",
+                "/47/T_MapSubTiles_1_10_JH_LAYER1_UI/-1/1_10.png"
               ]
             }
           ]
@@ -445,11 +713,11 @@
               "name": "元林再生舱",
               "sort": 1,
               "tiles": [
-                "/48/-1/1_8.png",
-                "/48/-1/1_9.png",
-                "/48/-1/1_10.png",
-                "/48/-1/2_9.png",
-                "/48/-1/2_10.png"
+                "/48/T_MapSubTiles_1_8_YLZSC_1_LAYER1_UI/-1/1_8.png",
+                "/48/T_MapSubTiles_1_9_YLZSC_1_LAYER1_UI/-1/1_9.png",
+                "/48/T_MapSubTiles_1_10_YLZSC_1_LAYER1_UI/-1/1_10.png",
+                "/48/T_MapSubTiles_2_9_YLZSC_1_LAYER1_UI/-1/2_9.png",
+                "/48/T_MapSubTiles_2_10_YLZSC_1_LAYER1_UI/-1/2_10.png"
               ]
             }
           ]
@@ -463,8 +731,8 @@
               "name": "中枢构间",
               "sort": 1,
               "tiles": [
-                "/54/-1/-10_1.png",
-                "/54/-1/-9_1.png"
+                "/54/T_MapSubTiles_-10_1_QFJ_LAYER1_UI/-1/-10_1.png",
+                "/54/T_MapSubTiles_-9_1_QFJ_LAYER1_UI/-1/-9_1.png"
               ]
             }
           ]
@@ -478,7 +746,7 @@
               "name": "万机台",
               "sort": 1,
               "tiles": [
-                "/55/-1/-9_1.png"
+                "/55/T_MapSubTiles_-9_1_WJT_LAYER1_UI/-1/-9_1.png"
               ]
             }
           ]
@@ -492,7 +760,7 @@
               "name": "幽锁层·三层",
               "sort": 1,
               "tiles": [
-                "/56/-1/-7_1.png"
+                "/56/T_MapSubTiles_-7_1_CSY_LAYER4_UI/-1/-7_1.png"
               ]
             },
             {
@@ -500,7 +768,7 @@
               "name": "幽锁层·二层",
               "sort": 2,
               "tiles": [
-                "/56/-2/-7_1.png"
+                "/56/T_MapSubTiles_-7_1_CSY_LAYER3_UI/-2/-7_1.png"
               ]
             },
             {
@@ -508,7 +776,7 @@
               "name": "幽锁层",
               "sort": 3,
               "tiles": [
-                "/56/-3/-7_1.png"
+                "/56/T_MapSubTiles_-7_1_CSY_LAYER2_UI/-3/-7_1.png"
               ]
             },
             {
@@ -516,7 +784,7 @@
               "name": "雾隐枢",
               "sort": 4,
               "tiles": [
-                "/56/-4/-7_1.png"
+                "/56/T_MapSubTiles_-7_1_CSY_LAYER1_UI/-4/-7_1.png"
               ]
             }
           ]
@@ -530,7 +798,7 @@
               "name": "雾隐帘洞",
               "sort": 1,
               "tiles": [
-                "/57/-1/-7_1.png"
+                "/57/T_MapSubTiles_-7_1_SLD_LAYER1_UI/-1/-7_1.png"
               ]
             }
           ]
@@ -544,8 +812,8 @@
               "name": "雾隐阁·上层",
               "sort": 1,
               "tiles": [
-                "/58/-1/-7_0.png",
-                "/58/-1/-7_1.png"
+                "/58/T_MapSubTiles_-7_0_WYG_LAYER2_UI/-1/-7_0.png",
+                "/58/T_MapSubTiles_-7_1_WYG_LAYER2_UI/-1/-7_1.png"
               ]
             },
             {
@@ -553,7 +821,7 @@
               "name": "雾隐阁·下层",
               "sort": 2,
               "tiles": [
-                "/58/-2/-7_1.png"
+                "/58/T_MapSubTiles_-7_1_WYG_LAYER1_UI/-2/-7_1.png"
               ]
             }
           ]
@@ -567,8 +835,8 @@
               "name": "隐秘入口",
               "sort": 1,
               "tiles": [
-                "/59/-1/-8_1.png",
-                "/59/-1/-8_2.png"
+                "/59/T_MapSubTiles_-8_1_XTP_LAYER1_UI/-1/-8_1.png",
+                "/59/T_MapSubTiles_-8_2_XTP_LAYER1_UI/-1/-8_2.png"
               ]
             }
           ]
@@ -576,392 +844,676 @@
       ],
       "tiles": [
         {
-          "file": "tiles/8/1/-1/3_-3.png",
+          "file": "tiles/8/1/T_MapSubTiles_3_-3_YBYJ_LAYER1_UI/-1/3_-3.png",
           "sha256": "6bc58ec5786a575b95c662faa27fdce65dec1ddd34adfbb317bdc0ca4cc7f3e9",
           "absent": false
         },
         {
-          "file": "tiles/8/1/-1/3_-4.png",
+          "file": "tiles/8/1/T_MapSubTiles_3_-4_YBYJ_LAYER1_UI/-1/3_-4.png",
           "sha256": "efc7929d236316b385553fa056b6ad77d4407f2a847bfa0bda9e143921c19301",
           "absent": false
         },
         {
-          "file": "tiles/8/1/-2/3_-3.png",
+          "file": "tiles/8/1/T_MapSubTiles_3_-3_YBYJ_LAYER2_UI/-2/3_-3.png",
           "sha256": "f7db7e3a77e5b2e292ee0b302ae3eeb8cb64bc9bd1e45e3058c14bb4172421ed",
           "absent": false
         },
         {
-          "file": "tiles/8/1/-2/3_-4.png",
+          "file": "tiles/8/1/T_MapSubTiles_3_-4_YBYJ_LAYER2_UI/-2/3_-4.png",
           "sha256": "38aed06938397f64a73cf8c8d22365f594f8199eb349623b7597c9f21e893bc7",
           "absent": false
         },
         {
-          "file": "tiles/8/1/-3/3_-4.png",
+          "file": "tiles/8/1/T_MapSubTiles_3_-4_YBYJ_LAYER3_UI/-3/3_-4.png",
           "sha256": "af4ad02f0a9dcc827abbb7cc03d8dd8eac2870c9a377af9ac702a67881e9ebf0",
           "absent": false
         },
         {
-          "file": "tiles/8/1/-3/3_-3.png",
+          "file": "tiles/8/1/T_MapSubTiles_3_-3_YBYJ_LAYER3_UI/-3/3_-3.png",
           "sha256": "8ada0c30dabdac62c9c6957ebd6b6a2068170ba2f96594183a8a9f5ad6542633",
           "absent": false
         },
         {
-          "file": "tiles/8/2/-1/4_-4.png",
+          "file": "tiles/8/66/T_MapSubTiles_14_7_BFL01_LAYER1_UI/-1/14_7.png",
+          "sha256": "e2ca76ac68f221b0cd721fa7947a1baddc84fee466ea5b3c4a0960b9d4c37e17",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/66/T_MapSubTiles_14_8_BFL01_LAYER1_UI/-1/14_8.png",
+          "sha256": "109f13f930486e47cce4d53b2f87f4d4163e087103e25a483e391829fe9d2f39",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/66/T_MapSubTiles_15_7_BFL01_LAYER1_UI/-1/15_7.png",
+          "sha256": "7bc411cf4e7f09062e93231c84738cbf108ec52446b1b861ea138a1a243b31cc",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/2/T_MapSubTiles_4_-4_DXLX_LAYER1_UI/-1/4_-4.png",
           "sha256": "156cca757640288dc409e56cb56001bc9ad831cab5cccb04d9ab60a79bb82a72",
           "absent": false
         },
         {
-          "file": "tiles/8/2/-1/4_-3.png",
+          "file": "tiles/8/2/T_MapSubTiles_4_-3_DXLX_LAYER1_UI/-1/4_-3.png",
           "sha256": "b447a4bbf861da465616d75bd466a980fdf41f130f15b58761f406ba6914c8fe",
           "absent": false
         },
         {
-          "file": "tiles/8/2/-2/4_-3.png",
+          "file": "tiles/8/2/T_MapSubTiles_4_-3_DXLX_LAYER2_UI/-2/4_-3.png",
           "sha256": "480136e286a73718dd3879518d1362d15fb74efe39de0a9f81070d15bf77bd18",
           "absent": false
         },
         {
-          "file": "tiles/8/2/-2/4_-4.png",
+          "file": "tiles/8/2/T_MapSubTiles_4_-4_DXLX_LAYER2_UI/-2/4_-4.png",
           "sha256": "6074ad734bd4bda10b0730a0930f0d0fb8d7d05aaa5e2ad18adacf27b9e69235",
           "absent": false
         },
         {
-          "file": "tiles/8/2/-3/3_-3.png",
+          "file": "tiles/8/2/T_MapSubTiles_3_-3_DXLX_LAYER3_UI/-3/3_-3.png",
           "sha256": "76939154a09f259b59a5dabc1d2a14818104e3a7687d17df0674d7a3b7e290eb",
           "absent": false
         },
         {
-          "file": "tiles/8/2/-3/4_-3.png",
+          "file": "tiles/8/2/T_MapSubTiles_4_-3_DXLX_LAYER3_UI/-3/4_-3.png",
           "sha256": "0069c64559810035641d5162da328edd6af4e89b62b78070bde0bb8f10b69bf6",
           "absent": false
         },
         {
-          "file": "tiles/8/2/-3/4_-4.png",
+          "file": "tiles/8/2/T_MapSubTiles_4_-4_DXLX_LAYER3_UI/-3/4_-4.png",
           "sha256": "96c5191d44629b71feb0d5376b36ec58e081c4a87963b5773144e40643b428aa",
           "absent": false
         },
         {
-          "file": "tiles/8/3/-1/3_-3.png",
+          "file": "tiles/8/67/T_MapSubTiles_14_7_BFL02_LAYER1_UI/-1/14_7.png",
+          "sha256": "0d0923a27b059b82ef345ef96075e6ca49c4dd8dca58a42ab9c884330acbcdd0",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/3/T_MapSubTiles_3_-3_PYM_LAYER1_UI/-1/3_-3.png",
           "sha256": "7abd4cea6c9907eb4fdd25693c8f90cd1a192a89886bb29b5045251010cee2a9",
           "absent": false
         },
         {
-          "file": "tiles/8/3/-1/4_-3.png",
+          "file": "tiles/8/3/T_MapSubTiles_4_-3_PYM_LAYER1_UI/-1/4_-3.png",
           "sha256": "75103818ed24ce7e79e7e0bbb16ca5c2711883ceb0ecfdc6034946ea9c61c96c",
           "absent": false
         },
         {
-          "file": "tiles/8/3/-2/4_-3.png",
+          "file": "tiles/8/3/T_MapSubTiles_4_-3_PYM_LAYER2_UI/-2/4_-3.png",
           "sha256": "7fe6a68b898923936f86aa770541088a3729f18def7b89a21a63d0e04c06f24b",
           "absent": false
         },
         {
-          "file": "tiles/8/7/-1/0_-2.png",
+          "file": "tiles/8/68/T_MapSubTiles_14_6_BFL03_LAYER1_UI/-1/14_6.png",
+          "sha256": "9ec23b1c8ae0048ada29df799201733f610fc7a720486398f5c3c512a5c03af9",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/68/T_MapSubTiles_14_7_BFL03_LAYER1_UI/-1/14_7.png",
+          "sha256": "814aab5616bbea7cc67e0e04b2aeadaf9c22c4907c0f1260d526c159f1d31274",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/69/T_MapSubTiles_14_6_BFL04_LAYER1_UI/-1/14_6.png",
+          "sha256": "9244bf805e27afc442aa86e859beaf14eefa418ccd611dea7e069f081e3be3b5",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/69/T_MapSubTiles_15_6_BFL04_LAYER1_UI/-1/15_6.png",
+          "sha256": "c5d7aa65e93ca515ec0ca40e48ba55102f210370bdbb2e87eee5d0cd7efb3725",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/70/T_MapSubTiles_15_6_BFL05_LAYER1_UI/-1/15_6.png",
+          "sha256": "891a7a7345ad5cb3ee9a846c1cc33823c307bb8b779d224355bb9e318a99dade",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/71/T_MapSubTiles_13_5_BFL06_LAYER1_UI/-1/13_5.png",
+          "sha256": "bd0949e3d54d173f78141cacf1acb27a90ee8b8b06cb7b2b70310914a9b0beb1",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/71/T_MapSubTiles_14_5_BFL06_LAYER1_UI/-1/14_5.png",
+          "sha256": "6b4f33a720c15451ad1f27e4ef83f78cf6de9d6286d10233e3cb96c86d1cff71",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/7/T_MapSubTiles_0_-2_HWSK_LAYER1_UI/-1/0_-2.png",
           "sha256": "4254cd22ff68ab34797480b20b6285aafb90aa67c90398f8bf23db3f5bcd8e4d",
           "absent": false
         },
         {
-          "file": "tiles/8/8/-1/10_-5.png",
+          "file": "tiles/8/72/T_MapSubTiles_15_4_BFL07_LAYER1_UI/-1/15_4.png",
+          "sha256": "35791b941991578c8a29c60bca0ef937301ab95b3222aedbe5845e21ee8981f8",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/72/T_MapSubTiles_15_5_BFL07_LAYER1_UI/-1/15_5.png",
+          "sha256": "20d8829eb654274eb6973c18fff4286727fccc91760e3aa3d2648f7c59f53fcd",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/72/T_MapSubTiles_16_5_BFL07_LAYER1_UI/-1/16_5.png",
+          "sha256": "5dfb9c3695b3b88ef66825889a2de9d813900e7a551ad35b22f2b3af691a32f8",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/8/T_MapSubTiles_10_-5_ONE_LAYER1_UI/-1/10_-5.png",
           "sha256": "0f4159c36c0149a15fa8567ab944150d992d5ebee6587a3b6ee1168b6f229cf1",
           "absent": false
         },
         {
-          "file": "tiles/8/9/-1/10_-5.png",
+          "file": "tiles/8/73/T_MapSubTiles_15_4_BFL08_LAYER1_UI/-1/15_4.png",
+          "sha256": "4783016b3f5a9ea6c2d37fcb9b91be7ee44fd4bf1b88f136b61d90676459ecfc",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/9/T_MapSubTiles_10_-5_ONE_LAYER2_UI/-1/10_-5.png",
           "sha256": "2a9923409262f1c19d6c97bf5e13e1ee66c4434d495d86c76c4fe8525d402838",
           "absent": false
         },
         {
-          "file": "tiles/8/10/-1/10_-6.png",
+          "file": "tiles/8/74/T_MapSubTiles_14_4_BFL09_LAYER1_UI/-1/14_4.png",
+          "sha256": "eadc77394915133d08fe3e5d941d27f9c340f12f47accdef4d2f2e7292117ef8",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/74/T_MapSubTiles_14_5_BFL09_LAYER1_UI/-1/14_5.png",
+          "sha256": "df6fdbff0fe912370cdb2d1046fd4b01df1d98b0f43adf4ce6ffa7887e59864e",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/10/T_MapSubTiles_10_-6_THREE_LAYER1_UI/-1/10_-6.png",
           "sha256": "12b4adef815f0ed143d3ec1053e8105124d732923628e5833cc1d7f4bf2f2f14",
           "absent": false
         },
         {
-          "file": "tiles/8/11/-1/10_-6.png",
+          "file": "tiles/8/75/T_MapSubTiles_16_6_BFL10_LAYER1_UI/-1/16_6.png",
+          "sha256": "38a10cafb30f067f4f9403050af6770fc823cfd993e2c42ecbd9c9f423bffe48",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/75/T_MapSubTiles_16_7_BFL10_LAYER1_UI/-1/16_7.png",
+          "sha256": "89c701fcdbac0f0e0113654a65a9bbc12b19e7a2cc9ae18dac69f8266f2c4f4e",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/11/T_MapSubTiles_10_-6_TWO_LAYER1_UI/-1/10_-6.png",
           "sha256": "a15604037da76813b566c88059cc15830d0abfe702bdc1331d6e7b29d06b4f2a",
           "absent": false
         },
         {
-          "file": "tiles/8/12/-1/10_-7.png",
+          "file": "tiles/8/76/T_MapSubTiles_16_6_BFL11_LAYER1_UI/-1/16_6.png",
+          "sha256": "f56d34bcada1f27f012f7efb19971522500d5c30f288e3cc89dd8830af0d5468",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/76/T_MapSubTiles_16_7_BFL11_LAYER1_UI/-1/16_7.png",
+          "sha256": "c38696426395848495dd240d684f2ad7c3bc98646adac9db0acb113d9cc13138",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/76/T_MapSubTiles_17_6_BFL11_LAYER1_UI/-1/17_6.png",
+          "sha256": "233b296b9434cff16a410aef9340c3487ac39bd5d92b59d06409106f71e46d77",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/76/T_MapSubTiles_17_7_BFL11_LAYER1_UI/-1/17_7.png",
+          "sha256": "dc5b2f35f46ef8768e22c982b5e7c4656d1db76483c4ef584fabddbb4e3bebf2",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/12/T_MapSubTiles_10_-7_FIVE_LAYER1_UI/-1/10_-7.png",
           "sha256": "aa70ae06164c0fd4f704caeb745ca4ac3e452cecc2293f7fe0ea85cc9831ad86",
           "absent": false
         },
         {
-          "file": "tiles/8/13/-1/11_-6.png",
+          "file": "tiles/8/77/T_MapSubTiles_14_7_BFL12_LAYER1_UI/-1/14_7.png",
+          "sha256": "c3d6337366ff6fe6605e5f2cb96dc747f7ecc000b677907f1287f6f7d65656c6",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/13/T_MapSubTiles_11_-6_FOUR_LAYER1_UI/-1/11_-6.png",
           "sha256": "46db846e33dc301a5dda16c60d38396d10ace0ff19f1042a172c81e9ea406b7a",
           "absent": false
         },
         {
-          "file": "tiles/8/18/-1/12_-6.png",
+          "file": "tiles/8/78/T_MapSubTiles_15_4_HX_LAYER1_UI/-1/15_4.png",
+          "sha256": "004633a542d11bd8a8375dac78d9761c148c9f38dbcfa066ee9534dcc2ef203e",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_14_4_HX_LAYER3_UI/-1/14_4.png",
+          "sha256": "06c2614019f6255760bf7de69d8c005e750c91dc36798b8641494e4b00b7e638",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_14_5_HX_LAYER3_UI/-1/14_5.png",
+          "sha256": "94a7b6add7016eed3608709e87006b2b2aec79c621df644bb58dd7fd79c6b09d",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_14_7_HX_LAYER2_UI/-2/14_7.png",
+          "sha256": "b37259d69e1d4c869156c93c19580fc79f852368f285ee88bbbde7aafb627558",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_15_6_HX_LAYER2_UI/-2/15_6.png",
+          "sha256": "8042cf01304d82eb6d33fb4b99f9663725847bc35a4908a7299571e30f24624b",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_15_7_HX_LAYER2_UI/-2/15_7.png",
+          "sha256": "3060fc6c289bbbffd99e5de12f0fd832cf69992cfc6a4a42c0d6d782e63f1568",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_14_5_HX_LAYER4_UI/-2/14_5.png",
+          "sha256": "8c92bc3700e54676d11a114e95929d72eae89f0e15f2af4dbf3a16d85dc293b1",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_15_5_HX_LAYER4_UI/-2/15_5.png",
+          "sha256": "55bdcdfe67edb526dd6c660d0f42fd40eb652e6fb6f9e16f7b03aff04af2f72b",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_15_4_HX_LAYER5_UI/-2/15_4.png",
+          "sha256": "722fa4fec47ab2f13ff8d5d0feb03dd9a959fcc4e536848a70c37a3832b334f3",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_14_5_HX_LAYER6_UI/-2/14_5.png",
+          "sha256": "6973a5018e4e81cad6de32c23ff4945928ae8dfc231a4943ec3093f47093eb72",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_13_5_HX_LAYER7_UI/-3/13_5.png",
+          "sha256": "ff2d9383e04467a5b923fb090a964cc64ba72b9cea711d67f9f41f69b556e996",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_14_4_HX_LAYER7_UI/-3/14_4.png",
+          "sha256": "5545767cab99ba58bc27535c658e0ae3c10d3466cbc406e67a8966240289372d",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_14_5_HX_LAYER7_UI/-3/14_5.png",
+          "sha256": "0416d88f071782fa3a8cf1f3ca4cc56ab9ba254fe509f1bc75d50546430a5172",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_14_6_HX_LAYER7_UI/-3/14_6.png",
+          "sha256": "35667081273932e00af3fc0f5c59f1f77683c9e3ee809080157c37077cb32b5c",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_14_7_HX_LAYER7_UI/-3/14_7.png",
+          "sha256": "b4dd7e25343363cc7c3fc89222187972eeae545ae806f95ae288b34c3e5e673a",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_15_4_HX_LAYER7_UI/-3/15_4.png",
+          "sha256": "161ccb6e2afa67adca71474ff981b56aa1d0af9544d801ee876a236be964533b",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_15_5_HX_LAYER7_UI/-3/15_5.png",
+          "sha256": "724c1098415d4a306d4784ae02cd12344c3b54633993ff24c91ab56fa0f3e30d",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_15_6_HX_LAYER7_UI/-3/15_6.png",
+          "sha256": "2f46f8869c342f2725dee96b8ac6af8ba41ebf6c03d4db1d3858ff58e978849a",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_15_7_HX_LAYER7_UI/-3/15_7.png",
+          "sha256": "170c9d43b63839223c323f9ff88600250c6199bb8fa1258200fd14322068316a",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_15_8_HX_LAYER7_UI/-3/15_8.png",
+          "sha256": "e96532730d4af8fc90aa45233b20b85707016efa71a29e15eadb3316db129991",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_16_6_HX_LAYER7_UI/-3/16_6.png",
+          "sha256": "3791a3e69f798fffd0fc323c4a813205e55f2d89d5c8ccf3e780aa98325aa0e5",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_16_7_HX_LAYER7_UI/-3/16_7.png",
+          "sha256": "484fb7de5f79ba47d2265719f7b05cf7230c5a37e2a9163c007cda167f1771ab",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_16_8_HX_LAYER7_UI/-3/16_8.png",
+          "sha256": "e4840cee520e2e6c608bd61cd7c4aa74bed4eeffaaa6fef8a578964049bc3f05",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_17_6_HX_LAYER7_UI/-3/17_6.png",
+          "sha256": "fd591fd5c1ad4175be29dabdbdddc947a3f7528a47de1c41088db24857ab5256",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_17_7_HX_LAYER7_UI/-3/17_7.png",
+          "sha256": "1626a03d5e627c519941e59a360ccc3395b80d67f7b44d048ef17f23d122caf0",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_17_8_HX_LAYER7_UI/-3/17_8.png",
+          "sha256": "6de5adfe763fc0f0daa86b6abb9b58c48f0f4642bb009509a930fc9c1a59042b",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_16_6_HX_LAYER8_UI/-4/16_6.png",
+          "sha256": "89e0957392b878bc9cb7fc3610537d5ee22e7295ce666fff0d08743a54714ad1",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_16_7_HX_LAYER8_UI/-4/16_7.png",
+          "sha256": "50a817eda13afc3e6c1ecc88b836a06dee79fca30e73335ffca27322133cf639",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_14_5_HX_LAYER9_UI/-4/14_5.png",
+          "sha256": "b2026f02272c2f31bf7a43a1dcf7586374be4cda37538d561fe20f97654d2c35",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_14_6_HX_LAYER9_UI/-4/14_6.png",
+          "sha256": "64129533f4a3c9f0d44d6d2120d4a7b9d259ec462d67f30d6d7ba8b9109ea2aa",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_15_4_HX_LAYER10_UI/-4/15_4.png",
+          "sha256": "3b05c4cab697ab724a1b4c7ae8f9abc9c2d997b2beee2636bd5da65d83af1217",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/78/T_MapSubTiles_15_4_HX_LAYER11_UI/-5/15_4.png",
+          "sha256": "088377ad409a969465e0c9615491698a1a2232e9872dd23092654a814a4509c0",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/79/T_MapSubTiles_16_7_BFL13_LAYER1_UI/-1/16_7.png",
+          "sha256": "a6efa95aa89a872521c2af15371295a9cd7c6aa5c9a47f8b0ee0aff5a70f763d",
+          "absent": false
+        },
+        {
+          "file": "tiles/8/18/T_MapSubTiles_12_-6_DX_LAYER2_UI/-1/12_-6.png",
           "sha256": "1882d87c89181952eeea61466ff9718c0c560650d49ea8bbeff8e2a447c6af74",
           "absent": false
         },
         {
-          "file": "tiles/8/18/-1/12_-7.png",
+          "file": "tiles/8/18/T_MapSubTiles_12_-7_DX_LAYER2_UI/-1/12_-7.png",
           "sha256": "b8e4409a719a76a15bda82d2853545209e9991b2a292a01a59859398aa542134",
           "absent": false
         },
         {
-          "file": "tiles/8/18/-2/12_-6.png",
+          "file": "tiles/8/18/T_MapSubTiles_12_-6_DX_LAYER1_UI/-2/12_-6.png",
           "sha256": "29820711335c3bdfc63d07a123c4b9e423453602f4a890d2fa9d5c9d70109d70",
           "absent": false
         },
         {
-          "file": "tiles/8/18/-2/12_-7.png",
+          "file": "tiles/8/18/T_MapSubTiles_12_-7_DX_LAYER1_UI/-2/12_-7.png",
           "sha256": "0035f06b32a46a36baaf2b0c232ab59afb4ab1c0f30cdecfd0bb8b983b4015aa",
           "absent": false
         },
         {
-          "file": "tiles/8/19/-1/12_-9.png",
+          "file": "tiles/8/19/T_MapSubTiles_12_-9_DX_LAYER1_UI/-1/12_-9.png",
           "sha256": "f551595ae265c3168771e233ca881ebada8bc029fd0452809ebc87d2d20f0657",
           "absent": false
         },
         {
-          "file": "tiles/8/20/-1/14_-13.png",
+          "file": "tiles/8/20/T_MapSubTiles_14_-13_LM_LAYER1_UI/-1/14_-13.png",
           "sha256": "a3b41affb325196033b13464925a22de2cf79c668ce6b657e02ade2443049bcc",
           "absent": false
         },
         {
-          "file": "tiles/8/20/-2/14_-13.png",
+          "file": "tiles/8/20/T_MapSubTiles_14_-13_LM_LAYER2_UI/-2/14_-13.png",
           "sha256": "4dc52e0eefa908ab29459bc3f952da68fa9885feec86c2c3516a9c7788a5205b",
           "absent": false
         },
         {
-          "file": "tiles/8/20/-2/14_-14.png",
+          "file": "tiles/8/20/T_MapSubTiles_14_-14_LM_LAYER2_UI/-2/14_-14.png",
           "sha256": "787eaf755b80b967c32ab5261c2b3f8af83477185b99aa4d8a624ec79728fb28",
           "absent": false
         },
         {
-          "file": "tiles/8/21/-1/14_-13.png",
+          "file": "tiles/8/21/T_MapSubTiles_14_-13_XSD_LAYER1_UI/-1/14_-13.png",
           "sha256": "71cdd2772f1cb7195671fd6e59cf9dbff4ea8177f6d6b097e94a0affd481736c",
           "absent": false
         },
         {
-          "file": "tiles/8/21/-1/14_-14.png",
+          "file": "tiles/8/21/T_MapSubTiles_14_-14_XSD_LAYER1_UI/-1/14_-14.png",
           "sha256": "815f7fc7c988611bf39024ac27c9e35096f877f15a8fb513feb3f0d4c00fc7e1",
           "absent": false
         },
         {
-          "file": "tiles/8/21/-1/15_-13.png",
+          "file": "tiles/8/21/T_MapSubTiles_15_-13_XSD_LAYER1_UI/-1/15_-13.png",
           "sha256": "dce47b1a4da53220ec07792ad1218b6bb544563c92f42756285b2939cccfad0b",
           "absent": false
         },
         {
-          "file": "tiles/8/21/-1/15_-14.png",
+          "file": "tiles/8/21/T_MapSubTiles_15_-14_XSD_LAYER1_UI/-1/15_-14.png",
           "sha256": "f178b7f1e4c3498f85e0e174b8888ba3a2e8dc23d77f6b2e946bc6e5f1f7575a",
           "absent": false
         },
         {
-          "file": "tiles/8/23/-1/14_-15.png",
+          "file": "tiles/8/23/T_MapSubTiles_14_-15_SFDN_LAYER2_UI/-1/14_-15.png",
           "sha256": "adde5cfb59c3b684b14d0a4bf2adee94bef30f61494ffc4b8bdae1b5daa797d1",
           "absent": false
         },
         {
-          "file": "tiles/8/24/-1/14_-15.png",
+          "file": "tiles/8/24/T_MapSubTiles_14_-15_XD_LAYER1_UI/-1/14_-15.png",
           "sha256": "91a236ee4079c7c73579497bfaffd310c61d956c325ec8951286dea1e4a26715",
           "absent": false
         },
         {
-          "file": "tiles/8/24/-1/15_-15.png",
+          "file": "tiles/8/24/T_MapSubTiles_15_-15_XD_LAYER1_UI/-1/15_-15.png",
           "sha256": "2ce90e2e08e8fb4c2470e9494b679e35584fa93f84aeb410a49643e64686ac76",
           "absent": false
         },
         {
-          "file": "tiles/8/25/-1/14_-16.png",
+          "file": "tiles/8/25/T_MapSubTiles_14_-16_EHTDDK_LAYER1_UI/-1/14_-16.png",
           "sha256": "a8c1f973e885e65741195847c26815fd1f7d4a5afa3e9ed028dbe0c6f067aaf3",
           "absent": false
         },
         {
-          "file": "tiles/8/25/-1/15_-16.png",
+          "file": "tiles/8/25/T_MapSubTiles_15_-16_EHTDDK_LAYER1_UI/-1/15_-16.png",
           "sha256": "9ee4210d3b0ab31cb6b1c67da41c0408230432d58a2ade70d1e003c3b6a6e306",
           "absent": false
         },
         {
-          "file": "tiles/8/26/-1/14_-16.png",
+          "file": "tiles/8/26/T_MapSubTiles_14_-16_SHTDDK_LAYER1_UI/-1/14_-16.png",
           "sha256": "476578636e41da45552c1ea8239b9e3d3aedb196840baa85a9c92f55c9b67e28",
           "absent": false
         },
         {
-          "file": "tiles/8/27/-1/14_-16.png",
+          "file": "tiles/8/27/T_MapSubTiles_14_-16_LXDK_LAYER1_UI/-1/14_-16.png",
           "sha256": "023101d86ecaf0a8d7d62f88e9cc69e36b09ce82d18ba050d720ae6cf4a991d2",
           "absent": false
         },
         {
-          "file": "tiles/8/44/-1/0_8.png",
+          "file": "tiles/8/44/T_MapSubTiles_0_8_TCKJZ_LAYER1_UI/-1/0_8.png",
           "sha256": "bde57b97df3674bb704055de2a29d828b5a4adeab4d4b801888607be9a2fec72",
           "absent": false
         },
         {
-          "file": "tiles/8/44/-1/0_9.png",
+          "file": "tiles/8/44/T_MapSubTiles_0_9_TCKJZ_LAYER1_UI/-1/0_9.png",
           "sha256": "98336a113a9a3c06588183bf4a6be6349900b9cbf61f0ad0af9c2383793a5497",
           "absent": false
         },
         {
-          "file": "tiles/8/44/-1/-1_8.png",
+          "file": "tiles/8/44/T_MapSubTiles_-1_8_TCKJZ_LAYER1_UI/-1/-1_8.png",
           "sha256": "a4ffc4a9e3a205940967e4ade0f027267941cab6ab7e41d62300750179611922",
           "absent": false
         },
         {
-          "file": "tiles/8/44/-1/-1_9.png",
+          "file": "tiles/8/44/T_MapSubTiles_-1_9_TCKJZ_LAYER1_UI/-1/-1_9.png",
           "sha256": "3d12039b5070685ad989edea9e8475f2fc920a7d259764fc8b80dcd69feda033",
           "absent": false
         },
         {
-          "file": "tiles/8/44/-1/-2_8.png",
+          "file": "tiles/8/44/T_MapSubTiles_-2_8_TCKJZ_LAYER1_UI/-1/-2_8.png",
           "sha256": "f102e7cb8a0002f35a12faf68e3e06c2d7a534889d963c90e9c6c1dec750dd6a",
           "absent": false
         },
         {
-          "file": "tiles/8/44/-1/-2_9.png",
+          "file": "tiles/8/44/T_MapSubTiles_-2_9_TCKJZ_LAYER1_UI/-1/-2_9.png",
           "sha256": "696d2ec610a51c91b1e5bc662f6d3db2ad50d3bac92288988846e15133e0ab53",
           "absent": false
         },
         {
-          "file": "tiles/8/44/-2/-1_9.png",
+          "file": "tiles/8/44/T_MapSubTiles_-1_9_TCKJZ_LAYER2_UI/-2/-1_9.png",
           "sha256": "e4c3a9f41a61ea4f968f273e4caccc706cd5b318431db7ecb709699473cdc7cf",
           "absent": false
         },
         {
-          "file": "tiles/8/44/-3/-1_9.png",
+          "file": "tiles/8/44/T_MapSubTiles_-1_9_TCKJZ_LAYER3_UI/-3/-1_9.png",
           "sha256": "01949697ea77942881040a9aa4a491bcc4e8efd1e86df307795f3777e38fedbe",
           "absent": false
         },
         {
-          "file": "tiles/8/44/-3/-1_8.png",
+          "file": "tiles/8/44/T_MapSubTiles_-1_8_TCKJZ_LAYER3_UI/-3/-1_8.png",
           "sha256": "08f134655ed3a69e498e66e577ac4406c0dbc44ce7e356e442f134a743e54304",
           "absent": false
         },
         {
-          "file": "tiles/8/44/-4/-1_9.png",
+          "file": "tiles/8/44/T_MapSubTiles_-1_9_TCKJZ_LAYER4_UI/-4/-1_9.png",
           "sha256": "67fb7bb64a0fe406e1d770b53c7ce29ab686b7e46dc963ad58d60efe67e06cf0",
           "absent": false
         },
         {
-          "file": "tiles/8/44/-4/-1_8.png",
+          "file": "tiles/8/44/T_MapSubTiles_-1_8_TCKJZ_LAYER4_UI/-4/-1_8.png",
           "sha256": "4f5504072c240dab4e737cd967d2673537d9bc95d8f44c1c44a5bab77a0cfb05",
           "absent": false
         },
         {
-          "file": "tiles/8/45/-1/-1_8.png",
+          "file": "tiles/8/45/T_MapSubTiles_-1_8_YDYH_LAYER1_UI/-1/-1_8.png",
           "sha256": "6fe1cb3ea137d290fdd018c9cf6dab64c240d80e8507dfedd15a376edb96a7e9",
           "absent": false
         },
         {
-          "file": "tiles/8/46/-1/-1_9.png",
+          "file": "tiles/8/46/T_MapSubTiles_-1_9_GCLD_LAYER1_UI/-1/-1_9.png",
           "sha256": "9553f103c3c93477e8b8b01ae95b613b48128195ecd139469006af7f5d393307",
           "absent": false
         },
         {
-          "file": "tiles/8/47/-1/0_9.png",
+          "file": "tiles/8/47/T_MapSubTiles_0_9_JH_LAYER1_UI/-1/0_9.png",
           "sha256": "99f03873e89e5bd3c9e087fa4e268154a16cb64407363f37d79f194995e42aab",
           "absent": false
         },
         {
-          "file": "tiles/8/47/-1/0_10.png",
+          "file": "tiles/8/47/T_MapSubTiles_0_10_JH_LAYER1_UI/-1/0_10.png",
           "sha256": "8888631cc8e16ca8e54f2db29b0d8c7c7bf665b2235f1021ee7f7afca24531ae",
           "absent": false
         },
         {
-          "file": "tiles/8/47/-1/1_9.png",
+          "file": "tiles/8/47/T_MapSubTiles_1_9_JH_LAYER1_UI/-1/1_9.png",
           "sha256": "c0ab875c270694345ca10f270f1963fbe7b54975ce6dc5cad2096be0e3dfb0d0",
           "absent": false
         },
         {
-          "file": "tiles/8/47/-1/1_10.png",
+          "file": "tiles/8/47/T_MapSubTiles_1_10_JH_LAYER1_UI/-1/1_10.png",
           "sha256": "f96df102e9a169e64fc89036547acce9b2442db3b2685d9fcbbc11a6e16e2c83",
           "absent": false
         },
         {
-          "file": "tiles/8/48/-1/1_8.png",
+          "file": "tiles/8/48/T_MapSubTiles_1_8_YLZSC_1_LAYER1_UI/-1/1_8.png",
           "sha256": "7bb6f3ef963b3a0ebf685dc64fb4e6b2fbf20d13f0064c05c13cba8e2e307432",
           "absent": false
         },
         {
-          "file": "tiles/8/48/-1/1_9.png",
+          "file": "tiles/8/48/T_MapSubTiles_1_9_YLZSC_1_LAYER1_UI/-1/1_9.png",
           "sha256": "a6c1c4d49d43797baf9997825b4eeb63b9ffbd928d8dbee693b84908c185af86",
           "absent": false
         },
         {
-          "file": "tiles/8/48/-1/1_10.png",
+          "file": "tiles/8/48/T_MapSubTiles_1_10_YLZSC_1_LAYER1_UI/-1/1_10.png",
           "sha256": "fc7a51bbe95b99bc23fb5755f481ef8476fb00e659c9c13766f19a9cf3f5f252",
           "absent": false
         },
         {
-          "file": "tiles/8/48/-1/2_9.png",
+          "file": "tiles/8/48/T_MapSubTiles_2_9_YLZSC_1_LAYER1_UI/-1/2_9.png",
           "sha256": "3553819d67420bf21ea50fa1aba1baadf2ca46a86f28e6afc14337ae289d16d7",
           "absent": false
         },
         {
-          "file": "tiles/8/48/-1/2_10.png",
+          "file": "tiles/8/48/T_MapSubTiles_2_10_YLZSC_1_LAYER1_UI/-1/2_10.png",
           "sha256": "03c9e5c16c3170570a4102279a5d0de427673ca0717a20ef151951d43b42770c",
           "absent": false
         },
         {
-          "file": "tiles/8/54/-1/-10_1.png",
+          "file": "tiles/8/54/T_MapSubTiles_-10_1_QFJ_LAYER1_UI/-1/-10_1.png",
           "sha256": "3c4666e2a410f5c5e1689e692f1df8d1fc9dea1f18bf8402e8d2506098864bc2",
           "absent": false
         },
         {
-          "file": "tiles/8/54/-1/-9_1.png",
+          "file": "tiles/8/54/T_MapSubTiles_-9_1_QFJ_LAYER1_UI/-1/-9_1.png",
           "sha256": "c4a68b973614c6fcd582afd02f66acbf3783ae2b07ea5f80ace4f9afdff88c64",
           "absent": false
         },
         {
-          "file": "tiles/8/55/-1/-9_1.png",
+          "file": "tiles/8/55/T_MapSubTiles_-9_1_WJT_LAYER1_UI/-1/-9_1.png",
           "sha256": "68c4e4315c736d7267330de8f7a9bad5feefafb138d8046ec4dc9da83d28501e",
           "absent": false
         },
         {
-          "file": "tiles/8/56/-1/-7_1.png",
+          "file": "tiles/8/56/T_MapSubTiles_-7_1_CSY_LAYER4_UI/-1/-7_1.png",
           "sha256": "e08a26437869461fd809a5cfff607e15fadec364695ffdc3deb30be47aa20c15",
           "absent": false
         },
         {
-          "file": "tiles/8/56/-2/-7_1.png",
+          "file": "tiles/8/56/T_MapSubTiles_-7_1_CSY_LAYER3_UI/-2/-7_1.png",
           "sha256": "7a6e311062446f276cd695dade2417a107030f4ccf6511781a42d9ac92839f01",
           "absent": false
         },
         {
-          "file": "tiles/8/56/-3/-7_1.png",
+          "file": "tiles/8/56/T_MapSubTiles_-7_1_CSY_LAYER2_UI/-3/-7_1.png",
           "sha256": "f878fb29181d9ec5abc57a8299f55ab9be0a688775dfaee63dce022c756e39e4",
           "absent": false
         },
         {
-          "file": "tiles/8/56/-4/-7_1.png",
+          "file": "tiles/8/56/T_MapSubTiles_-7_1_CSY_LAYER1_UI/-4/-7_1.png",
           "sha256": "b7bb017c89bb7b65cccea6ddc234358d8978fd07f03b2cd4f0bd94417973f011",
           "absent": false
         },
         {
-          "file": "tiles/8/57/-1/-7_1.png",
+          "file": "tiles/8/57/T_MapSubTiles_-7_1_SLD_LAYER1_UI/-1/-7_1.png",
           "sha256": "6eac4615f47357d3adb8ac4f19b1be3834a4e39afceffa91258bd067f44aa842",
           "absent": false
         },
         {
-          "file": "tiles/8/58/-1/-7_0.png",
+          "file": "tiles/8/58/T_MapSubTiles_-7_0_WYG_LAYER2_UI/-1/-7_0.png",
           "sha256": "5e55d23a3261401dad2a018bc04b974a1929b345584dcf9a3ebb3b0cab77fcad",
           "absent": false
         },
         {
-          "file": "tiles/8/58/-1/-7_1.png",
+          "file": "tiles/8/58/T_MapSubTiles_-7_1_WYG_LAYER2_UI/-1/-7_1.png",
           "sha256": "0bd9f5a5b6cdf1542b4f983feba0b19925907e3128ea475e4a78ffa4da0ce7ac",
           "absent": false
         },
         {
-          "file": "tiles/8/58/-2/-7_1.png",
+          "file": "tiles/8/58/T_MapSubTiles_-7_1_WYG_LAYER1_UI/-2/-7_1.png",
           "sha256": "e12f797af1c26d2d0abc6929f3ad1dac400a2038d8da52b8b7e41fd6690957cd",
           "absent": false
         },
         {
-          "file": "tiles/8/59/-1/-8_1.png",
+          "file": "tiles/8/59/T_MapSubTiles_-8_1_XTP_LAYER1_UI/-1/-8_1.png",
           "sha256": "fcdd1ab4c1873b23977dad4338bd2298098954eac9be7dc6ecd4d9929d3bd5b0",
           "absent": false
         },
         {
-          "file": "tiles/8/59/-1/-8_2.png",
+          "file": "tiles/8/59/T_MapSubTiles_-8_2_XTP_LAYER1_UI/-1/-8_2.png",
           "sha256": "05923eec82eaac8edcb99b9d49b2ac0cd35102b0d6287fe7215e0c94f52c298c",
           "absent": false
         }
-      ],
-      "resourceVersion": "B50F4135DCCC4D8DA87ED33CE95EA31D"
+      ]
     },
     "900": {
       "hasLayers": true,
@@ -2005,7 +2557,6 @@
     },
     "912": {
       "hasLayers": true,
-      "resourceVersion": "C9D8F32B5FC7430A808FFCFCBE0ED9F8",
       "layers": [
         {
           "id": "64",
@@ -2149,7 +2700,8 @@
           "sha256": "f4d06c5ec2281d3fea4ba505850dfc3fe214742a0cca8a79cf4b7e2e83dc746c",
           "absent": false
         }
-      ]
+      ],
+      "resourceVersion": "C9D8F32B5FC7430A808FFCFCBE0ED9F8"
     }
   }
 }

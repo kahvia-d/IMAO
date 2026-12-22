@@ -53,6 +53,7 @@ $regionTable = @(
     @{ Key = '8|3';             Id = 'laguna';        Kind = 'overworld' }
     @{ Key = '8|4';             Id = 'qiqiu';         Kind = 'overworld' }
     @{ Key = '8|6';             Id = 'roysurface';    Kind = 'overworld' }
+    @{ Key = '8|9';             Id = 'buffalo';       Kind = 'overworld' }
     @{ Key = '8|黑海岸群岛';    Id = 'blackshores';   Kind = 'overworld' }
     @{ Key = '906|5';           Id = 'lahai';         Kind = 'subworld' }
     @{ Key = '909|7';           Id = 'darkplain';     Kind = 'subworld' }
@@ -284,6 +285,24 @@ if (Test-Path -LiteralPath $archiveManifestPath) {
     }
 }
 
+# A World update does not replace the archive for independent frames. Use the
+# complete, reviewed World inventory even on a checkout with only a partial cache.
+$worldManifestPath = Join-Path $SourceRoot 'map-regions/tiles/world.manifest.json'
+if (Test-Path -LiteralPath $worldManifestPath) {
+    $world = Get-Content -LiteralPath $worldManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+    if ($world.frame -ne 8 -or $world.resourceVersion -ne $mapManifest.resourceVersion -or !$world.tiles.Count) {
+        throw "World tile inventory does not match $($mapManifest.resourceVersion)"
+    }
+    $overworldArchiveGeneration = $world.resourceVersion
+    $overworldArchivedTiles.Clear()
+    foreach ($name in $world.tiles.Keys) {
+        if ($name -notmatch '^8_(-?\d+)_(-?\d+)\.png$') { throw "Invalid World tile: $name" }
+        $tx = [int]$Matches[1]; $ty = [int]$Matches[2]
+        $overworldArchivedTiles.Add([pscustomobject]@{ X = $tx; Y = $ty; Key = "$tx,$ty" })
+    }
+    $overworldArchiveUsable = $true
+}
+
 function Get-FrameTransform([int]$State) {
     if (-not $sceneByState.ContainsKey($State)) { throw "No runtime scene definition for state $State." }
     $scene = $sceneByState[$State]
@@ -419,7 +438,7 @@ if ($points.Count -eq 0) { throw 'No points were read from the runtime snapshot.
 #
 #   1. frame        = 点位自身的 stateId。
 #   2. frame != 8   = 独立子世界，整个 frame 直接对应唯一区域。
-#   3. frame == 8   = 大世界 6 个地表区域共用同一张坐标画布，直接在全部 frame == 8
+#   3. frame == 8   = 大世界地表区域共用同一张坐标画布，直接在全部 frame == 8
 #                     的子区域锚点中取最近者归属。
 #                     注意：不能先按 countryId 过滤——上游大世界点位中存在数百个位于
 #                     罗伊冰原/七丘/拉古那却被错标为默认 countryId=1（瑝珑）的点位，
@@ -459,6 +478,7 @@ foreach ($point in $points) {
         }
         $region = $best.RegionKey
     }
+    if (!$keyToRegionId.ContainsKey($region)) { throw "Unknown region $region. Review the upstream hierarchy before generating the registry." }
     $assignments.Add([pscustomobject]@{ Point = $point; RegionKey = $region })
 }
 if ($unmatched -ne 0) { throw "$unmatched overworld points had no area anchor in frame 8." }
@@ -879,8 +899,8 @@ foreach ($region in $regions) {
 $report.Add('')
 $report.Add("- 点位合计：**$totalPoints**（大世界 $overworld）")
 $report.Add("- 窗口格数合计：**$tileTotal**（点位推导的窗口含每侧 $CoverageMargin 块覆盖边距，实测足迹的窗口不含边距）")
-$report.Add("- 实际有图瓦片：**$presentTotal** 张（$presentRegions 个地区记在 ``tiles.manifest.json`` 里；实测足迹地区的瓦片清单记在 ``map-regions/footprints/``，上游缺失的格子不计入，故小于窗口格数）")
-$report.Add("- 注：**窗口格数不是下载量**。相邻地区在同一坐标平面上窗口会交叠（六个地表地区共用 frame 8），实际唯一瓦片文件数见 ``map-regions/tiles/tiles.manifest.json``。")
+$report.Add("- 实际有图瓦片共 **$presentTotal** 张，覆盖 $presentRegions 个地区。大世界按 ``tiles/world.manifest.json`` 统计，其他地区按 ``tiles/tiles.manifest.json`` 和 ``footprints/`` 统计。")
+$report.Add("- 相邻地区的窗口在 frame 8 上会交叠。估算下载量时按归档的唯一文件计数，排除上游缺失的格子。")
 $report.Add("- 触发 256 上限的地区：$(if ($overCap.Count) { ($overCap | ForEach-Object { "$($_['name'])($($_['tileBounds']['count']))" }) -join '、' } else { '无' })")
 $report.Add('')
 $report.Add('瓦片窗口由点位分位数推导后**每侧外扩 ' + $CoverageMargin + ' 块**。分位数只保证覆盖收集品所在处，最小地图匹配必须在玩家能站到的任何位置工作，所以窗口是下界加上行走边距。')

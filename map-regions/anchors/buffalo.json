@@ -1,0 +1,15 @@
+{
+  "formatVersion": 1,
+  "region": "buffalo",
+  "scene": "World",
+  "state": 8,
+  "anchor": {
+    "x": 11382,
+    "y": -2970
+  },
+  "capture": "map-regions/references/buffalo.png",
+  "captureSha256": "75520a7f217212fce5c5497b3c50f5aa8d0d6078a69337adec9fa19a073ffff1",
+  "referenceImage": "buffalo.png",
+  "readFrom": "In-game HUD in the lower left of the 2560 x 1440 surface capture, 11382, -2970, 7. The third value is elevation.",
+  "measuredBy": "The feature builder reads the minimap from the same frame using --reference-full-snapshot. The existing World projection and 8-pixel tolerance apply."
+}

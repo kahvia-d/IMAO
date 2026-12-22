@@ -85,6 +85,7 @@
 | [2026-11-11-startup-latency.md](plans/2026-11-11-startup-latency.md) | 启动提速 Implementation Plan |
 | [2026-11-11-window-placement.md](plans/2026-11-11-window-placement.md) | 主窗口位置恢复 Implementation Plan |
 | [2026-11-12-docs-organization.md](plans/2026-11-12-docs-organization.md) | Docs 分类整理实施记录 |
+| [2026-12-22-wuwa-4.0-buffalo.md](plans/2026-12-22-wuwa-4.0-buffalo.md) | 鸣潮 4.0 新联邦·布法罗山脉接入计划，含库街区差异、分层与验收 |
 | [AutoRoutePlanningTests_20260908.md](plans/AutoRoutePlanningTests_20260908.md) | 自动路线规划测试命令 |
 | [CloudWutheringAdaptationPlan_20261103.md](plans/CloudWutheringAdaptationPlan_20261103.md) | 云鸣潮网页版适配实现计划与实现记录 |
 | [CoordinateHandoffStability_20261016_zh-Hans.md](plans/CoordinateHandoffStability_20261016_zh-Hans.md) | 实机交接稳定与绘制配准恢复 |

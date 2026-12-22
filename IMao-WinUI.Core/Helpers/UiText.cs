@@ -295,6 +295,8 @@ public static class UiText
             { "黑海岸", "The Black Shores" },
             { "黎那汐塔", "Rinascita" },
             { "罗伊冰原", "Roya Frostlands" },
+            { "新联邦", "New Federation" },
+            { "布法罗山脉", "Sierra Buffalo" },
             { "瑝珑 · 全部区域", "Huanglong · All regions" },
             { "已收集 0 / 0", "Collected 0 / 0" },
             { "正在读取区域收集物数据…", "Loading region collectibles…" },

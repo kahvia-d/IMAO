@@ -38,6 +38,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
+. (Join-Path $PSScriptRoot 'LayeredTileInputs.ps1')
 
 if (-not $SourceRoot) { $SourceRoot = Split-Path -Parent $PSScriptRoot }
 $SourceRoot = [IO.Path]::GetFullPath($SourceRoot)
@@ -139,7 +140,18 @@ function New-LayeredTile([string]$surfacePath, [string]$overlayPath, [string]$ou
 $records = New-Object System.Collections.ArrayList
 foreach ($layer in $regionLayers) {
     foreach ($floor in $layer.floors) {
-        foreach ($image in @($floor.tiles)) {
+        # Several asset names can paint disjoint parts of the same layer/floor/cell.
+        # Validate raw paths before any filesystem lookup, preserving their original spelling.
+        $byCell = [ordered]@{}
+        foreach ($image in $floor.tiles) {
+            Assert-LayeredTilePath $image
+            $xy = [IO.Path]::GetFileNameWithoutExtension($image).Split('_')
+            $key = "$([int]$xy[0]),$([int]$xy[1])"
+            if (!$byCell.Contains($key)) { $byCell[$key] = [Collections.Generic.List[string]]::new() }
+            $byCell[$key].Add($image)
+        }
+        foreach ($fragments in $byCell.Values) {
+            $image = $fragments[0]
             # Upstream spells a zero coordinate two ways: 沉凄渡's ground floor is "0_0.png" while
             # 梦枢天罗's other five caves use "-0_0.png" / "-0_1.png". Both parse to 0, but only the
             # parsed numbers rebuild the SURFACE tile's name ("912_0_0.png"), so the surface path is
@@ -152,15 +164,26 @@ foreach ($layer in $regionLayers) {
             $surfaceName = "${state}_${tileX}_${tileY}.png"
             $surfacePath = Join-Path $tileRoot "$state/$surfaceName"
             # The overlay keeps the manifest's own path: that is where the file was archived.
-            $overlayPath = Join-Path $LayerArchiveRoot "$tileVersion/$state$image"
             if (-not (Test-Path -LiteralPath $surfacePath)) {
-                Write-Warning "No archived surface tile for $state/$surfaceName (layer tile $image); skipping $($layer.name) $($floor.name)."
-                continue
+                throw "No archived surface tile for $state/$surfaceName (layer tile $image)"
             }
-            if (-not (Test-Path -LiteralPath $overlayPath)) { throw "Layer tile is missing: $overlayPath" }
+            $sources = foreach ($fragment in $fragments) {
+                $path = Join-Path $LayerArchiveRoot "$tileVersion/$state$fragment"
+                if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Layer tile is missing: $path" }
+                [ordered]@{ file = $fragment.TrimStart('/'); sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
+            }
+            $floorTag = $floor.id -replace '/', '-'
+            $fileName = "L$($layer.id)_F$floorTag`_${state}_$($image -split '/' | Select-Object -Last 1)"
+            $overlay = $image.TrimStart('/')
+            $overlayPath = Join-Path $LayerArchiveRoot "$tileVersion/$state/$overlay"
+            if ($fragments.Count -gt 1) {
+                $overlay = "merged/$fileName"
+                $overlayPath = Join-Path $OutputRoot "$RegionId/$overlay"
+                $paths = @($fragments | ForEach-Object { Join-Path $LayerArchiveRoot "$tileVersion/$state$_" })
+                $null = Merge-LayeredTileFragments $paths $overlayPath
+            }
             $opaque = Get-OpaqueSampleCount $overlayPath
             if ($opaque -eq 0) { continue }                                 # fully transparent floor
-            $floorTag = $floor.id -replace '/', '-'
             [void]$records.Add([pscustomobject]@{
                 layerId = [string]$layer.id; layerName = [string]$layer.name
                 floorId = [string]$floor.id; floorName = [string]$floor.name
@@ -171,9 +194,10 @@ foreach ($layer in $regionLayers) {
                 # parsed numbers wrote "60/-1/0_0.png" for a file that is archived as
                 # "60/-1/-0_0.png", and the index then skipped the floor silently - empty grids, a
                 # floor the runtime could never place the player in.
-                overlay = $image.TrimStart('/')
+                overlay = $overlay
+                sources = @($sources)
                 opaqueSamples = $opaque
-                file = "L$($layer.id)_F$floorTag`_${state}_$($image -split '/' | Select-Object -Last 1)"
+                file = $fileName
             })
         }
     }
@@ -205,6 +229,7 @@ foreach ($factor in @($BaseFactor | Sort-Object -Descending)) {
             # Kept so the floor index can read this floor's own alpha mask without having to
             # guess the upstream path layout again.
             overlay = $record.overlay
+            sources = $record.sources
             sha256 = (Get-FileHash -LiteralPath $outPath -Algorithm SHA256).Hash.ToLowerInvariant()
         })
     }
