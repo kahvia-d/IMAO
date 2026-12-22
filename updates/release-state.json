@@ -13,7 +13,10 @@
     "previousChannelSequence": 62,
     "sourceCommit": "68076fa1181fe121523bea4649750a8e3245ff6b",
     "artifactId": 17527743729,
-    "sequence": 63
+    "sequence": 63,
+    "requestId": "dc5b8bdfd141c3242965c387a074d27cf6324dc558bf0352a58bc13d703905f0",
+    "requestArtifactId": 17531250111,
+    "requestArtifactDigest": "4552a871ecd3c0404db09cd1923ac2104d726e590d6954c44ef40bbc2a9838a0"
   },
   "completed": [
     {
