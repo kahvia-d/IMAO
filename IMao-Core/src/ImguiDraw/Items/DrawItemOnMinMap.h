@@ -5,10 +5,12 @@
 #include "DrawItemBase.h"
 
 
+class MinimapIconPlacement;
 class DrawItemOnMinMap
 {
 public:
-	static void DrawItemsOnMinMap(const RECT& rect, const ItemMarkerFrame& frame, const OverlayScreenTransform& motion = {});
+	static void DrawItemsOnMinMap(const RECT& rect, const ItemMarkerFrame& frame, const OverlayScreenTransform& motion,
+        MinimapIconPlacement& placement);
 	// Marker drawing cost since the last take, for the render loop's own two-second report.
 	// candidates counts every marker the frame carried (completed ones included, because the
 	// nearby update keeps them and the draw is what drops them); drawnIcons counts the icons

@@ -6,6 +6,7 @@
 #include "../../Runtime/RoutePlanningService.h"
 #include "DrawMarkerInteraction.h"
 #include "../../Runtime/MarkerLayout.h"
+#include "../../Runtime/MinimapIconPlacement.h"
 #include "../../util.h"
 
 #include "../../Diagnostics/Diagnostics.h"
@@ -130,10 +131,14 @@ nlohmann::json DrawItemOnMinMap::HandlePlayerNearbyAction(bool guide, bool gamep
     return DrawItemBase::PublishNearbyCandidates(std::move(observation), intent, gamepad, publish);
 }
 
-void DrawItemOnMinMap::DrawItemsOnMinMap(const RECT& rect, const ItemMarkerFrame& frame, const OverlayScreenTransform& motion) {
+void DrawItemOnMinMap::DrawItemsOnMinMap(const RECT& rect, const ItemMarkerFrame& frame, const OverlayScreenTransform& motion,
+    MinimapIconPlacement& placement) {
     MarkerDrawScope drawScope;
     DrawItemBase::UpdateMarkerContext(frame.sceneName);
-    if (frame.profileId != DrawItemBase::MarkerProfile()) return;
+    if (frame.profileId != DrawItemBase::MarkerProfile()) {
+        placement.Reset();
+        return;
+    }
     // The frame records the radius its icons were measured with; a frame that never
     // went through the nearby update (a test fixture) still draws with the same formula.
     const float radius = frame.markerRadius > 0 ? static_cast<float>(frame.markerRadius)
@@ -162,6 +167,7 @@ void DrawItemOnMinMap::DrawItemsOnMinMap(const RECT& rect, const ItemMarkerFrame
     }
     const auto layoutStarted = std::chrono::steady_clock::now();
     auto groups = BuildMarkerLayout(std::move(points), radius * 2, MarkerLayoutSettings::OverlapPercent());
+    placement.Place(groups);
     markerRenderStats.layoutMs += ElapsedMs(layoutStarted);
     markerRenderStats.drawnIcons += groups.size();
     for (const auto& group : groups)

@@ -14,6 +14,36 @@ using Clock = std::chrono::steady_clock;
 inline constexpr std::chrono::microseconds kFramePeriod{33333};
 inline constexpr std::chrono::microseconds kRouteCanvasFramePeriod{16667};
 
+// Pace changed minimap frames against the compositor. Immediate flips from a
+// visible HUD caused long game display intervals even with transparent content.
+// The interactive world map and the legacy windowed chain retain their timing.
+inline constexpr unsigned PresentInterval(bool composition, bool minimapDrawn) {
+    return composition && minimapDrawn ? 1u : 0u;
+}
+
+// The queue belongs to the DXGI device. Keep interactive surfaces at one
+// frame and allow the passive minimap to render while a flip is pending.
+class CompositionQueue {
+    unsigned limit_ = 0;
+    bool unavailable_ = false;
+public:
+    unsigned Limit() const { return limit_; } // zero means unverified
+
+    template <typename ApplyAndVerify>
+    void Update(bool minimap, ApplyAndVerify apply) {
+        const unsigned wanted = minimap ? 2u : 1u;
+        if (unavailable_ || limit_ == wanted) return;
+        if (apply(wanted)) {
+            limit_ = wanted;
+            return;
+        }
+        // Readback may fail after the change took effect. Restore the normal
+        // limit explicitly and don't retry a rejected override every frame.
+        unavailable_ = true;
+        limit_ = wanted == 2 && apply(1u) ? 1u : 0u;
+    }
+};
+
 inline std::chrono::microseconds FramePeriod(bool routeCanvasActive) {
     return routeCanvasActive ? kRouteCanvasFramePeriod : kFramePeriod;
 }
@@ -290,10 +320,8 @@ struct CaptureFrameSource {
     }
 };
 
-// The overlay window covers the whole game screen, so every present makes the desktop compositor
-// blend that whole screen again - including the game's own frames, which a visible topmost layered
-// window keeps out of its direct flip path. A frame whose content did not change therefore costs the
-// game GPU time for nothing, and is skipped: the compositor keeps showing the last surface.
+// Even a small visible overlay update can disrupt the game's frame pacing.
+// An unchanged frame can reuse the last surface without another presentation.
 inline bool ShouldPresentFrame(std::uint64_t contentHash, std::uint64_t lastPresentedHash,
     bool hasPresented, bool windowVisible, bool idleEmpty = false) {
     // Only ordinary idle hiding may reuse a cleared surface. Forced hiding is

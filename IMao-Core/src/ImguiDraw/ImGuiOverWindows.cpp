@@ -25,6 +25,7 @@
 #include "../Diagnostics/Diagnostics.h"
 #include "../Runtime/ImageAnchoredOverlay.h"
 #include "../Runtime/OverlayVisibilityGap.h"
+#include "../Runtime/MinimapIconPlacement.h"
 #include "../Runtime/FramePacer.h"
 #include "../Runtime/OverlayPacing.h"
 #include "../Runtime/OverlayWindowBounds.h"
@@ -80,6 +81,7 @@ static ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
 static IDCompositionDevice* g_compositionDevice = nullptr;
 static IDCompositionTarget* g_compositionTarget = nullptr;
 static IDCompositionVisual* g_compositionVisual = nullptr;
+static OverlayPacing::CompositionQueue g_compositionQueue;
 
 // Forward declarations of helper functions
 bool CreateDeviceD3D(HWND hWnd, bool allowComposition = true);
@@ -97,6 +99,21 @@ bool UsingCompositionPresentation() { return g_compositionDevice != nullptr; }
 namespace {
 constexpr auto kOverlayDiagnosticsInterval = std::chrono::seconds(2);
 auto g_LastOverlayDiagnosticsAt = std::chrono::steady_clock::time_point{};
+
+bool ApplyCompositionQueueLimit(UINT wanted) {
+    IDXGIDevice1* device = nullptr;
+    HRESULT hr = g_pd3dDevice->QueryInterface(IID_PPV_ARGS(&device));
+    UINT observed = 0;
+    if (SUCCEEDED(hr)) {
+        hr = device->SetMaximumFrameLatency(wanted);
+        if (SUCCEEDED(hr)) hr = device->GetMaximumFrameLatency(&observed);
+        device->Release();
+    }
+    if (SUCCEEDED(hr) && observed == wanted) return true;
+    Diagnostics::Record("overlay-queue-error", "expected=" + std::to_string(wanted) +
+        " observed=" + std::to_string(observed) + " hr=" + std::to_string(hr));
+    return false;
+}
 
 std::string DescribeRect(const RECT& rect) {
     std::ostringstream details;
@@ -441,6 +458,7 @@ int ImGuiOverWindows::start()
     // Main loop
     DrawMarkerInteraction::Initialize(h_window);
     ImageAnchoredOverlay mapMotion(false), minimapMotion(true);
+    MinimapIconPlacement placement;
     FramePacer framePacer;
     auto motionReportAt = std::chrono::steady_clock::now();
     std::uint64_t renderedFrames = 0, observedFrames = 0, lastObservedFrame = 0;
@@ -683,6 +701,8 @@ int ImGuiOverWindows::start()
                 if (rendererReady) ImGui_ImplDX11_Shutdown();
                 rendererReady = false;
                 CleanupDeviceD3D();
+                placement.Reset();
+                hasPresented = false;
                 if (!CreateDeviceD3D(overWindowsHwnd, wasComposition)) {
                     Diagnostics::Record("overlay-resize-error", "action=disable-overlay-after-device-recreate-failed");
                     stopFlag = true;
@@ -735,7 +755,7 @@ int ImGuiOverWindows::start()
 
         // Show a simple window that we create ourselves. We use a Begin/End pair to create a named window.
         const auto buildStarted = std::chrono::steady_clock::now();
-        bool mapDrawnThisFrame = false;
+        bool mapDrawnThisFrame = false, minimapDrawnThisFrame = false;
         if (buildOverlayFrame) {
             const auto frame = markerFrame;
             const auto capture = app.ReadCapturedFrame();
@@ -802,6 +822,7 @@ int ImGuiOverWindows::start()
                     // The window and buffer the frame above was drawn into, so the small-overlay
                     // experiment can be told apart from the full-client one in the same log.
                     " overlayMode=" + std::string(miniOverlay ? "mini" : "full") +
+                    " queueLimit=" + std::to_string(UsingCompositionPresentation() ? g_compositionQueue.Limit() : 0u) +
                     " statusBarEnabled=" + std::to_string(statusSwitches.statusBarEnabled ? 1 : 0) +
                     " mapStatusBarEnabled=" + std::to_string(statusSwitches.mapStatusBarEnabled ? 1 : 0) +
                     " statusBallEnabled=" + std::to_string(statusSwitches.statusBallEnabled ? 1 : 0) +
@@ -917,7 +938,7 @@ int ImGuiOverWindows::start()
                         const auto& useMotion = attached ? motion : lastMinimapMotion;
                         DrawRouteOnMinMap::DrawRoute(frame->minimapRoutes, frame->playerScene, useMotion,
                             frame->minimapMarkers.center, frame->minimapMarkers.radius);
-                        DrawItemOnMinMap::DrawItemsOnMinMap(GameRect, frame->minimapMarkers, useMotion);
+                        DrawItemOnMinMap::DrawItemsOnMinMap(GameRect, frame->minimapMarkers, useMotion, placement);
                         DrawRouteOnMinMap::DrawFreeMarkers(frame->minimapFreeMarkers,frame->playerScene,useMotion,
                             frame->minimapMarkers.center,frame->minimapMarkers.radius);
                         drewMinimap = true;
@@ -1038,6 +1059,7 @@ int ImGuiOverWindows::start()
             //Debug::DebugWindow(io,app);
             DrawOverlayDiagnosticsProbe();
             mapDrawnThisFrame = drewMap;
+            minimapDrawnThisFrame = drewMinimap;
             buildTotalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildStarted).count();
         }
 
@@ -1065,8 +1087,12 @@ int ImGuiOverWindows::start()
                 }
             }
         }
-        // The window is the whole game screen, so its cost does not depend on how much is drawn inside
-        // it; only whether anything changed does.
+        if (!minimapDrawnThisFrame) placement.Reset();
+        const bool passiveMinimap = miniOverlay && minimapDrawnThisFrame && !mapDrawnThisFrame;
+        if (UsingCompositionPresentation())
+            g_compositionQueue.Update(passiveMinimap, ApplyCompositionQueueLimit);
+
+        // Include badges, routes and status changes even when the icon positions were reused.
         const bool hasContent = drawData != nullptr && drawData->TotalVtxCount > 0;
         const auto hashStarted = std::chrono::steady_clock::now();
         const std::uint64_t contentHash = HashOverlayDrawData(drawData);
@@ -1123,7 +1149,8 @@ int ImGuiOverWindows::start()
             ImGui_ImplDX11_RenderDrawData(drawData);
 
             // Present（DirectComposition 在初始化绑定交换链时已 Commit，每帧 Present 自动通知 DWM，无需重复 Commit 或重建 RTV）
-            HRESULT hr = g_pSwapChain->Present(0, 0);
+            const UINT interval = OverlayPacing::PresentInterval(UsingCompositionPresentation(), passiveMinimap);
+            HRESULT hr = g_pSwapChain->Present(interval, 0);
             presentTotalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStarted).count();
             ++presentCalls;
             g_SwapChainOccluded = (hr == DXGI_STATUS_OCCLUDED);
@@ -1174,13 +1201,8 @@ bool CreateCompositionPresentation(HWND hWnd)
     IDXGIDevice* dxgiDevice = nullptr;
     if (!ReportCompositionStep("query-dxgi-device",
         g_pd3dDevice->QueryInterface(IID_PPV_ARGS(&dxgiDevice))) || dxgiDevice == nullptr) return false;
-    // A composition surface has to be produced promptly; the default frame latency lets the visual lag
-    // the frame the overlay just drew. SetMaximumFrameLatency lives on IDXGIDevice1.
-    IDXGIDevice1* frameLatencyDevice = nullptr;
-    if (SUCCEEDED(dxgiDevice->QueryInterface(IID_PPV_ARGS(&frameLatencyDevice))) && frameLatencyDevice != nullptr) {
-        frameLatencyDevice->SetMaximumFrameLatency(1);
-        frameLatencyDevice->Release();
-    }
+    g_compositionQueue = {};
+    g_compositionQueue.Update(false, ApplyCompositionQueueLimit);
     const HRESULT deviceResult = ::DCompositionCreateDevice(dxgiDevice, IID_PPV_ARGS(&g_compositionDevice));
     dxgiDevice->Release();
     if (!ReportCompositionStep("create-composition-device", deviceResult) || g_compositionDevice == nullptr) {

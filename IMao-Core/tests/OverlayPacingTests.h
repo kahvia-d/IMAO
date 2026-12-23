@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Runtime/OverlayPacing.h"
+#include "Runtime/MinimapIconPlacement.h"
 #include <string>
 
 // The overlay thread owns the input hooks, so the policy that decides when a hook may exist and how
@@ -9,6 +10,72 @@ inline void TestOverlayPacing(void (*check)(bool, const std::string&)) {
     using namespace std::chrono_literals;
     using Clock = OverlayPacing::Clock;
     const auto now = Clock::time_point{100s};
+
+    check(OverlayPacing::PresentInterval(true, true) == 1,
+        "minimap updates use synchronized composition");
+    check(OverlayPacing::PresentInterval(true, false) == 0 &&
+        OverlayPacing::PresentInterval(false, true) == 0 && OverlayPacing::PresentInterval(false, false) == 0,
+        "map interactions and the legacy swap chain keep immediate presentation");
+
+    {
+        OverlayPacing::CompositionQueue queue;
+        std::vector<unsigned> calls;
+        const auto accept = [&](unsigned n) { calls.push_back(n); return true; };
+        for (bool mini : {false, false, true, true, false, false}) queue.Update(mini, accept);
+        check(calls == std::vector<unsigned>{1, 2, 1} && queue.Limit() == 1,
+            "only change latency on mode transitions and restore it for the interactive map");
+        calls.clear();
+        const auto rejectTwo = [&](unsigned n) { calls.push_back(n); return n != 2; };
+        queue.Update(true, rejectTwo);
+        queue.Update(false, rejectTwo);
+        queue.Update(true, rejectTwo);
+        check(calls == std::vector<unsigned>{2, 1} && queue.Limit() == 1,
+            "an unverified minimap limit restores one frame and suppresses repeated driver calls");
+        queue = {};
+        queue.Update(false, accept);
+        queue.Update(true, accept);
+        check(queue.Limit() == 2, "a recreated device can use the minimap queue again");
+        queue.Update(false, [](unsigned) { return false; });
+        check(queue.Limit() == 0, "a failed restoration must not report a verified limit");
+    }
+    {
+        MinimapIconPlacement placement;
+        auto icons = BuildMarkerLayout({{"a", 100, 120}, {"b", 200, 120}}, 16);
+        check(placement.Place(icons), "draw the first minimap icon frame");
+        for (int i = 0; i < 120; ++i) {
+            icons[0].anchor.x = 100 + ((i % 7) - 3) * 0.003;
+            icons[1].anchor.y = 120 + ((i % 3) - 1) * 0.005;
+            check(!placement.Place(icons) && icons[0].anchor.x == 100 && icons[1].anchor.y == 120,
+                "stationary noise must reuse the actual previous screen positions");
+        }
+        icons[0].anchor.x = 100.0625;
+        check(!placement.Place(icons) && icons[0].anchor.x == 100,
+            "noise at the one-sixteenth pixel threshold is suppressed");
+        icons[0].anchor.x = 100.04;
+        check(!placement.Place(icons), "one small step is still within tolerance");
+        icons[0].anchor.x = 100.08;
+        icons[1].anchor.y = 120.01;
+        check(placement.Place(icons) && icons[0].anchor.x == 100.08 && icons[1].anchor.y == 120.01,
+            "small steps accumulate relative to the displayed frame and move all icons together");
+        icons[1].anchor.x += 3;
+        check(placement.Place(icons) && icons[1].anchor.x == 203, "real movement has no frame of lag");
+        icons[0].anchor.key = "replacement";
+        icons[0].anchor.x += 0.001;
+        check(placement.Place(icons), "a new anchor cannot inherit a previous icon's position");
+        icons[0].members.push_back({"c", 100, 120});
+        placement.Place(icons);
+        check(icons[0].members.size() == 2, "count changes survive coordinate stabilization");
+        placement.Reset();
+        check(placement.Place(icons), "re-entering the minimap always uses fresh anchors");
+        icons.clear();
+        check(placement.Place(icons) && !placement.Place(icons), "the last icon is removed immediately");
+        icons = BuildMarkerLayout({{"a", 100, 120}}, 16);
+        placement.Place(icons);
+        icons[0].anchor.x += 0.05;
+        icons[0].anchor.y += 0.05;
+        check(placement.Place(icons) && icons[0].members[0].x == 100,
+            "diagonal motion uses radial distance without rewriting original points");
+    }
 
     check(!OverlayPacing::WantsMouseHook(false, now, now), "no map interaction never wants the mouse hook");
     check(!OverlayPacing::WantsMouseHook(true, Clock::time_point{}, now), "a map that published no region never wants the mouse hook");
