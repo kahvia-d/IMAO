@@ -17,6 +17,7 @@ struct CoordinateCandidate {
     std::string correction;
     double previousDistance = 0.0;
     bool mapValidated = false;
+    bool hasHeight = false;
 
     Coordinate Position() const { return Coordinate(x, y); }
 };

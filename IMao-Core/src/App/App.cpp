@@ -1580,6 +1580,9 @@ void App::ResetMinimapRequests() {
     activeVisualRequestId = 0;
     ++visualHintVersion;
     ocrRequestInFlight.reset();
+    navigationHeight = {};
+    lastHeightSubmitAt = {};
+    heightOnlyRequest = 0;
     ocrAttemptsForRecovery = 0;
     lastOcrSubmitAt = {};
     localTrackingStalledSince = {};
@@ -2382,6 +2385,15 @@ void App::PublishOverlayFrame(const CapturedFrame& requestedCapture, const MapVi
             segment.profileId = plan.profileId;
             segment.routePlanId = plan.id;
             segment.orderRevision=routeView.orderRevision;
+            if (onMini && segment.emphasized && !onMap) {
+                frame.direction.itemId = stop.itemId;
+                frame.direction.target = stop.elevation;
+                if (stop.elevation.Usable() && lastCoordinateVisible) {
+                    const auto player = ImgMapToWorldCoordinate(lastPlayerImgMapCoordinate, plan.sceneId);
+                    frame.direction.player = navigationHeight.Read(plan.sceneId, coordinateUiGeneration,
+                        NavigationHeight::Clock::now(), player.x, player.y);
+                }
+            }
             (onMap ? frame.mapRoutes : frame.minimapRoutes).push_back(std::move(segment));
             previous = stop.itemMapROC; first = false;
         }

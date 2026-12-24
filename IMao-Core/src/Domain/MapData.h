@@ -21,6 +21,15 @@ struct MapLayerIdentity {
     bool operator==(const MapLayerIdentity&) const = default;
 };
 
+// Optional, display-only elevation. Never change 2D route costs, identity or completion
+// on account of an inferred height. Explicit zero and unknown are different values.
+struct MarkerElevation {
+    enum class Match : std::uint8_t { Missing, Near, Approximate, Conflicting, SpecialGravity };
+    int centimeters = 0;
+    Match match = Match::Missing;
+    bool Usable() const { return match == Match::Near || match == Match::Approximate; }
+};
+
 struct ItemDatas {
 	std::string itemId;
 	std::string nameId;
@@ -33,6 +42,7 @@ struct ItemDatas {
     FreePointCategory freeCategory = FreePointCategory::Daily;
     FreePointIcon freeIcon = FreePointIcon::Number;
     int freeDisplayOrder = 0; // Transient route order for local guide labels, never an identity.
+    MarkerElevation elevation;
 };
 
 inline std::string PointIdentityKey(const ItemDatas& item) {

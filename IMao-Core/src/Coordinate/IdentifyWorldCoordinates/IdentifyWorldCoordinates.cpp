@@ -40,7 +40,8 @@ void SetCtcResult(CoordinateRecognitionResult& result, const nlohmann::json& sel
     if (!selected.is_null()) {
         CoordinateCandidate candidate;
         candidate.x = selected["xy"][0]; candidate.y = selected["xy"][1];
-        candidate.z = selected["z"].is_null() ? 0 : selected["z"].get<int>();
+        candidate.hasHeight = selected.contains("z") && selected.at("z").is_number_integer();
+        if (candidate.hasHeight) candidate.z = selected.at("z").get<int>();
         candidate.modelScore = selected["xyScore"];
         candidate.rawText = selected["textXY"];
         result.candidates.push_back(std::move(candidate));

@@ -55,7 +55,7 @@ private:
     bool ConfirmReading(const CoordinateRecognitionResult& ocrResult, const Reading& selected);
     bool CommitReadout(const CoordinateRecognitionResult& ocrResult, const Reading& selected,
         const OcrCoordinateGate::Decision& decision);
-    void SubmitReadout(bool stalledTracker);
+    void SubmitReadout(bool stalledTracker, bool heightOnly = false);
     int DiagnoseScene(const Coordinate& identifyCoordinate) const;
 
     // Private visual worker while OCR owns the position.

@@ -36,6 +36,8 @@
 #include "../Runtime/StructuredLogger.h"
 #include "Routes/DrawRouteOnMap.h"
 #include "Routes/DrawRouteOnMinMap.h"
+#include "Routes/DrawDirection.h"
+#include "Routes/DirectionGlyph.h"
 
 #include <chrono>
 #include <sstream>
@@ -129,7 +131,7 @@ std::string DescribeRect(const RECT& rect) {
 // The full status bar reaches across the client, so the non-minimal style adds its rectangle to this
 // one: the window then holds everything that is drawn, and the minimal style keeps the window at the
 // minimap alone with the state shown as a ball instead.
-RECT MiniOverlayClientRect(const RECT& gameClient, bool withStatusBar) {
+RECT MiniOverlayClientRect(const RECT& gameClient, bool withStatusBar, bool navigating) {
     const auto area = ScreenCoordinate::SpecifyScreenCoordinate(gameClient, hud::kMinimap);
     const double padding = std::max({std::clamp(gameClient.right * 0.025, 30.0, 60.0),
         24.0 * OverlayUiScale::Frame(OverlayUiScale::Part::StatusBall),
@@ -139,6 +141,13 @@ RECT MiniOverlayClientRect(const RECT& gameClient, bool withStatusBar) {
     double top = std::min(area.topPoint.y, area.bottomPoint.y) - padding;
     double right = std::max(area.leftPoint.x, area.rightPoint.x) + padding;
     double bottom = std::max(area.topPoint.y, area.bottomPoint.y) + padding;
+    if (navigating) {
+        // Reserve a stable envelope through camera/OCR dropouts; resizing the
+        // swap chain on every heading or label change would cause hitching.
+        const auto hud = DirectionHud::Place(gameClient.right, gameClient.bottom);
+        right = std::max<double>(right, hud.center.x + 64*hud.scale);
+        bottom = std::max<double>(bottom, hud.center.y + 76*hud.scale);
+    }
     if (withStatusBar) {
         const RECT bar = RuntimeStatusBar::ReservedBounds();
         if (bar.right > bar.left && bar.bottom > bar.top) {
@@ -474,6 +483,7 @@ int ImGuiOverWindows::start()
     // 最近一次**实测**的小地图屏幕变换：配准失败的那一帧复用它（最多 150 毫秒），
     // 只影响叠加层的贴合，不参与任何位置计算。
     OverlayScreenTransform lastMinimapMotion;
+    DirectionHud::Indicator direction;
     std::chrono::steady_clock::time_point lastMinimapMotionAt{};
     OverlayVisibilityGap minimapVisibleGap;
     std::chrono::steady_clock::time_point minimapDropStarted{};
@@ -618,6 +628,7 @@ int ImGuiOverWindows::start()
         bool bigMapFrame = false;
         bigMapFrame = markerFrame && markerFrame->mapVisible;
         minimapWindowRequested = !forceFullOverlay && markerFrame && !markerFrame->mapVisible;
+        const bool navigating = markerFrame && !markerFrame->direction.itemId.empty();
         RECT physicalGame{};
         // The client-space rectangle the mini window covers, and the offset its drawing is presented
         // at. Both stay empty/zero in the normal full-client mode.
@@ -631,7 +642,7 @@ int ImGuiOverWindows::start()
             const bool gameClientKnown = OverlayWindowBounds::GameClient(h_window, physicalGame);
             RECT target = physicalGame;
             if (gameClientKnown && minimapWindowRequested) {
-                miniClient = MiniOverlayClientRect(GameRect, statusBarEnabled);
+                miniClient = MiniOverlayClientRect(GameRect, statusBarEnabled, navigating);
                 miniOverlay = miniClient.right > miniClient.left && miniClient.bottom > miniClient.top;
                 if (miniOverlay) target = {physicalGame.left + miniClient.left, physicalGame.top + miniClient.top,
                     physicalGame.left + miniClient.right, physicalGame.top + miniClient.bottom};
@@ -729,7 +740,7 @@ int ImGuiOverWindows::start()
                 GameRect = {0, 0, client.right, client.bottom};
                 // Re-derived from the same fresh client size the drawing will use, so the offset and
                 // the drawing space can never disagree about where the minimap is.
-                miniClient = MiniOverlayClientRect(GameRect, statusBarEnabled);
+                miniClient = MiniOverlayClientRect(GameRect, statusBarEnabled, navigating);
             }
         }
         if (!miniOverlay) GameRect = {0, 0, static_cast<LONG>(bufferSize.after.clientWidth),
@@ -941,6 +952,7 @@ int ImGuiOverWindows::start()
                         DrawItemOnMinMap::DrawItemsOnMinMap(GameRect, frame->minimapMarkers, useMotion, placement);
                         DrawRouteOnMinMap::DrawFreeMarkers(frame->minimapFreeMarkers,frame->playerScene,useMotion,
                             frame->minimapMarkers.center,frame->minimapMarkers.radius);
+                        if (navigating && attached) direction.Draw(*frame, *capture, useMotion);
                         drewMinimap = true;
                         presented.motion = useMotion;
                         if (attached) {

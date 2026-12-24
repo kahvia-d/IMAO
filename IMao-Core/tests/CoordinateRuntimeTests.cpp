@@ -98,6 +98,8 @@ int main(int argc,char**argv) {
         CtcCoordinateRecognizer direct(model);const auto selected=direct.Recognize(crop,true);
         require(!selected.is_null()&&result.status==CoordinateRecognitionStatus::Ready&&result.candidates.size()==1);
         require(result.candidates[0].x==selected["xy"][0]&&result.candidates[0].y==selected["xy"][1]);
+        require(result.candidates[0].hasHeight && result.candidates[0].z==selected.at("z"));
+        std::cout << "OCR height=" << result.candidates[0].z << " score=" << result.candidates[0].modelScore << '\n';
         // Exercise original-size calibration, BGRA capture, non-contiguous frames,
         // unsupported resolutions and empty input against the synchronous path.
         int caseId = 100;

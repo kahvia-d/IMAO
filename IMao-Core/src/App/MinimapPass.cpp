@@ -44,6 +44,11 @@ bool App::MinimapPass::Run() {
     const bool needsReadout = app.coordinateHandoff.NeedsReadout(now);
     if (app.coordinateHandoff.ReadoutActive() || needsReadout) {
         SubmitReadout(needsReadout);
+    } else if (app.lastCoordinateVisible && HasDisplayLock() && !app.localizationServiceOnly) {
+        // During visual tracking there may be no regular coordinate readouts.
+        const auto frame = app.ReadOverlayFrame();
+        if (frame && frame->minimapVisible && frame->focused && frame->playerScene == app.playerCurrentSceneId &&
+            frame->direction.target.Usable()) SubmitReadout(false, true);
     }
     if (app.coordinateHandoff.ReadoutActive()) {
         // A probe can switch back to SURF. Wait until the next pass to

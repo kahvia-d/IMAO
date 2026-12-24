@@ -337,6 +337,9 @@ private:
     std::chrono::steady_clock::time_point routeFixCapturedAt{};
     bool routeVisualFix = false;
     std::chrono::steady_clock::time_point lastReadoutAcceptedAt{};
+    NavigationHeight navigationHeight;
+    std::chrono::steady_clock::time_point lastHeightSubmitAt{};
+    std::uint64_t heightOnlyRequest = 0;
     std::uint64_t lastReadoutPublishedFix = 0;
     double minimapTerrainScale = kNominalMinimapTerrainScale;
 	// A viewport is a search range only; it never publishes player coordinates.

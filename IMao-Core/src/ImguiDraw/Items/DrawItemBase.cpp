@@ -5,6 +5,7 @@
 #include "../../DLL_API.h"
 #include "../../util.h"
 #include "../../Runtime/MarkerCatalog.h"
+#include "../../Runtime/MarkerElevation.h"
 #include "../InteractiveInterface/Notification.h"
 #include <algorithm>
 #include <cmath>
@@ -202,7 +203,8 @@ void DrawItemBase::LoadItemsjson() {
         ifstream input(path);
         if (!input) throw std::runtime_error("required scene points missing: " + name);
         try {
-            markerScenes[sceneId] = MarkerCatalog::Read(input, sceneId, MarkerCompletionStore::SceneState(name), *data);
+            markerScenes[sceneId] = MarkerCatalog::Read(input, sceneId, MarkerCompletionStore::SceneState(name), *data,
+                LookupMarkerElevation);
         } catch (const std::exception& error) {
             throw std::runtime_error("Unable to load runtime points for " + name + ": " + error.what());
         }

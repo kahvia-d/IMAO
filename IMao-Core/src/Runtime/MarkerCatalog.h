@@ -23,8 +23,10 @@ struct MarkerCatalog {
     MarkerCatalog(const MarkerCatalog&) = delete;
     MarkerCatalog& operator=(const MarkerCatalog&) = delete;
 
+    using HeightLookup = MarkerElevation (*)(const ItemDatas&, Coordinate, int);
     static std::shared_ptr<const MarkerCatalog> Read(std::istream& input, int scene,
-                                                    int identityFallback, Json& labels) {
+                                                    int identityFallback, Json& labels,
+                                                    HeightLookup lookup = nullptr) {
         const auto* descriptor = Scene::Find(scene);
         if (!descriptor) throw std::runtime_error("Unknown marker scene");
         auto result = std::make_shared<MarkerCatalog>();
@@ -32,7 +34,7 @@ struct MarkerCatalog {
         // category metadata for glyph collection and marker display names.
         auto metadata = Json::parse(input, [&](int depth, Json::parse_event_t event, Json& category) {
             if (depth == 1 && event == Json::parse_event_t::object_end) {
-                result->Add(category, scene, descriptor->kuroStateId, identityFallback);
+                result->Add(category, scene, descriptor->kuroStateId, identityFallback, lookup);
                 category.erase("location");
             }
             return true;
@@ -53,7 +55,7 @@ private:
         return it->is_string() ? it->get<std::string>() : it->dump();
     }
 
-    void Add(const Json& category, int scene, int sceneState, int identityFallback) {
+    void Add(const Json& category, int scene, int sceneState, int identityFallback, HeightLookup lookup) {
         auto& group = groups.emplace_back();
         group.items.nameId = category.value("id", "");
         const auto points = category.find("location");
@@ -70,6 +72,11 @@ private:
             item.layer.countryId = point.value("countryId", 0);
             item.layer.floorId = Text(point, "floorId");
             item.layer.level = Text(point, "level");
+            if (lookup && item.layer.stateId == sceneState) {
+                const auto gravity = point.find("gravityType");
+                item.elevation = lookup(item, coordinate,
+                    gravity != point.end() && gravity->is_number_integer() ? gravity->get<int>() : 0);
+            }
             group.identityStates.push_back(point.value("stateId", identityFallback));
             group.items.itemsDatas.push_back(std::move(item));
         }

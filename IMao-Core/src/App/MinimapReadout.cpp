@@ -38,6 +38,24 @@ bool App::MinimapPass::ConsumeReadout() {
     // Count stale deliveries separately. A long inference alone does not
     // make a result stale, and its work remains in the worker statistics.
     const bool activeOcrResult = app.ocrRequestInFlight.has_value() && ocrResult.requestId == *app.ocrRequestInFlight;
+    // A visual fix can be newer than this OCR crop. Check its XY against that fix,
+    // and never send a height-only result through region recovery or XY acceptance.
+    if (activeOcrResult && ocrResult.requestId == app.heightOnlyRequest) {
+        app.ocrRequestInFlight.reset();
+        app.heightOnlyRequest = 0;
+        if (ocrResult.sessionId == app.coordinateSessionId && ocrResult.uiGeneration == app.coordinateUiGeneration &&
+            ocrResult.frameId <= app.snapshotFrameId && app.lastCoordinateVisible && HasDisplayLock() &&
+            !ocrResult.candidates.empty() && ocrResult.capturedAt <= consumedAt &&
+            consumedAt - ocrResult.capturedAt <= std::chrono::milliseconds(400)) {
+            const auto& c = ocrResult.candidates.front();
+            const int scene = app.playerLocationLock.sceneId;
+            const auto prior = app.ImgMapToWorldCoordinate(app.playerLocationLock.mapCoordinate, scene);
+            if (c.hasHeight && c.correction.empty() && std::hypot(prior.x - c.x, prior.y - c.y) <= 16)
+                app.navigationHeight.Observe(scene, ocrResult.uiGeneration, ocrResult.frameId, ocrResult.capturedAt,
+                    c.x, c.y, c.z, c.modelScore);
+        }
+        return false;
+    }
     const bool eligible = activeOcrResult && ocrResult.sessionId == app.coordinateSessionId &&
         ocrResult.uiGeneration == app.coordinateUiGeneration && ocrResult.frameId <= app.snapshotFrameId &&
         app.lastCoordinateVisible && ocrResult.capturedAt >= app.lastPositionCapturedAt &&
@@ -340,10 +358,13 @@ bool App::MinimapPass::CommitReadout(const CoordinateRecognitionResult& ocrResul
     app.coordinateTrust.NoteReadoutAccepted(reading.sceneId, reading.mapCoordinate,
         std::chrono::duration<double>(ocrResult.capturedAt.time_since_epoch()).count());
     app.lastReadoutAcceptedAt = CoordinateHandoff::Clock::now();
+    if (candidate->hasHeight && candidate->correction.empty())
+        app.navigationHeight.Observe(reading.sceneId, ocrResult.uiGeneration, ocrResult.frameId, ocrResult.capturedAt,
+            candidate->x, candidate->y, candidate->z, candidate->modelScore);
     return true;
 }
 
-void App::MinimapPass::SubmitReadout(bool stalledTracker) {
+void App::MinimapPass::SubmitReadout(bool stalledTracker, bool heightOnly) {
     LocalizationLatencyTrace::Scope phase(app.localizationLatency, "ocr-submit", app.snapshotFrameId);
     if (!IdentifyWorldCoordinates::isLoaded.load() || app.ocrRequestInFlight.has_value()) return;
     if (app.snapshotFrameId == app.lastOcrSubmittedFrame) return;
@@ -355,7 +376,9 @@ void App::MinimapPass::SubmitReadout(bool stalledTracker) {
         ? pacing.ocrSubmissionInterval
         : app.recoverySchedule.OcrPeriod(
               stalledTracker ? std::chrono::milliseconds(250) : app.coordinateHandoff.Cadence(submitNow), submitNow);
-    if (app.coordinateHandoff.ReadoutActive()) {
+    if (heightOnly) {
+        if (submitNow - app.lastHeightSubmitAt < std::chrono::milliseconds(150)) return;
+    } else if (app.coordinateHandoff.ReadoutActive()) {
         if (!app.readoutWorkSchedule.SubmissionDue(submitNow, cadence) ||
             (app.ocrAttemptsForRecovery > 0 && submitNow - app.lastOcrSubmitAt < std::chrono::milliseconds(50)))
             return;
@@ -370,6 +393,12 @@ void App::MinimapPass::SubmitReadout(bool stalledTracker) {
     ocrRequest.completionSignal = app.localizationSignal;
     ocrRequest.deadlineScheduled = app.coordinateHandoff.ReadoutActive();
     if (!IdentifyWorldCoordinates::Submit(std::move(ocrRequest), snapshot)) return;
+    if (heightOnly) {
+        app.lastHeightSubmitAt = submitNow;
+        app.heightOnlyRequest = app.nextOcrRequestId - 1;
+        app.ocrRequestInFlight = app.heightOnlyRequest;
+        return;
+    }
     ++app.ocrAttemptsForRecovery;
     app.lastOcrSubmitAt = submitNow;
     app.lastOcrSubmittedFrame = app.snapshotFrameId;

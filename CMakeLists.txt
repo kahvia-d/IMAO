@@ -465,6 +465,18 @@ set_target_properties(IMaoMarkerCatalogTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY
 target_link_libraries(IMaoMarkerCatalogTests PRIVATE bcrypt.lib user32.lib)
 add_test(NAME IMaoMarkerCatalogTests COMMAND IMaoMarkerCatalogTests)
 
+add_executable(IMaoDirectionTests
+    IMao-Core/tests/DirectionTests.cpp
+    IMao-Core/src/Runtime/MarkerElevation.cpp
+    IMao-Core/src/Coordinate/CameraHeading.cpp)
+target_include_directories(IMaoDirectionTests PRIVATE
+    ${CMAKE_SOURCE_DIR}/IMao-Core/src
+    ${CMAKE_SOURCE_DIR}/IMao-Core/packages/nlohmann)
+target_compile_definitions(IMaoDirectionTests PRIVATE NOMINMAX)
+target_link_libraries(IMaoDirectionTests PRIVATE ${DEPS} bcrypt.lib user32.lib)
+set_target_properties(IMaoDirectionTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
+add_test(NAME IMaoDirectionTests COMMAND IMaoDirectionTests)
+
 add_executable(IMaoMarkerIdentityIndexTests IMao-Core/tests/MarkerIdentityIndexTests.cpp)
 set_target_properties(IMaoMarkerIdentityIndexTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
 target_include_directories(IMaoMarkerIdentityIndexTests PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src ${CMAKE_SOURCE_DIR}/IMao-Core/packages/nlohmann)

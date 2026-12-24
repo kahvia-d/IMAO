@@ -1,5 +1,6 @@
 #pragma once
 #include "CapturePixels.h"
+#include "NavigationHeight.h"
 #include "../Domain/MapData.h"
 #include "OverlayMotion.h"
 #include "AutoReplanPolicy.h"
@@ -48,6 +49,11 @@ struct OverlayFrame {
     cv::Size motionSourceSize{};
     std::uint64_t positionFrameId = 0;
     std::uint64_t geometryRevision=0;
+    struct Direction {
+        std::string itemId;
+        MarkerElevation target;
+        std::optional<NavigationHeight::Fix> player;
+    } direction;
 
     bool Fresh(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) const {
         return frameId != 0 && now >= capturedAt && now - capturedAt < maximumAge;
