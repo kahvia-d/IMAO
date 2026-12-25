@@ -4,7 +4,7 @@
 #include "../../Runtime/SpatialAnchor.h"
 #include "../../Runtime/StructuredLogger.h"
 #include "../../Runtime/WindowTracker.h"
-#include <opencv2/imgproc.hpp>
+#include "../../Runtime/AnchorCapture.h"
 #include "../../Runtime/AnchorHeading.h"
 #include "../../Coordinate/HudLayout.h"
 
@@ -39,10 +39,9 @@ class AnchorVision {
         const auto at=request.frame->capturedAt;
         const auto frameId=request.frame->frameId;
         const auto& image=request.frame->image;
-        cv::Mat gray,pixels,wide;
-        cv::cvtColor(image.Full(),gray,cv::COLOR_BGR2GRAY);
-        cv::resize(gray(Vision::WindowRegion(gray.size())),pixels,{890,384},0,0,cv::INTER_AREA);
-        cv::resize(gray,wide,{960,540},0,0,cv::INTER_AREA);
+        cv::Mat pixels,wide;
+        if (!Vision::PrepareScene(image,pixels,wide))
+            return {{},at,request.mouse,0,frameId,{}};
         const auto fan=Vision::ReadFan(image(hud::MapBox(image.size(),hud::kMinimap)));
         request.frame.reset();
         auto r=tracker.Push(pixels,wide,at,{},request.position,request.positionAt,request.seed,&fan);
@@ -83,7 +82,7 @@ public:
         if (!input || scene<=0) { Stop(); return {}; }
         const auto now=Clock::now();
         if (active && (scene!=activeScene || generation!=activeGeneration ||
-                       (frame && geometry!=frame->geometryRevision))) Stop();
+                       (frame && (geometry!=frame->geometryRevision || client!=frame->image.size())))) Stop();
         if (input->recentered) {
             Stop();
             pending=Vision::resetPitch+mouseScale*(*input->recentered-PitchEstimate::resetDegrees);
@@ -95,6 +94,7 @@ public:
         if (!active) {
             active=true; activeScene=scene; activeGeneration=generation;
             geometry=frame->geometryRevision;
+            client=frame->image.size();
             started=reportAt=now;
             hits=misses=turns=restored=windows=gauges=flightHits=flightMisses=0;
             peak=0;
@@ -173,12 +173,13 @@ public:
         if (!last.tracked.view || !last.tracked.view->inliers || now<last.at || now-last.at>150ms) return {};
         const double estimate=last.tracked.view->pitch+mouseScale*(input->motion-last.mouse);
         if(!(std::abs(estimate)<70))return {};
-        return CameraView{estimate,input->travel,last.tracked.horizontalFov,
+        return CameraView{estimate,input->travel,Vision::ClientFov(client,last.tracked.horizontalFov),
                           last.tracked.eastSpeed,last.tracked.southSpeed,last.tracked.rightOffset,
                           last.tracked.adjustment,last.tracked.pivot,last.tracked.bearing};
     }
 private:
     bool active=false;
+    cv::Size client{};
     std::uint64_t epoch=1, geometry=0, submitted=0, activeGeneration=0;
     Clock::time_point started{},reportAt{},resetTime{};
     std::optional<double> pending;

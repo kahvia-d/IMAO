@@ -139,7 +139,8 @@ bool Indicator::Draw(const OverlayFrame& frame, const CapturedFrame& capture, co
             // Predict before damping, using each camera sample once. The raw
             // projection above must already be visible and in front of us.
             if (!lastAnchor || dt>=.09) { lead={}; horizontal={}; }
-            const double x=lead.Update(pos.x,bearing.at,now,capture.image.cols/2560.);
+            const double motionScale=Vision::SceneRegion(capture.image.size()).width/2560.;
+            const double x=lead.Update(pos.x,bearing.at,now,motionScale);
             trace.reason=AnchorDrawTrace::Visible;
             trace.used=spatialPlayer->at;
             trace.headingAt=bearing.observed;
@@ -159,7 +160,7 @@ bool Indicator::Draw(const OverlayFrame& frame, const CapturedFrame& capture, co
                     pos.y=lastAnchor->y+(pos.y-lastAnchor->y)*weight;
                 }
             }
-            pos.x=horizontal.Update(pos.x,now,capture.image.cols/2560.);
+            pos.x=horizontal.Update(pos.x,now,motionScale);
             trace.finalX=pos.x;
             trace.finalY=pos.y;
             anchor->x=pos.x;

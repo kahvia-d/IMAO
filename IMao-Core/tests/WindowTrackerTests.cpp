@@ -1,5 +1,6 @@
 #include "Runtime/WindowTracker.h"
 #include "Runtime/AnchorHeading.h"
+#include "Runtime/AnchorCapture.h"
 #include "../tools/MouseCamera/SceneMotion.h"
 #include <thread>
 #include <opencv2/imgproc.hpp>
@@ -19,6 +20,47 @@ cv::Matx33d basis(double heading, double pitch) {
     return {cos(a),          -sin(a),         0,     sin(a) * sin(b), cos(a) * sin(b), -cos(b),
             sin(a) * cos(b), cos(a) * cos(b), sin(b)};
 }
+
+// Paint identical camera pixels into a taller or wider client. The scene
+// solver should see the same rays, while the HUD stays at the real edges.
+void captureGeometry() {
+    cv::Mat original(720,1280,CV_8UC4);
+    cv::RNG rng(6349);
+    rng.fill(original,cv::RNG::UNIFORM,0,255);
+    cv::Mat gray, reference;
+    cv::cvtColor(original,gray,cv::COLOR_BGRA2GRAY);
+    cv::resize(gray,reference,{960,540},0,0,cv::INTER_AREA);
+    for (auto size : {cv::Size(1280,720), cv::Size(1280,800), cv::Size(1720,720), cv::Size(2560,720)}) {
+        const cv::Rect centre((size.width-1280)/2,(size.height-720)/2,1280,720);
+        cv::Mat full(size,CV_8UC4,cv::Scalar(200,100,50,255));
+        original.copyTo(full(centre));
+        auto regions=TrackingRegions(hud::Layout::For(size),true);
+        std::vector<cv::Rect> boxes;
+        std::vector<cv::Mat> parts;
+        for (auto box : regions) {
+            if (box.empty()) continue;
+            require((box & cv::Rect({},size))==box,"invalid capture bounds");
+            boxes.push_back(box);
+            parts.push_back(full(box).clone().reshape(4,1));
+        }
+        cv::Mat packed;
+        cv::hconcat(parts,packed);
+        if (size.width>1280) require(packed.total()<full.total(),"ultrawide copied unused wings");
+        auto image=CapturePixels::Packed(packed,size,boxes);
+        for (auto hudBox : hud::CaptureRegions(hud::Layout::For(size)))
+            require(cv::norm(image(hudBox),full(hudBox),cv::NORM_INF)==0,"client HUD crop shifted");
+        cv::Mat panel, wide;
+        require(PrepareScene(image,panel,wide),"packed scene not readable");
+        require(cv::norm(wide,reference,cv::NORM_INF)==0,"outer view stretched");
+        require(cv::norm(panel,gray(cv::Rect(210,60,890,384)),cv::NORM_INF)==0,"central crop shifted");
+        const auto hudOnly=TrackingRegions(hud::Layout::For(size),false);
+        require(hudOnly.back().empty(),"disabled tracker requested a scene");
+        const auto box=hudOnly.front();
+        auto partial=CapturePixels::Packed(full(box).clone().reshape(4,1),size,{box});
+        require(!PrepareScene(partial,panel,wide),"HUD-only transition became a camera sample");
+    }
+}
+
 void exercise(double initial, double pitch, double step) {
     cv::Mat texture(900, 1700, CV_8U);
     cv::RNG rng(591);
@@ -63,13 +105,15 @@ void exercise(double initial, double pitch, double step) {
 
 // Exercise the production entry point with no gauges and no prior pose.
 // Both image crops use the same virtual camera, including compass wrap.
-void scene(double initial, double pitch, double step) {
+void scene(double initial, double pitch, double step, cv::Size client={1280,720}) {
     cv::Mat texture(900, 1700, CV_8U);
     cv::RNG rng(119);
     rng.fill(texture, cv::RNG::UNIFORM, 30, 180);
     cv::GaussianBlur(texture, texture, {5, 5}, 1.1);
     const double f = 640. / tan(37. * CV_PI / 180.);
-    const cv::Matx33d source(f, 0, 849.5, 0, f, 449.5, 0, 0, 1), dest(f, 0, 639.5, 0, f, 359.5, 0, 0, 1);
+    const cv::Matx33d source(f, 0, 849.5, 0, f, 449.5, 0, 0, 1);
+    const double focal=f*std::min(client.width/1280.,client.height/720.);
+    const cv::Matx33d dest(focal, 0, (client.width-1)*.5, 0, focal, (client.height-1)*.5, 0, 0, 1);
     SceneTracker tr;
     const auto start = Clock::time_point{} + 30s;
     const Location at{18, -48, 37};
@@ -78,11 +122,12 @@ void scene(double initial, double pitch, double step) {
         double delta = std::clamp(i - 9, 0, 12) * step;
         double h = std::fmod(initial + delta + 360, 360);
         cv::Mat frame;
-        cv::warpPerspective(texture, frame, dest * basis(h, pitch) * basis(initial, pitch).t() * source.inv(),
-                            {1280, 720});
-        panel = frame(WindowRegion(frame.size())).clone();
+        cv::warpPerspective(texture, frame, dest * basis(h, pitch) * basis(initial, pitch).t() * source.inv(),client);
+        cv::Mat bgra;
+        cv::cvtColor(frame,bgra,cv::COLOR_GRAY2BGRA);
+        panel.release();
         wide.release();
-        cv::resize(frame, wide, {960, 540}, 0, 0, cv::INTER_AREA);
+        require(PrepareScene(bgra,panel,wide),"rotating client rejected");
         auto now = start + i * 33333us;
         std::optional<double> heading;
         if (i % 3 == 0)
@@ -326,7 +371,12 @@ int main() try {
     cv::setNumThreads(1);
     require(WindowRegion({2560, 1440}) == cv::Rect(420, 120, 1780, 768), "capture footprint");
     require(WindowRegion({1280, 720}) == cv::Rect(210, 60, 890, 384), "scaled footprint");
+    require(WindowRegion({2560, 1600}) == cv::Rect(420, 200, 1780, 768), "16:10 keeps the lens centre");
+    require(WindowRegion({3440, 1440}) == cv::Rect(860, 120, 1780, 768), "21:9 keeps the lens centre");
+    require(WindowRegion({5120, 1440}) == cv::Rect(1700, 120, 1780, 768), "32:9 keeps the lens centre");
+    require(WindowRegion({1920, 539}).empty(), "short ultrawide frame");
     require(WindowRegion({1024, 768}).empty(), "unknown geometry");
+    captureGeometry();
     require(!ReadInstrument(cv::Mat::zeros(384, 890, CV_8U)).Forward(), "blank HUD");
     auto now = Clock::time_point{} + 10s;
     DirectionHud::AnchorAlignment a{now - 100ms, now, 1, 2, -1, 1};
@@ -339,6 +389,9 @@ int main() try {
     scene(353., -26., 1.32);
     scene(5., -9., -1.6);
     scene(92., 12., 1.18);
+    scene(353., -26., 1.32, {1920,1200});
+    scene(5., -9., -1.6, {2560,1080});
+    scene(92., 12., 1.18, {3840,1080});
     stationaryView();
     walkingView();
     headingContinuity();

@@ -3,6 +3,7 @@
 #include "Runtime/NavigationHeight.h"
 #include "Runtime/DirectionMode.h"
 #include "Runtime/AnchorMotion.h"
+#include "Runtime/VisualPitch.h"
 #ifdef IMAO_SPATIAL_PREVIEW
 #include "Runtime/AnchorReadout.h"
 #endif
@@ -16,6 +17,22 @@ using namespace DirectionHud;
 using Q = MarkerElevation::Match;
 static void Check(bool ok, const char* msg) {
     if (!ok) throw std::runtime_error(msg);
+}
+
+static void CheckProjectionGeometry() {
+    using Vision::ClientFov;
+    for (auto size : {cv::Size(2560,1440), cv::Size(2560,1600), cv::Size(3440,1440), cv::Size(5120,1440)}) {
+        for (double lens : {68.,74.,92.}) {
+            CameraView camera{0,0,ClientFov(size,lens)};
+            const double focal=1280/std::tan(lens*CV_PI/360);
+            const auto mark=ProjectOffset(size.width,size.height,20,-60,0,camera,10.6);
+            Check(mark && std::abs(mark->x-size.width*.5-20*focal/66.3)<.01 &&
+                  std::abs(mark->y-size.height*.5+10*focal/66.3)<.01,"off-axis projection changed focal length");
+        }
+    }
+    const auto wing=ProjectOffset(5120,1440,75,-60,0,{0,0,ClientFov({5120,1440},74)},.6);
+    Check(wing && wing->x>3840,"visible anchor clipped to the tracking crop");
+    Check(ClientFov({1024,768},74)==0,"invalid client generated an angle");
 }
 
 static void CheckDirectionModes() {
@@ -717,6 +734,7 @@ static void Preview(const std::string& root, const std::string& path, int index)
         cv::imwrite(root+"/view"+std::to_string(index)+".png",frame.image),"save previews");
 }
 int main(int argc,char** argv) try {
+    CheckProjectionGeometry();
     CheckDirectionModes();
     CheckAnchorOnlyAcquisition();
     CheckHeight();

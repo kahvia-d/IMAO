@@ -488,6 +488,7 @@ int ImGuiOverWindows::start()
     // 只影响叠加层的贴合，不参与任何位置计算。
     OverlayScreenTransform lastMinimapMotion;
     DirectionHud::Indicator direction;
+    cv::Size directionClient{};
     auto previousMode=DirectionHud::Mode::Off;
     DirectionHud::AnchorMouse anchorMouse(overWindowsHwnd.load(),h_window);
     DirectionHud::AnchorVision anchorVision;
@@ -594,8 +595,14 @@ int ImGuiOverWindows::start()
             toolsWindow.canvasReady, markerFrame && markerFrame->mapVisible, bigMapPeriod);
         const auto foreground = GetForegroundWindow();
         const auto directionMode=DirectionHud::CurrentMode();
-        if (directionMode!=previousMode) {
+        // Native clients can resize without a new browser geometry revision.
+        // A screen-space filter or delayed OCR must not cross that boundary.
+        const cv::Size clientSize(GameRect.right,GameRect.bottom);
+        if (directionMode!=previousMode || clientSize!=directionClient) {
             direction={};
+            directionClient=clientSize;
+            anchorReadout.Stop();
+            anchorLastSeen={};
             previousMode=directionMode;
         }
         bool anchorDrawn=false;
@@ -604,7 +611,8 @@ int ImGuiOverWindows::start()
         DirectionHud::AnchorDrawTrace trace;
         const bool anchorGameplay=DirectionHud::UsesAnchor(directionMode) && foreground==h_window && markerFrame && markerFrame->focused &&
             !markerFrame->mapVisible && markerFrame->minimapVisible && markerFrame->playerScene>0 &&
-            !GameCaptureTarget::Read();
+            !GameCaptureTarget::Read() && !DirectionHud::Vision::SceneRegion(clientSize).empty() &&
+            markerFrame->clientRect.right==clientSize.width && markerFrame->clientRect.bottom==clientSize.height;
         const auto cameraInput=anchorMouse.Update(anchorGameplay,markerFrame?markerFrame->playerScene:0,
             markerFrame && !markerFrame->direction.itemId.empty() && markerFrame->direction.target.match==MarkerElevation::Match::Near);
         if (!anchorGameplay || markerFrame->direction.itemId.empty()) {
@@ -613,6 +621,7 @@ int ImGuiOverWindows::start()
             captureLate=false;
         }
         auto anchorPixels=cameraInput ? app.ReadCapturedFrame() : nullptr;
+        if (anchorPixels && anchorPixels->image.size()!=clientSize) anchorPixels.reset();
         const auto readAt=std::chrono::steady_clock::now();
         const bool useIndependent=anchorGameplay && anchorPixels && markerFrame->direction.visualWorld &&
             !markerFrame->minimapReadout.active && markerFrame->minimapMotion.reliable &&
@@ -620,7 +629,6 @@ int ImGuiOverWindows::start()
             markerFrame->geometryRevision==GameCaptureTarget::Revision() &&
             anchorPixels->geometryRevision==markerFrame->geometryRevision &&
             anchorPixels->image.cols==markerFrame->clientRect.right && anchorPixels->image.rows==markerFrame->clientRect.bottom &&
-            !DirectionHud::Vision::WindowRegion(anchorPixels->image.size()).empty() &&
             !markerFrame->minimapRoutes.empty() &&
             markerFrame->minimapRoutes.front().profileId==DrawItemBase::MarkerProfile() &&
             RoutePlanningService::DrawingVisibility().Allows(markerFrame->minimapRoutes.front(),true) &&

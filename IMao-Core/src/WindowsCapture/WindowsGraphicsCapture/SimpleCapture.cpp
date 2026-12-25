@@ -2,7 +2,7 @@
 #include "..\..\Coordinate\HudLayout.h"
 #include "SimpleCapture.h"
 #include "../../Runtime/FrameStorageAccounting.h"
-#include "../../Runtime/VisualPitch.h"
+#include "../../Runtime/AnchorCapture.h"
 #include "..\..\Runtime\StructuredLogger.h"
 #include "..\..\Runtime\OverlayPacing.h"
 #include <iostream>
@@ -593,16 +593,11 @@ bool SimpleCapture::EnsureRoiStaging(ID3D11Texture2D* source)
 
     std::vector<RoiSlot> slots;
     UINT widest = 0, totalRows = 0;
-    const auto regions = hud::CaptureRegions(layout);
-    cv::Rect scenery;
-    // The outer motion grid spans the client. Use one copy covering the HUD
-    // and scene together. The normal HUD-only path is unchanged.
-    if (haveClientGeometry && DirectionHud::Vision::requested.load(std::memory_order_relaxed) &&
-        !DirectionHud::Vision::WindowRegion({clientWidth,clientHeight}).empty())
-        scenery = {0,0,clientWidth,clientHeight};
-    for (size_t i=0; i<(scenery.empty() ? regions.size() : 1); ++i)
+    const auto regions = DirectionHud::Vision::TrackingRegions(layout,
+        haveClientGeometry && DirectionHud::Vision::requested.load(std::memory_order_relaxed));
+    for (const auto& box : regions)
     {
-        const auto& box = scenery.empty() ? regions[i] : scenery;
+        if (box.empty()) continue;
         const LONG left = originX + box.x;
         const LONG top = originY + box.y;
         const LONG right = left + box.width;

@@ -44,7 +44,9 @@ public:
         return crop;
     }
 
-    cv::Mat operator()(cv::Rect region) const {
+    // During an ROI change a frame may still contain just the previous HUD
+    // tiles. A camera tracker needs real pixels throughout the requested view.
+    cv::Mat DirectView(cv::Rect region) const {
         if (empty() || region.empty() || (region & cv::Rect(0, 0, cols, rows)) != region) return {};
         if (boxes_.empty()) return storage_(region);
         int offset = 0;
@@ -52,10 +54,17 @@ public:
             if ((region & box) == region) return Tile(offset, box)(region - box.tl());
             offset += box.area();
         }
+        return {};
+    }
+
+    cv::Mat operator()(cv::Rect region) const {
+        auto direct = DirectView(region);
+        if (!direct.empty() || boxes_.empty()) return direct;
+        if (region.empty() || (region & cv::Rect(0, 0, cols, rows)) != region) return {};
         // A transition or diagnostic may span multiple boxes. Preserve the
         // legacy black gaps, allocating only the rectangle requested.
         cv::Mat result = cv::Mat::zeros(region.size(), storage_.type());
-        offset = 0;
+        int offset = 0;
         for (auto box : boxes_) {
             const auto overlap = region & box;
             if (!overlap.empty()) Tile(offset, box)(overlap - box.tl()).copyTo(result(overlap - region.tl()));
