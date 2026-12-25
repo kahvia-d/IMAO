@@ -1,11 +1,9 @@
 #include "DrawDirection.h"
 #include "DirectionGlyph.h"
 #include "../../Coordinate/CameraHeading.h"
-#ifdef IMAO_SPATIAL_PREVIEW
 #include "../../Runtime/StructuredLogger.h"
 #include "../../Runtime/VisualPitch.h"
 #include "../../Runtime/AnchorReadout.h"
-#endif
 #include "../../Runtime/RoutePlanningService.h"
 #include "../Items/DrawItemBase.h"
 #include "../UiTextFont.h"
@@ -49,15 +47,13 @@ struct ImGuiPainter {
 
 bool Indicator::Draw(const OverlayFrame& frame, const CapturedFrame& capture, const OverlayScreenTransform& motion,
                      std::optional<CameraView> camera, const std::optional<NavigationHeight::Fix>& player,
-                     AnchorDrawTrace* trace) {
+                     Mode mode, AnchorDrawTrace& trace) {
     const auto now=Clock::now();
-#ifdef IMAO_SPATIAL_PREVIEW
-    trace->reason=AnchorDrawTrace::InvalidRoute;
-    trace->at=now;
-    trace->frame=capture.frameId;
-    trace->sourceFrame=frame.frameId;
-#endif
-    if (frame.direction.itemId.empty() || !frame.focused || frame.mapVisible || !frame.minimapVisible ||
+    trace.reason=AnchorDrawTrace::InvalidRoute;
+    trace.at=now;
+    trace.frame=capture.frameId;
+    trace.sourceFrame=frame.frameId;
+    if (mode==Mode::Off || frame.direction.itemId.empty() || !frame.focused || frame.mapVisible || !frame.minimapVisible ||
         frame.minimapRoutes.empty() || !frame.minimapMotion.reliable || !capture.frameId ||
         capture.capturedAt>now || now-capture.capturedAt>=capture.maximumAge ||
         capture.image.cols!=frame.clientRect.right || capture.image.rows!=frame.clientRect.bottom) return false;
@@ -73,27 +69,22 @@ bool Indicator::Draw(const OverlayFrame& frame, const CapturedFrame& capture, co
 
     const auto& direction=frame.direction;
     const auto identity=route.profileId+"|"+route.routePlanId+"|"+direction.itemId;
-    if (frame.minimapMotion.generation!=generation || capture.geometryRevision!=geometry ||
-        sceneId!=frame.playerScene || target!=identity || now-drawnAt>std::chrono::milliseconds(400)) {
-        generation=frame.minimapMotion.generation;
-        geometry=capture.geometryRevision;
-        sceneId=frame.playerScene;
+    if (!routeTrack.Continues(identity,frame.minimapMotion.generation,capture.geometryRevision,
+                              frame.playerScene,now)) {
         guard={};
         movement={};
         heading.reset();
         lastAnchor.reset();
         cameraFrame=0;
-        drawnAt={};
+        anchorAt=arrowAt={};
     }
     if (cameraFrame!=capture.frameId) {
         cameraFrame=capture.frameId;
         const auto ring=capture.image(hud::MapBox(capture.image.size(),hud::kMinimap));
         if (auto observed=CameraHeading(ring)) {
             heading=observed;
-#ifdef IMAO_SPATIAL_PREVIEW
             if (camera)
                 heading=Vision::RefineHeading(ring,*observed);
-#endif
             cameraAt=capture.capturedAt;
         }
     }
@@ -101,14 +92,22 @@ bool Indicator::Draw(const OverlayFrame& frame, const CapturedFrame& capture, co
     const auto point=motion.Apply(route.routePointsScreenCoord[1]);
     const auto center=frame.minimapMotion.screenCenter;
     const double east=(point.x-center.x)/pixelsPerMeter, south=(point.y-center.y)/pixelsPerMeter;
+    AnchorHeading direct;
+    if (heading) direct={cameraAt,cameraAt,*heading};
+    const auto bearing=ProjectionHeading(camera ? camera->bearing : AnchorHeading{},direct,now);
+    const bool usable=bearing.Fresh(now);
+    const bool project=UsesAnchor(mode);
     auto spatialPlayer=player;
-#ifdef IMAO_SPATIAL_PREVIEW
     // Keep the OCR continuity check warm while the camera is seeking a new view.
-    {
-        const auto checked=guard.Update(player,now,camera);
+    if (project) {
+        // Optical motion in a propagated angle is already included. Use
+        // the exposure time to avoid applying the same yaw increment twice.
+        if (camera) camera->adjustment = camera->adjustment.ForHeading(bearing.at);
+        const auto checked=guard.Update(player,now,camera,
+            usable && bearing.at==bearing.observed ? std::optional<double>(bearing.angle) : std::nullopt);
         spatialPlayer=movement.Update(player,checked,capture.capturedAt,now,east,south,
-            frame.Fresh(now) && !frame.minimapReadout.active);
-        trace->bridgeMiss=player && !checked && !spatialPlayer &&
+            frame.Fresh(now) && !frame.minimapReadout.active && !guard.ForwardOnly(checked));
+        trace.bridgeMiss=player && !checked && !spatialPlayer &&
             now-player->at>std::chrono::milliseconds(200) && now-player->at<=std::chrono::milliseconds(400);
         if (spatialPlayer && player && spatialPlayer->at==player->at) {
             // These two estimates cover the same motion. Apply only one.
@@ -116,87 +115,96 @@ bool Indicator::Draw(const OverlayFrame& frame, const CapturedFrame& capture, co
                 if (checked && checked->at==player->at) spatialPlayer=checked;
                 else camera->adjustment={};
             }
-            trace->dx=spatialPlayer->x-player->x;
-            trace->dy=spatialPlayer->y-player->y;
+            trace.dx=spatialPlayer->x-player->x;
+            trace.dy=spatialPlayer->y-player->y;
             if(camera && camera->adjustment.Applies(player->at,now)){
-                trace->dx+=camera->adjustment.east;
-                trace->dy+=camera->adjustment.south;
+                trace.dx+=camera->adjustment.east;
+                trace.dy+=camera->adjustment.south;
             }
-            trace->compensated=!checked || trace->dx!=0 || trace->dy!=0;
+            trace.compensated=!checked || trace.dx!=0 || trace.dy!=0;
         }
     }
-#endif
     const auto z=player && player->Fresh(now) ? std::optional<int>(player->z) : std::nullopt;
     const auto layout=Place(capture.image.cols,capture.image.rows);
     ImGuiPainter painter{ImGui::GetBackgroundDrawList()};
-    const double dt=std::chrono::duration<double>(now-drawnAt).count();
-    if (camera && heading && frame.Fresh(now) && now-cameraAt<=std::chrono::milliseconds(100)) {
-        auto anchor=ProjectWorldAnchor(capture.image.cols,capture.image.rows,*heading,*camera,
-                                       direction.itemId,direction.target,spatialPlayer,now);
+    const double dt=std::chrono::duration<double>(now-anchorAt).count();
+    bool visible=false;
+    if (project && camera && usable && frame.Fresh(now)) {
+        auto anchor=ProjectWorldAnchor(capture.image.cols,capture.image.rows,bearing.angle,*camera,
+                                       direction.itemId,direction.target,spatialPlayer,now,player);
         if (anchor) {
             // Damp small OCR and heading fluctuations without dragging across
             // the screen on a target switch or a fast turn.
             cv::Point2d pos(anchor->x,anchor->y);
-#ifdef IMAO_SPATIAL_PREVIEW
             // Predict before damping, using each camera sample once. The raw
             // projection above must already be visible and in front of us.
             if (!lastAnchor || dt>=.09) { lead={}; horizontal={}; }
-            const double x=lead.Update(pos.x,cameraAt,now,capture.image.cols/2560.);
-            trace->reason=AnchorDrawTrace::Visible;
-            trace->used=spatialPlayer->at;
-            trace->headingAt=cameraAt;
-            trace->heading=*heading;
-            trace->pitch=camera->pitch;
-            trace->travel=camera->travel;
-            trace->rawX=pos.x;
-            trace->rawY=pos.y;
-            trace->leadX=x;
+            const double x=lead.Update(pos.x,bearing.at,now,capture.image.cols/2560.);
+            trace.reason=AnchorDrawTrace::Visible;
+            trace.used=spatialPlayer->at;
+            trace.headingAt=bearing.observed;
+            trace.heading=bearing.angle;
+            trace.propagated=bearing.at!=bearing.observed;
+            trace.resolved=bearing.resolved;
+            trace.pitch=camera->pitch;
+            trace.travel=camera->travel;
+            trace.rawX=pos.x;
+            trace.rawY=pos.y;
+            trace.leadX=x;
             pos.x=std::clamp(x,54.*layout.scale,capture.image.cols-54.*layout.scale);
-#endif
-            if (lastAnchor && target==identity && dt>0 && dt<.12) {
+            if (lastAnchor && dt>0 && dt<.12) {
                 const double delta=cv::norm(pos-*lastAnchor)/layout.scale;
                 if (delta<64) {
                     const double weight=1.-std::exp(-dt*(18.+delta));
                     pos.y=lastAnchor->y+(pos.y-lastAnchor->y)*weight;
                 }
             }
-#ifdef IMAO_SPATIAL_PREVIEW
             pos.x=horizontal.Update(pos.x,now,capture.image.cols/2560.);
-            trace->finalX=pos.x;
-            trace->finalY=pos.y;
-#endif
+            trace.finalX=pos.x;
+            trace.finalY=pos.y;
             anchor->x=pos.x;
             anchor->y=pos.y;
             lastAnchor=pos;
-            target=identity;
-            drawnAt=now;
+            anchorAt=now;
             PaintAnchor(painter,*anchor,layout.scale);
-            return true;
+            visible=true;
         }
     }
-#ifdef IMAO_SPATIAL_PREVIEW
-    trace->reason=!camera ? AnchorDrawTrace::Camera :
-        !heading || now-cameraAt>std::chrono::milliseconds(100) ? AnchorDrawTrace::Heading :
-        !frame.Fresh(now) ? AnchorDrawTrace::Frame : !player ? AnchorDrawTrace::Missing :
-        !spatialPlayer ? AnchorDrawTrace::Expired : AnchorDrawTrace::Projection;
-    if (lastAnchor) {
-        const char* reason=!camera ? "camera" : !heading || now-cameraAt>std::chrono::milliseconds(100) ?
-            "heading" : !frame.Fresh(now) ? "frame" : !player ? "no-ocr" :
-            !spatialPlayer ? "position-guard" : "projection";
-        const auto age=[&](auto at){return std::chrono::duration_cast<std::chrono::milliseconds>(now-at).count();};
-        StructuredLogger::Record("info","anchor-preview","fallback",
-            std::string("reason=")+reason+" captureMs="+std::to_string(age(capture.capturedAt))+
-            " headingMs="+std::to_string(age(cameraAt))+" ocrMs="+std::to_string(player ? age(player->at) : -1));
+    if (project && !visible) {
+        trace.reason=!camera ? AnchorDrawTrace::Camera :
+            !usable ? AnchorDrawTrace::Heading :
+            !frame.Fresh(now) ? AnchorDrawTrace::Frame : !player ? AnchorDrawTrace::Missing :
+            !spatialPlayer ? AnchorDrawTrace::Expired : AnchorDrawTrace::Projection;
+        if (lastAnchor) {
+            const char* reason=!camera ? "camera" : !usable ?
+                "heading" : !frame.Fresh(now) ? "frame" : !player ? "no-ocr" :
+                !spatialPlayer ? "position-guard" : "projection";
+            const auto age=[&](auto at){return std::chrono::duration_cast<std::chrono::milliseconds>(now-at).count();};
+            StructuredLogger::Record("info","anchor-preview","fallback",
+                std::string("reason=")+reason+" captureMs="+std::to_string(age(capture.capturedAt))+
+                " headingMs="+std::to_string(age(cameraAt))+" ocrMs="+std::to_string(player ? age(player->at) : -1)+
+                " fanAgeMs="+std::to_string(camera && camera->bearing.observed!=Clock::time_point{} ?
+                                           age(camera->bearing.observed) : -1));
+        }
+        lastAnchor.reset();
     }
-#endif
-    auto cue=Resolve(east,south,heading,direction.target,z);
-    if (!cue) { lastAnchor.reset(); return false; }
-    if (!lastAnchor && target==identity) *cue=Ease(previous,*cue,dt);
-    lastAnchor.reset();
-    target=identity;
-    drawnAt=now;
+    if (!ShowArrow(mode,visible)) {
+        arrowAt={};
+        return visible;
+    }
+    // If the fan was contradicted by coherent motion, do not point the
+    // fallback arrow in that same rejected direction.
+    auto cueHeading=heading;
+    if (camera && (camera->bearing.conflict || (!heading && usable)))
+        cueHeading=usable ? std::optional<double>(bearing.angle) : std::nullopt;
+    auto cue=Resolve(east,south,cueHeading,direction.target,z);
+    if (!cue) { arrowAt={}; return visible; }
+    // In Both mode the arrow keeps its own smoothing clock across projection gaps.
+    if (arrowAt!=Clock::time_point{})
+        *cue=Ease(previous,*cue,std::chrono::duration<double>(now-arrowAt).count());
+    arrowAt=now;
     previous=*cue;
     Paint(painter,layout,*cue);
-    return false;
+    return visible;
 }
 }

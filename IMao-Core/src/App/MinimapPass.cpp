@@ -1,10 +1,9 @@
 #include "../Runtime/UiLanguage.h"
 #include "MinimapPass.h"
 #include "../Runtime/PositionDisplayPolicy.h"
-#ifdef IMAO_SPATIAL_PREVIEW
 #include "../Coordinate/IdentifyWorldCoordinates/AnchorOcr.h"
-#endif
 #include "../Runtime/RuntimeStatus.h"
+#include "../Runtime/DirectionMode.h"
 #include "../Runtime/MinimapCoordinateLayout.h"
 #include "../Coordinate/locationCalculator/ScreenCoordinate.h"
 #include "../Coordinate/locationCalculator/RelativeCoordinates.h"
@@ -47,12 +46,12 @@ bool App::MinimapPass::Run() {
     const bool needsReadout = app.coordinateHandoff.NeedsReadout(now);
     if (app.coordinateHandoff.ReadoutActive() || needsReadout) {
         SubmitReadout(needsReadout);
-    } else if (app.lastCoordinateVisible && HasDisplayLock() && !app.localizationServiceOnly) {
+    } else if (app.lastCoordinateVisible && HasDisplayLock() && !app.localizationServiceOnly &&
+               DirectionHud::CurrentMode()!=DirectionHud::Mode::Off) {
         // During visual tracking there may be no regular coordinate readouts.
         const auto frame = app.ReadOverlayFrame();
         if (frame && frame->minimapVisible && frame->focused && frame->playerScene == app.playerCurrentSceneId &&
             frame->direction.target.Usable()) {
-#ifdef IMAO_SPATIAL_PREVIEW
             // The fast reader owns only the display path. Recovery and
             // readout takeover above always retain their normal priority.
             const bool independent = frame->direction.visualWorld && frame->Fresh(now) &&
@@ -60,7 +59,6 @@ bool App::MinimapPass::Run() {
                 frame->geometryRevision == app.snapshotGeometryRevision &&
                 DirectionHud::anchorReadoutSession.load(std::memory_order_relaxed)==app.coordinateSessionId;
             if (!independent)
-#endif
                 SubmitReadout(false, true);
         }
     }

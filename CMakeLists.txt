@@ -42,18 +42,9 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 SET(OPENCV_DIR "" CACHE PATH "Directory containing OpenCVConfig.cmake")
 option(IMAO_ENABLE_DIAGNOSTICS "Write bounded runtime screenshots and event logs for map matching diagnostics" OFF)
 option(IMAO_GENERATE_LINK_MAP "Write a link map for native crash offset diagnosis" OFF)
-option(IMAO_SPATIAL_PREVIEW "Enable the local mouse-calibrated navigation anchor experiment" OFF)
-if(IMAO_SPATIAL_PREVIEW)
-    set_property(SOURCE IMao-Core/src/ImguiDraw/ImGuiOverWindows.cpp
-        IMao-Core/src/App/MinimapPass.cpp
-        IMao-Core/src/Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.cpp
-        IMao-Core/tests/CoordinateRuntimeTests.cpp
-        IMao-Core/src/CoreHost/CoreHostMain.cpp
-        IMao-Core/src/ImguiDraw/Routes/DrawDirection.cpp IMao-Core/src/App/App.cpp
-        IMao-Core/src/WindowsCapture/WindowsGraphicsCapture/SimpleCapture.cpp
-        IMao-Core/src/Runtime/MarkerElevation.cpp IMao-Core/tests/DirectionTests.cpp APPEND PROPERTY
-        COMPILE_DEFINITIONS IMAO_SPATIAL_PREVIEW=1)
-endif()
+# Keep the existing spatial regression suites active in regular builds.
+set_property(SOURCE IMao-Core/tests/CoordinateRuntimeTests.cpp IMao-Core/tests/DirectionTests.cpp
+    APPEND PROPERTY COMPILE_DEFINITIONS IMAO_SPATIAL_PREVIEW=1)
 
 macro(safe_set_static_flag)
     foreach(flag_var
@@ -489,39 +480,43 @@ target_link_libraries(IMaoDirectionTests PRIVATE ${DEPS} bcrypt.lib user32.lib)
 set_target_properties(IMaoDirectionTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
 add_test(NAME IMaoDirectionTests COMMAND IMaoDirectionTests)
 
-if(IMAO_SPATIAL_PREVIEW)
-    # The local CPU-only opencv_world omits video. Build its matching LK
-    # implementation into the preview without replacing the shared runtime.
-    set(anchor_video "${CMAKE_SOURCE_DIR}/third_party/src/opencv-${OpenCV_VERSION}/modules/video")
-    set(anchor_gen "${CMAKE_CURRENT_BINARY_DIR}/anchor-cpu")
-    file(MAKE_DIRECTORY "${anchor_gen}")
-    file(CONFIGURE OUTPUT "${anchor_gen}/opencl_kernels_video.hpp" CONTENT
-        "#include <opencv2/core/opencl/ocl_defs.hpp>\n#ifdef HAVE_OPENCL\n#error Anchor preview needs the CPU-only OpenCV build\n#endif\n")
-    add_library(IMaoAnchorLK STATIC "${anchor_video}/src/lkpyramid.cpp")
-    target_compile_definitions(IMaoAnchorLK PRIVATE __OPENCV_BUILD NOMINMAX)
-    target_include_directories(IMaoAnchorLK PRIVATE "${anchor_gen}" "${anchor_video}/include")
-    add_library(IMaoAnchorVision STATIC IMao-Core/tools/MouseCamera/VisualPitch.cpp
-        IMao-Core/tools/MouseCamera/PanTracker.cpp
-        IMao-Core/tools/MouseCamera/WindowTracker.cpp)
-    target_include_directories(IMaoAnchorVision PRIVATE "${anchor_video}/include" IMao-Core/src)
-    target_compile_definitions(IMaoAnchorVision PRIVATE NOMINMAX)
-    target_link_libraries(IMaoAnchorVision PRIVATE IMaoAnchorLK ${OpenCV_LIBS})
-    target_link_libraries(${DEMO_NAME} PRIVATE IMaoAnchorVision)
-    add_executable(IMaoVisualPitchTests IMao-Core/tests/VisualPitchTests.cpp)
-    target_compile_definitions(IMaoVisualPitchTests PRIVATE NOMINMAX)
-    target_include_directories(IMaoVisualPitchTests PRIVATE IMao-Core/src)
-    target_link_libraries(IMaoVisualPitchTests PRIVATE IMaoAnchorVision ${OpenCV_LIBS})
-    add_test(NAME IMaoVisualPitchTests COMMAND IMaoVisualPitchTests)
-    add_executable(IMaoWindowTrackerTests IMao-Core/tests/WindowTrackerTests.cpp)
-    target_compile_definitions(IMaoWindowTrackerTests PRIVATE NOMINMAX)
-    target_include_directories(IMaoWindowTrackerTests PRIVATE IMao-Core/src)
-    target_link_libraries(IMaoWindowTrackerTests PRIVATE IMaoAnchorVision ${OpenCV_LIBS})
-    add_test(NAME IMaoWindowTrackerTests COMMAND IMaoWindowTrackerTests)
-    add_executable(IMaoWindowReplay EXCLUDE_FROM_ALL tools/SpatialPoseLab/field/replay.cpp)
-    target_compile_definitions(IMaoWindowReplay PRIVATE NOMINMAX)
-    target_include_directories(IMaoWindowReplay PRIVATE IMao-Core/src)
-    target_link_libraries(IMaoWindowReplay PRIVATE IMaoAnchorVision ${OpenCV_LIBS})
-endif()
+# The local CPU-only opencv_world omits video. Build its matching LK
+# implementation into the host without replacing the shared runtime.
+set(anchor_video "${CMAKE_SOURCE_DIR}/third_party/src/opencv-${OpenCV_VERSION}/modules/video")
+set(anchor_gen "${CMAKE_CURRENT_BINARY_DIR}/anchor-cpu")
+file(MAKE_DIRECTORY "${anchor_gen}")
+file(CONFIGURE OUTPUT "${anchor_gen}/opencl_kernels_video.hpp" CONTENT
+    "#include <opencv2/core/opencl/ocl_defs.hpp>\n#ifdef HAVE_OPENCL\n#error Anchor tracking needs the CPU-only OpenCV build\n#endif\n")
+add_library(IMaoAnchorLK STATIC "${anchor_video}/src/lkpyramid.cpp")
+target_compile_definitions(IMaoAnchorLK PRIVATE __OPENCV_BUILD NOMINMAX)
+target_include_directories(IMaoAnchorLK PRIVATE "${anchor_gen}" "${anchor_video}/include")
+add_library(IMaoAnchorVision STATIC IMao-Core/tools/MouseCamera/VisualPitch.cpp
+    IMao-Core/tools/MouseCamera/PanTracker.cpp
+    IMao-Core/tools/MouseCamera/WindowTracker.cpp
+    IMao-Core/tools/MouseCamera/SceneMotion.cpp)
+target_include_directories(IMaoAnchorVision PRIVATE "${anchor_video}/include" IMao-Core/src)
+target_compile_definitions(IMaoAnchorVision PRIVATE NOMINMAX)
+target_link_libraries(IMaoAnchorVision PRIVATE IMaoAnchorLK ${OpenCV_LIBS})
+target_link_libraries(${DEMO_NAME} PRIVATE IMaoAnchorVision)
+add_executable(IMaoVisualPitchTests IMao-Core/tests/VisualPitchTests.cpp)
+target_compile_definitions(IMaoVisualPitchTests PRIVATE NOMINMAX)
+target_include_directories(IMaoVisualPitchTests PRIVATE IMao-Core/src)
+target_link_libraries(IMaoVisualPitchTests PRIVATE IMaoAnchorVision ${OpenCV_LIBS})
+add_test(NAME IMaoVisualPitchTests COMMAND IMaoVisualPitchTests)
+add_executable(IMaoWindowTrackerTests IMao-Core/tests/WindowTrackerTests.cpp)
+target_compile_definitions(IMaoWindowTrackerTests PRIVATE NOMINMAX)
+target_include_directories(IMaoWindowTrackerTests PRIVATE IMao-Core/src)
+target_link_libraries(IMaoWindowTrackerTests PRIVATE IMaoAnchorVision ${OpenCV_LIBS})
+add_test(NAME IMaoWindowTrackerTests COMMAND IMaoWindowTrackerTests)
+add_executable(IMaoWindowReplay EXCLUDE_FROM_ALL tools/SpatialPoseLab/field/replay.cpp)
+target_compile_definitions(IMaoWindowReplay PRIVATE NOMINMAX)
+target_include_directories(IMaoWindowReplay PRIVATE IMao-Core/src)
+target_link_libraries(IMaoWindowReplay PRIVATE IMaoAnchorVision ${OpenCV_LIBS})
+add_executable(IMaoSceneReplay EXCLUDE_FROM_ALL tools/SpatialPoseLab/latency/scene_replay.cpp
+    IMao-Core/src/Coordinate/CameraHeading.cpp)
+target_compile_definitions(IMaoSceneReplay PRIVATE NOMINMAX)
+target_include_directories(IMaoSceneReplay PRIVATE IMao-Core/src)
+target_link_libraries(IMaoSceneReplay PRIVATE IMaoAnchorVision ${OpenCV_LIBS})
 
 add_executable(IMaoMarkerIdentityIndexTests IMao-Core/tests/MarkerIdentityIndexTests.cpp)
 set_target_properties(IMaoMarkerIdentityIndexTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)

@@ -88,6 +88,13 @@
 | [2026-12-22-wuwa-4.0-buffalo.md](plans/2026-12-22-wuwa-4.0-buffalo.md) | 鸣潮 4.0 新联邦·布法罗山脉接入计划，含库街区差异、分层与验收 |
 | [2026-12-24-spatial-anchor-handoff.md](plans/2026-12-24-spatial-anchor-handoff.md) | 空间锚点与高度导航交接，含镜头校准、实机录像、OCR 提频对照和测试版续接 |
 | [2026-12-25-spatial-window.md](plans/2026-12-25-spatial-window.md) | 空间锚点跨区域回放、无预建地图的相机估计、预览版验证和复算方法 |
+| [2026-12-25-spatial-general.md](plans/2026-12-25-spatial-general.md) | 无机甲仪表的相机估计、徒步冷启动、直飞歧义及五段录像对照 |
+| [2026-12-25-spatial-iterations.md](plans/2026-12-25-spatial-iterations.md) | 连续估焦、帧间朝向补偿、轨道与升降对照、六段录像的显示稳定性 |
+| [2026-12-25-spatial-angles.md](plans/2026-12-25-spatial-angles.md) | 陡角转镜、垂直升降与横移视差校正，含 80 个追加标注、六段动态对照与复算入口 |
+| [2026-12-25-spatial-online.md](plans/2026-12-25-spatial-online.md) | 从原始录像单遍估计相机姿态，比较急俯补偿、动态景深、相机跟随距离和并行耗时 |
+| [2026-12-25-spatial-latency.md](plans/2026-12-25-spatial-latency.md) | 相机姿态失效后的延后确认、异步回放、缺帧实验和 30 Hz 显示期限核验 |
+| [2026-12-25-spatial-preview.md](plans/2026-12-25-spatial-preview.md) | 无机甲仪表的原生预览、诊断字段、实测边界和回放复算 |
+| [2026-12-25-spatial-field.md](plans/2026-12-25-spatial-field.md) | 今州与梦州跨区回放、停镜漂移、导航提示模式与本地录像存档 |
 | [AutoRoutePlanningTests_20260908.md](plans/AutoRoutePlanningTests_20260908.md) | 自动路线规划测试命令 |
 | [CloudWutheringAdaptationPlan_20261103.md](plans/CloudWutheringAdaptationPlan_20261103.md) | 云鸣潮网页版适配实现计划与实现记录 |
 | [CoordinateHandoffStability_20261016_zh-Hans.md](plans/CoordinateHandoffStability_20261016_zh-Hans.md) | 实机交接稳定与绘制配准恢复 |

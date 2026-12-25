@@ -30,12 +30,11 @@
 #include "../Diagnostics/ReproCapture.h"
 #include "../Runtime/FrameStorageTrace.h"
 #include "../Runtime/RuntimeStatus.h"
+#include "../Runtime/DirectionMode.h"
 #include "../Runtime/FramePacer.h"
 #include "../Runtime/OverlayPacing.h"
-#ifdef IMAO_SPATIAL_PREVIEW
 #include "../Runtime/VisualPitch.h"
 #include "../Runtime/MarkerElevation.h"
-#endif
 #include "../Runtime/RoutePlanningService.h"
 #include "../Runtime/RuntimeHotkeys.h"
 #include "../Runtime/IsolationSwitches.h"
@@ -379,12 +378,10 @@ void App::Thread_Capture() {
                     : OverlayPacing::CaptureScenario::Idle);
             const auto pacing = LocalizationPacing();
             auto baseCapturePeriod = OverlayPacing::ResolveBaseCapturePeriod(pacing, scenario, captureRect.bottom);
-#ifdef IMAO_SPATIAL_PREVIEW
             if ((scenario==OverlayPacing::CaptureScenario::MinimapVisual ||
                  scenario==OverlayPacing::CaptureScenario::MinimapReadout) &&
                 DirectionHud::Vision::requested.load(std::memory_order_relaxed))
                 baseCapturePeriod=std::min(baseCapturePeriod,std::chrono::microseconds(33333));
-#endif
             auto capture = graphicsCapture ? graphicsCapture->Getcapture() : nullptr;
             const bool sourcePaced = capture && capture->SetMinUpdateInterval(baseCapturePeriod);
             const auto capturePeriod = baseCapturePeriod +
@@ -2396,21 +2393,20 @@ void App::PublishOverlayFrame(const CapturedFrame& requestedCapture, const MapVi
             segment.profileId = plan.profileId;
             segment.routePlanId = plan.id;
             segment.orderRevision=routeView.orderRevision;
-            if (onMini && segment.emphasized && !onMap) {
+            if (onMini && segment.emphasized && !onMap && DirectionHud::CurrentMode()!=DirectionHud::Mode::Off) {
                 frame.direction.itemId = stop.itemId;
                 frame.direction.target = stop.elevation;
                 if (stop.elevation.Usable() && lastCoordinateVisible) {
                     const auto player = ImgMapToWorldCoordinate(lastPlayerImgMapCoordinate, plan.sceneId);
                     frame.direction.player = navigationHeight.Read(plan.sceneId, coordinateUiGeneration,
                         NavigationHeight::Clock::now(), player.x, player.y);
-#ifdef IMAO_SPATIAL_PREVIEW
                     const auto now = NavigationHeight::Clock::now();
-                    if (!coordinateHandoff.NeedsReadout(now) && frame.minimapMotion.reliable &&
+                    if (DirectionHud::UsesAnchor(DirectionHud::CurrentMode()) &&
+                        !coordinateHandoff.NeedsReadout(now) && frame.minimapMotion.reliable &&
                         HasDisplayPosition(playerLocationLock.valid, playerLocationLock.sceneId, plan.sceneId,
                             playerLocationLock.generation, coordinateUiGeneration, playerLocationLock.confirmedAt, now) &&
                         LookupAnchorPosition(stop.itemId, stop.elevation))
                         frame.direction.visualWorld = ImgMapToWorldCoordinate(playerLocationLock.mapCoordinate, plan.sceneId);
-#endif
                 }
             }
             (onMap ? frame.mapRoutes : frame.minimapRoutes).push_back(std::move(segment));

@@ -97,12 +97,14 @@ int main(int argc, char** argv) {
         std::optional<DirectionHud::CameraView> camera;
         if (o.view)
             camera = DirectionHud::CameraView{
-                o.view->pitch, 0, o.horizontalFov, o.eastSpeed, o.southSpeed, o.rightOffset, o.adjustment};
+                o.view->pitch, 0, o.horizontalFov, o.eastSpeed, o.southSpeed, o.rightOffset, o.adjustment, o.pivot};
         auto accepted = guard.Update(player, at, camera);
         bool eligible = accepted && accepted->at == measured;
         auto cost = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
         auto v = w.fit.value_or(WindowFit{});
         auto p = pos.value_or(Location{});
+        const auto offset = pos ? o.adjustment.Resolve(o.pivot, p[0], p[1], measured, at)
+                                : DirectionHud::AnchorOffset{};
         out << i << "," << p[0] << "," << p[1] << "," << p[2] << ","
             << std::chrono::duration<double>(at - measured).count() << "," << hd << "," << int(o.source) << ","
             << o.horizontalFov << "," << o.rightOffset << "," << w.instrument.boost << ","
@@ -111,8 +113,8 @@ int main(int argc, char** argv) {
             << v.correction[2] << "," << v.residual << "," << int(v.aligned) << "," << cost << "," << w.tilt
             << "," << w.turn << "," << w.angle << "," << w.spread << "," << w.inliers << "," << w.slope << ","
             << w.speed << "," << w.mismatch << "," << (o.view ? o.view->pitch : -999) << ","
-            << w.tracked.adjustment.east << "," << w.tracked.adjustment.south << "," << w.tracked.adjustment.up
-            << "," << w.tracked.adjustment.yaw << "," << w.tracked.eastSpeed << "," << w.tracked.southSpeed
+            << offset.east << "," << offset.south << "," << offset.up
+            << "," << offset.yaw << "," << w.tracked.eastSpeed << "," << w.tracked.southSpeed
             << "," << int(eligible) << "\n";
         hd = -1;
     }

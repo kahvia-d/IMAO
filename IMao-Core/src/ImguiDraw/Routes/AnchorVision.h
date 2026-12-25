@@ -5,7 +5,7 @@
 #include "../../Runtime/StructuredLogger.h"
 #include "../../Runtime/WindowTracker.h"
 #include <opencv2/imgproc.hpp>
-#include "../../Coordinate/CameraHeading.h"
+#include "../../Runtime/AnchorHeading.h"
 #include "../../Coordinate/HudLayout.h"
 
 namespace DirectionHud {
@@ -28,33 +28,26 @@ class AnchorVision {
         double mouse;
         double cost;
         std::uint64_t frameId;
+        Vision::SceneStats stats;
     };
     Result Compute(Request request) {
         const auto begin=Clock::now();
         if (workerEpoch!=request.epoch) {
             tracker.Clear();
-            lastHeading={};
             workerEpoch=request.epoch;
         }
         const auto at=request.frame->capturedAt;
         const auto frameId=request.frame->frameId;
         const auto& image=request.frame->image;
-        const auto roi=image(Vision::WindowRegion(image.size()));
-        cv::Mat gray,pixels;
-        cv::cvtColor(roi,gray,cv::COLOR_BGR2GRAY);
-        cv::resize(gray,pixels,{890,384},0,0,cv::INTER_AREA);
-        std::optional<double> heading;
-        if(lastHeading==Clock::time_point{} || at-lastHeading>=std::chrono::milliseconds(82)) {
-            const auto ring=image(hud::MapBox(image.size(),hud::kMinimap));
-            heading=CameraHeading(ring);
-            if(heading) {
-                heading=Vision::RefineHeading(ring,*heading);
-                lastHeading=at;
-            }
-        }
+        cv::Mat gray,pixels,wide;
+        cv::cvtColor(image.Full(),gray,cv::COLOR_BGR2GRAY);
+        cv::resize(gray(Vision::WindowRegion(gray.size())),pixels,{890,384},0,0,cv::INTER_AREA);
+        cv::resize(gray,wide,{960,540},0,0,cv::INTER_AREA);
+        const auto fan=Vision::ReadFan(image(hud::MapBox(image.size(),hud::kMinimap)));
         request.frame.reset();
-        auto r=tracker.Push(pixels,at,heading,request.position,request.positionAt,request.seed).tracked;
-        return {r,at,request.mouse,std::chrono::duration<double,std::milli>(Clock::now()-begin).count(),frameId};
+        auto r=tracker.Push(pixels,wide,at,{},request.position,request.positionAt,request.seed,&fan);
+        return {r,at,request.mouse,std::chrono::duration<double,std::milli>(Clock::now()-begin).count(),
+                frameId,tracker.TakeStats()};
     }
     void Stop() {
         pending.reset();
@@ -105,6 +98,7 @@ public:
             started=reportAt=now;
             hits=misses=turns=restored=windows=gauges=flightHits=flightMisses=0;
             peak=0;
+            stats={};
             Vision::requested.store(true,std::memory_order_relaxed);
         }
         Result result{};
@@ -116,6 +110,17 @@ public:
                 return {};
             }
             peak=std::max(peak,result.cost);
+            stats.patches+=result.stats.patches;
+            stats.turns+=result.stats.turns;
+            stats.lifts+=result.stats.lifts;
+            stats.recovered+=result.stats.recovered;
+            stats.expired+=result.stats.expired;
+            stats.dropped+=result.stats.dropped;
+            stats.verified+=result.stats.verified;
+            stats.walking+=result.stats.walking;
+            stats.resolved+=result.stats.resolved;
+            stats.predicted+=result.stats.predicted;
+            stats.maxLagMs=std::max(stats.maxLagMs,result.stats.maxLagMs);
             if(result.tracked.source==Vision::Source::Manual) pending.reset();
             if(result.tracked.source==Vision::Source::Turn) ++turns;
             if(result.tracked.source==Vision::Source::Recovered) ++restored;
@@ -139,7 +144,16 @@ public:
                 " turns="+std::to_string(turns)+" recovered="+std::to_string(restored)+
                 " window="+std::to_string(windows)+" gauge="+std::to_string(gauges)+
                 " peakMs="+std::to_string(peak)+" flightMatched="+std::to_string(flightHits)+
-                " flightMissed="+std::to_string(flightMisses));
+                " flightMissed="+std::to_string(flightMisses)+" model=scene"+
+                " patches="+std::to_string(stats.patches)+" outer="+std::to_string(stats.turns)+
+                " vertical="+std::to_string(stats.lifts)+" relocked="+std::to_string(stats.recovered)+
+                " expired="+std::to_string(stats.expired)+" dropped="+std::to_string(stats.dropped)+
+                " verifiedStill="+std::to_string(stats.verified)+
+                " levelWalk="+std::to_string(stats.walking)+
+                " fanResolved="+std::to_string(stats.resolved)+
+                " fanPredicted="+std::to_string(stats.predicted)+
+                " maxLagMs="+std::to_string(stats.maxLagMs));
+            stats={};
             reportAt=now;
             hits=misses=turns=restored=windows=gauges=flightHits=flightMisses=0;
             peak=0;
@@ -161,7 +175,7 @@ public:
         if(!(std::abs(estimate)<70))return {};
         return CameraView{estimate,input->travel,last.tracked.horizontalFov,
                           last.tracked.eastSpeed,last.tracked.southSpeed,last.tracked.rightOffset,
-                          last.tracked.adjustment};
+                          last.tracked.adjustment,last.tracked.pivot,last.tracked.bearing};
     }
 private:
     bool active=false;
@@ -172,8 +186,8 @@ private:
     int activeScene=0,hits=0,misses=0,turns=0,restored=0,windows=0,gauges=0,flightHits=0,flightMisses=0;
     Result last{};
     std::uint64_t workerEpoch=0;
-    Clock::time_point lastHeading{};
-    Vision::WindowTracker tracker;
+    Vision::SceneStats stats;
+    Vision::SceneTracker tracker;
     LatestTaskWorker<Request,Result> worker{[this](Request input){return Compute(std::move(input));}};
 };
 }

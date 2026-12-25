@@ -15,6 +15,7 @@
                     <Button x:Name="CategoryBtn_Input" Content="{loc:Localized Source='快捷键与手柄'}" Tag="input" Click="SettingsCategory_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" Padding="14,7" />
                     <Button x:Name="CategoryBtn_Updates" Content="{loc:Localized Source='版本与地图区域'}" Tag="updates" Click="SettingsCategory_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" Padding="14,7" />
                     <Button x:Name="CategoryBtn_System" Content="{loc:Localized Source='数据目录与兼容'}" Tag="system" Click="SettingsCategory_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" Padding="14,7" />
+                    <Button x:Name="CategoryBtn_Experimental" Content="{loc:Localized Source='实验性功能'}" Tag="experimental" Click="SettingsCategory_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" Padding="14,7" />
                     <Button x:Name="CategoryBtn_Other" Content="{loc:Localized Source='其它'}" Tag="other" Click="SettingsCategory_Click" Style="{StaticResource IMaoSecondaryButtonStyle}" Padding="14,7" />
                 </controls:WrapPanel>
             </Border>
@@ -862,6 +863,33 @@
                 </Border>
             </Grid>
         </StackPanel>
+        <Border x:Name="SettingsGroup_Experimental" Visibility="Collapsed" Style="{StaticResource IMaoCardStyle}">
+            <StackPanel Spacing="12">
+                <StackPanel Spacing="3">
+                    <TextBlock Text="{loc:Localized Source='导航提示'}" Style="{StaticResource IMaoSectionTitleStyle}" />
+                    <TextBlock Text="{loc:Localized Source='沿路线探索时，箭头指示目标方向，锚点标出目标在场景中的估计位置。'}" Style="{StaticResource IMaoSecondaryTextStyle}" />
+                </StackPanel>
+                <Border Style="{StaticResource IMaoSettingRowStyle}">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="205" /></Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="{loc:Localized Source='显示方式'}" FontSize="13.5" FontWeight="SemiBold" />
+                            <TextBlock x:Name="DirectionModeSummary" FontSize="12" Foreground="{StaticResource IMaoSecondaryTextBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ComboBox x:Name="DirectionModeBox" Grid.Column="1" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                  AutomationProperties.Name="{loc:Localized Source='导航提示'}" SelectionChanged="DirectionMode_SelectionChanged">
+                            <ComboBoxItem Content="{loc:Localized Source='关闭（默认）'}" />
+                            <ComboBoxItem Content="{loc:Localized Source='仅箭头'}" />
+                            <ComboBoxItem Content="{loc:Localized Source='仅锚点'}" />
+                            <ComboBoxItem Content="{loc:Localized Source='同时显示'}" />
+                            <ComboBoxItem Content="{loc:Localized Source='混合显示'}" />
+                        </ComboBox>
+                    </Grid>
+                </Border>
+                <TextBlock Text="{loc:Localized Source='锚点可能因遮挡、快速转动镜头或定位不准而偏移或暂时消失。'}" Style="{StaticResource IMaoSecondaryTextStyle}" />
+                <InfoBar x:Name="DirectionModeMessage" IsOpen="False" IsClosable="True" />
+            </StackPanel>
+        </Border>
         <Border x:Name="SettingsGroup_Other" Visibility="Collapsed" Style="{StaticResource IMaoCardStyle}">
             <Grid ColumnSpacing="12">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>

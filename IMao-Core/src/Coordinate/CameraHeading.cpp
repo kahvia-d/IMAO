@@ -4,7 +4,7 @@
 #include <cmath>
 
 namespace DirectionHud {
-std::optional<double> CameraHeading(const cv::Mat& minimap) {
+FanReadings CameraFan(const cv::Mat& minimap) {
     const int size = minimap.cols;
     if (size < 80 || std::abs(size - minimap.rows) > 2 ||
         (minimap.type() != CV_8UC3 && minimap.type() != CV_8UC4)) return {};
@@ -51,17 +51,32 @@ std::optional<double> CameraHeading(const cv::Mat& minimap) {
             score = std::max(score, std::min(edges[a], exit) + .4*(edges[a]+exit) - .6*std::abs(span-65));
         }
     }
-    const int peak = int(std::max_element(scores.begin(), scores.end()) - scores.begin());
-    if (scores[peak] < 18) return {};
-    double weighted = 0, total = 0;
-    for (int offset = -360; offset < 360; ++offset) {
-        const double score = scores[(peak+720+offset)%720];
-        if (std::abs(offset) > 18 && score > .78*scores[peak]) return {};
-        if (std::abs(offset) <= 8) {
-            weighted += offset * score * score;
-            total += score * score;
+    FanReadings result;
+    auto remaining = scores;
+    for (auto& candidate : result.peaks) {
+        const int peak = int(std::max_element(remaining.begin(), remaining.end()) - remaining.begin());
+        if (remaining[peak] < 18) break;
+        double weighted = 0, total = 0;
+        for (int offset = -18; offset <= 18; ++offset) {
+            const int index = (peak + 720 + offset) % 720;
+            remaining[index] = 0;
+            if (std::abs(offset) <= 8) {
+                weighted += offset * scores[index] * scores[index];
+                total += scores[index] * scores[index];
+            }
+        }
+        candidate = {std::fmod(360 + .5 * (peak + weighted/total), 360.), scores[peak]};
+        if (&candidate == &result.peaks.front()) {
+            result.unique = *std::max_element(remaining.begin(), remaining.end()) <= .78 * scores[peak];
+            if (result.unique) break;
         }
     }
-    return std::fmod(360 + .5 * (peak + weighted/total), 360.);
+    return result;
+}
+
+std::optional<double> CameraHeading(const cv::Mat& minimap) {
+    const auto fan = CameraFan(minimap);
+    if (!fan.unique) return {};
+    return fan.peaks[0].angle;
 }
 }

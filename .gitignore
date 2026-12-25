@@ -38,6 +38,8 @@ tools/ProgramLauncher/obj/
 CMakeFiles/
 1.0.2解压文件/
 out/
+# Private game recordings, manual labels and local replay evidence.
+/archive/spatial-20261225/
 third_party/
 tools/dotnet/
 tools/dotnet-sdk-8.0.424/

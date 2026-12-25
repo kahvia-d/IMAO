@@ -22,6 +22,8 @@ struct PanResult {
     double eastSpeed=0,southSpeed=0;
     double rightOffset=0;
     AnchorAlignment adjustment{};
+    AnchorPivot pivot = AnchorPivot::Surveyed;
+    AnchorHeading bearing{};
 };
 
 // All frames and poses are transient and owned by the vision worker.

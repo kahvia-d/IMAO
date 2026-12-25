@@ -81,6 +81,26 @@ public partial class App : Application
                     var target = page is FilterPage filter ? filter.Filter.FindName(control) : page.FindName(control);
                     var actual = target is TextBlock text ? text.Text : (target as Button)?.Content?.ToString();
                     Check(actual == label, $"{locale} {control} expected {label}, got {actual}");
+                    if (page is SettingsPage experiments)
+                    {
+                        experiments.ApplySettingsCategory("experimental");
+                        var modes = (ComboBox)page.FindName("DirectionModeBox");
+                        Check(modes.SelectedIndex == 0 && modes.Items.Count == 5, "Navigation cues default to off");
+                        foreach (var mode in new[] { 1, 2, 3, 4, 0 })
+                        {
+                            modes.SelectedIndex = mode;
+                            await Task.Delay(60);
+                            Check(core.Configuration.DirectionMode == mode && modes.SelectedIndex == mode,
+                                $"Navigation mode {mode} applied");
+                            if (mode == 4)
+                            {
+                                shell.UpdateLayout();
+                                await Capture(shell, $"{locale}-experiments.png");
+                            }
+                        }
+                        experiments.ApplySettingsCategory("sync");
+                        shell.UpdateLayout();
+                    }
                     if (page is FunctionPage)
                         Check(((TextBlock)page.FindName("AutoRouteListSummary")).Text.Contains(en ? "No active route" : "没有在走的路线"), "Dynamic route status");
                     if (page is DiagnosticsPage)

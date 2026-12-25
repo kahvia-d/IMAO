@@ -270,6 +270,11 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         };
         session.Process.StartInfo.ArgumentList.Add("--pipe");
         session.Process.StartInfo.Environment["IMAO_OCR_PROFILE"] = DesiredOcrProfile;
+        // Process-wide OpenCV thread tuning is only safe before the host starts its workers.
+        if (Configuration.DirectionMode is 2 or 3 or 4)
+            session.Process.StartInfo.Environment["IMAO_ANCHOR_WORKER"] = "1";
+        else
+            session.Process.StartInfo.Environment.Remove("IMAO_ANCHOR_WORKER");
         session.Process.StartInfo.Environment.Remove("IMAO_MEMORY_SESSION");
         MemoryTrace?.ConfigureChild(session.Process.StartInfo);
         session.Process.StartInfo.ArgumentList.Add(pipeName);
@@ -457,7 +462,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         int? statusBallScalePercent = null,
         int? performanceProfile = null,
         int? captureMaxFps = null,
-        int? ocrUpdateCycle = null)
+        int? ocrUpdateCycle = null, int? directionMode = null)
     {
         await lifecycleLock.WaitAsync(cancellationToken);
         try
@@ -501,6 +506,7 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
                     StatusBarEnabled = statusBarEnabled ?? old.StatusBarEnabled,
                     MapStatusBarEnabled = mapStatusBarEnabled ?? old.MapStatusBarEnabled,
                     StatusBallEnabled = statusBallEnabled ?? old.StatusBallEnabled,
+                    DirectionMode = directionMode ?? old.DirectionMode,
                     AutoReplanEnabled = autoReplanEnabled ?? old.AutoReplanEnabled,
                     GapFillModeEnabled = gapFillModeEnabled ?? old.GapFillModeEnabled,
                     NearestCompletionKey = nearestCompletionKey ?? old.NearestCompletionKey,

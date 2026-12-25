@@ -242,6 +242,22 @@ try
     // 旧配置中的 GpuAcceleration / OcrGpuAcceleration 字段在纯 CPU CTC 引擎下应被安全忽略，OcrProfile 保持默认并可正常更新持久化
     File.WriteAllText(configPath, """{"OcrGpuAcceleration":false,"MinimapGpuAcceleration":true,"GpuAcceleration":true}""");
     var profileStore = new RuntimeConfigurationStore(configPath);
+    Check(new RuntimeConfiguration().DirectionMode == 0 && profileStore.Read().DirectionMode == 0,
+        "新安装和旧配置默认关闭导航提示");
+    foreach (var mode in new[] { 1, 2, 3, 4, 0 })
+    {
+        profileStore.Update(old => old with { DirectionMode = mode });
+        var saved = new RuntimeConfigurationStore(configPath).Read();
+        Check(saved.DirectionMode == mode && Equals(saved.ToPayload()["directionMode"], mode),
+            $"导航提示模式 {mode} 持久化并同步到核心");
+    }
+    foreach (var invalid in new[] { -1, 5 })
+    {
+        bool rejected = false;
+        try { new RuntimeConfiguration { DirectionMode = invalid }.Validate(); }
+        catch (ArgumentException) { rejected = true; }
+        Check(rejected, "拒绝无效导航提示模式");
+    }
     Check(profileStore.Read().OcrProfile == 0, "旧 GPU 加速配置字段被安全忽略且 OcrProfile 默认为 0");
     profileStore.Update(old => old with { OcrProfile = 1 });
     Check(new RuntimeConfigurationStore(configPath).Read().OcrProfile == 1, "切换坐标识别模式后可正确持久化");
@@ -363,6 +379,13 @@ try
         await using var core = new CoreHostService(Path.GetFullPath(args[0]), new RuntimeConfigurationStore(Path.Combine(root, "runtime.json")), new LocalItemFilter(Path.Combine(root, "host-filters.json"), legacy));
         await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => core.EnsureStartedAsync()));
         Check(core.IsConnected, "concurrent startup connects one session");
+        foreach (var mode in new[] { 1, 2, 3, 4, 0 })
+        {
+            Check(await core.ConfigureAsync(directionMode: mode), $"core accepts navigation mode {mode}");
+            for (var i = 0; i < 60 && core.Status.DirectionMode != mode; ++i) await Task.Delay(50);
+            Check(core.Status.DirectionMode == mode && core.Configuration.DirectionMode == mode,
+                $"core and preferences agree on navigation mode {mode}");
+        }
         Check(await core.ConfigureAsync(markerMergeOverlapPercent: 75) && core.Configuration.MarkerMergeOverlapPercent == 75,
             "merge threshold is acknowledged by the native core and saved by the service");
         Check(!await core.ConfigureAsync(markerMergeOverlapPercent: 0) && core.Configuration.MarkerMergeOverlapPercent == 75,

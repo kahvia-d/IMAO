@@ -154,7 +154,7 @@ namespace IMao_WinUI.Services
             int? statusBallScalePercent = null,
             int? performanceProfile = null,
             int? captureMaxFps = null,
-            int? ocrUpdateCycle = null)
+            int? ocrUpdateCycle = null, int? directionMode = null)
         {
             if(RejectConfigure) { LastFault="测试保存拒绝"; return Task.FromResult(false); }
             var next=Configuration with {
@@ -164,6 +164,7 @@ namespace IMao_WinUI.Services
                 NearestCompletionKey=nearestCompletionKey??Configuration.NearestCompletionKey,ManualRouteKey=manualRouteKey??Configuration.ManualRouteKey,CurrentTargetGuideKey=currentTargetGuideKey??Configuration.CurrentTargetGuideKey,GuideSkipKey=guideSkipKey??Configuration.GuideSkipKey,GuidePreviousImageKey=guidePreviousImageKey??Configuration.GuidePreviousImageKey,GuideNextImageKey=guideNextImageKey??Configuration.GuideNextImageKey,
                 ToggleEnabledKey=toggleEnabledKey??Configuration.ToggleEnabledKey,
                 CompletionRangePixels=completionRangePixels??Configuration.CompletionRangePixels,GuideRangePixels=guideRangePixels??Configuration.GuideRangePixels,FarmRangePixels=farmRangePixels??Configuration.FarmRangePixels,
+                DirectionMode = directionMode ?? Configuration.DirectionMode,
                 MarkerMergeOverlapPercent = markerMergeOverlapPercent ?? Configuration.MarkerMergeOverlapPercent,
                 GamepadDeviceId = gamepadDeviceId ?? Configuration.GamepadDeviceId,
                 GamepadButtonLayout = gamepadButtonLayout ?? Configuration.GamepadButtonLayout,

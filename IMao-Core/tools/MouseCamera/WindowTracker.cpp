@@ -4,6 +4,7 @@
 #include <opencv2/video/tracking.hpp>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <unordered_map>
 
 namespace DirectionHud::Vision {
@@ -523,6 +524,7 @@ bool usable(cv::Point2f p) {
 struct Spin {
     double tilt{}, turn{}, angle{}, spread{};
     int count{};
+    double dilation{};
 };
 struct RayMotion {
     cv::Vec4d x, y;
@@ -599,7 +601,7 @@ Spin rotate(const std::vector<PanPair>& pairs, double f) {
     }
     double t = std::copysign(std::hypot(motion[0], motion[2]), -motion[0]);
     double angle = std::atan2(motion[2] * (t < 0 ? -1 : 1), std::abs(motion[0])) / rad;
-    return {motion[1] / (f * rad), t / (f * rad), angle + .5 * motion[1] / (f * rad), right - left, n};
+    return {motion[1] / (f * rad), t / (f * rad), angle + .5 * motion[1] / (f * rad), right - left, n, motion[3] / f};
 }
 
 struct Flow {
@@ -668,10 +670,10 @@ struct Attitude {
     double pitch = -12, heading{}, yaw{}, boost = -1;
     int lastSupport{};
 
-    void accept(Time now, double value, double gain, double limit) {
+    void accept(Time now, double value, double gain, double limit, bool continuous = false) {
         if (!std::isfinite(value) || std::abs(value) > 70)
             return;
-        if (confirmed == Time{} || now - confirmed > 7s)
+        if (confirmed == Time{} || (!continuous && now - confirmed > 7s))
             pitch = value;
         else
             pitch += std::clamp((value - pitch) * gain, -limit, limit);
@@ -745,7 +747,7 @@ struct Attitude {
         accept(at, mid, .42, 1.7);
     }
     void correct(Time now, double azimuth, const V& v, const Instrument& ui,
-                 const std::optional<WindowFit>& fit) {
+                 const std::optional<WindowFit>& fit, bool continuous = false) {
         double speed = std::hypot(v[0], v[1]);
         double miss = std::abs(std::remainder(azimuth - heading - yaw, 360.));
         yaw = 0;
@@ -782,7 +784,7 @@ struct Attitude {
             if (std::abs(pitch - fit->pitch) > 6 && fit->sigma < .9 && now - confirmed > 400ms)
                 confirmed = {};
             if (confirmed == Time{} || std::abs(pitch - fit->pitch) < 7)
-                accept(now, fit->pitch, .32, 1.);
+                accept(now, fit->pitch, .32, 1., continuous);
         }
     }
 };
@@ -802,11 +804,11 @@ struct WindowTracker::Impl {
     Instrument instrument{};
     // The long baseline of a slow, stationary orbit can constrain tilt
     // even if no single inter-frame roll is large enough to resolve it.
-    void orbit(Time at) {
+    double orbit(Time at) {
         const auto& now = history.back();
         const auto xyz = fixes.point(at);
         if (!xyz || now.instrument.Forward() || now.instrument.depression < 0 || at - state.manual < 2s)
-            return;
+            return -999.;
         double quality = 0, value = 0;
         int tries = 0;
         for (auto it = history.rbegin() + 1; it != history.rend() && tries < 3; ++it) {
@@ -831,8 +833,37 @@ struct WindowTracker::Impl {
         }
         if (quality > 0 && (state.confirmed == Time{} || std::abs(value - state.pitch) < 5))
             state.accept(at, value, .28, .65);
+        return quality > 0 ? value : -999.;
     }
-    std::optional<WindowFit> estimate() {
+    void align(const std::optional<WindowFit>& fit, Time measured, Time at) {
+        if (fit && fit->sigma < 1.5 && std::abs(fit->bias) < 4.5 && fit->count >= 24) {
+            auto& v = *fit;
+            double strength = v.aligned ? .85 : .55;
+            adjustment = {measured,
+                            at,
+                            strength * v.correction[0],
+                            strength * v.correction[1],
+                            strength * v.correction[2],
+                            strength * v.bias};
+        }
+    }
+    void project(PanResult& r, const std::optional<Location>& player, Time measured, Time at) const {
+        r.pivot = instrument.Forward() ? AnchorPivot::Powered : AnchorPivot::Orbit;
+        if (player && !fixes.trail.empty() && measured == fixes.trail.back().at) {
+            if (auto current = fixes.point(at)) {
+                auto d = *current - fixes.trail.back().xyz;
+                const auto& a = adjustment;
+                double strength = std::clamp(1. - elapsed(at, a.camera) / .15, 0., 1.);
+                r.adjustment = {measured,
+                                at,
+                                d[0] + strength * a.east,
+                                -d[1] + strength * a.south,
+                                d[2] + strength * a.up,
+                                strength * a.yaw};
+            }
+        }
+    }
+    std::optional<WindowFit> estimate(const std::function<void(const Problem&)>& observe = {}) {
         const auto& now = history.back();
         V velocity = fixes.velocity();
         double speed = std::hypot(velocity[0], velocity[1]);
@@ -892,6 +923,7 @@ struct WindowTracker::Impl {
         });
         if (p.points.size() > 80)
             p.points.resize(80);
+        if (observe) observe(p);
         if (!p.solve())
             return {};
         auto r = p.read(now.at);
@@ -980,16 +1012,7 @@ WindowState WindowTracker::Push(const cv::Mat& panel, Time at, std::optional<dou
             w.history.pop_front();
         w.orbit(at);
         out.fit = w.estimate();
-        if (out.fit && out.fit->sigma < 1.5 && std::abs(out.fit->bias) < 4.5 && out.fit->count >= 24) {
-            auto& v = *out.fit;
-            double strength = v.aligned ? .85 : .55;
-            w.adjustment = {measured,
-                            at,
-                            strength * v.correction[0],
-                            strength * v.correction[1],
-                            strength * v.correction[2],
-                            strength * v.bias};
-        }
+        w.align(out.fit, measured, at);
         state.correct(at, *heading, vel, w.instrument, out.fit);
     }
 
@@ -1012,25 +1035,10 @@ WindowState WindowTracker::Push(const cv::Mat& panel, Time at, std::optional<dou
         r.eastSpeed = vel[0];
         r.southSpeed = -vel[1];
     }
-    if (player && !w.fixes.trail.empty() && measured == w.fixes.trail.back().at) {
-        if (auto current = w.fixes.point(at)) {
-            auto d = *current - w.fixes.trail.back().xyz;
-            const auto& a = w.adjustment;
-            double strength = std::clamp(1. - elapsed(at, a.camera) / .15, 0., 1.);
-            // A displayed integer is the edge of a metre-wide cell. Centre
-            // only integral readouts, and never modify the actual OCR position.
-            auto cell = [](double x) { return x != 0 && std::trunc(x) == x ? std::copysign(.45, x) : 0.; };
-            // Effective pivot in ordinary orbit is lower than in powered flight.
-            double height = w.instrument.Forward() ? 0. : -.4;
-            r.adjustment = {measured,
-                            at,
-                            d[0] + strength * a.east + cell((*player)[0]),
-                            -d[1] + strength * a.south + cell((*player)[1]),
-                            d[2] + strength * a.up + height,
-                            strength * a.yaw};
-        }
-    }
+    w.project(r, player, measured, at);
     r.view = Reading{state.pitch, state.lastSupport};
     return out;
 }
 } // namespace DirectionHud::Vision
+
+#include "SceneTracker.inc"

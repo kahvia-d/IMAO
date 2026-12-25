@@ -1,6 +1,7 @@
 #include "Coordinate/HudLayout.h"
 #include "Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.h"
 #include "Coordinate/IdentifyWorldCoordinates/CtcCoordinateRecognizer.h"
+#include "Coordinate/IdentifyWorldCoordinates/CtcLineDecoder.h"
 #include "Runtime/CapturePixels.h"
 #include "Runtime/RuntimeStatus.h"
 #ifdef IMAO_SPATIAL_PREVIEW
@@ -126,9 +127,52 @@ static void CheckAnchorWorker(const cv::Mat& crop,const CoordinateCandidate& exp
 }
 #endif
 
+// Regression traces from both recognizers. No screenshots, dates or
+// world-coordinate priors are needed to separate two groups of labels.
+static void CheckCtcSpacing() {
+    const auto read = [](std::string_view text, std::initializer_list<int> columns) {
+        if (text.size() != columns.size()) throw std::runtime_error("bad CTC test data");
+        CoordinateCtc::LineDecoder decoder(80);
+        int step = 0;
+        for (int t : columns) {
+            while (step < t) decoder.Push(0,step++,1.);
+            decoder.Push(text.front(),step++,t >= 64 ? .35 : .98);
+            text.remove_prefix(1);
+        }
+        return decoder.Finish();
+    };
+    const auto shortLine = read("-25,500,7212",{5,10,14,17,20,24,28,31,34,39,67,71});
+    if (shortLine.text != "-25,500,72" || !shortLine.spacingValid ||
+        !shortLine.separateSuffix || shortLine.minProb != .98)
+        throw std::runtime_error("date was included in XYZ or its confidence");
+    const auto legal = read("3011,1359,29",{7,11,15,19,22,25,30,34,38,41,44,77});
+    if (legal.text != "3011,1359,2") throw std::runtime_error("plausible but wrong height");
+    const auto longLine = read("-7445,-229,-360",{6,9,14,18,22,25,27,31,35,39,42,44,48,53,57});
+    if (longLine.text != "-7445,-229,-360" || !longLine.spacingValid || longLine.separateSuffix)
+        throw std::runtime_error("long/repeated/signed coordinates were clipped");
+    if (read("25,500,72",{10,14,17,20,24,28,31,34,39}).spacingValid ||
+        read("-1488,220,167",{6,9,14,18,22,25,28,37,41,43,47,51,55}).spacingValid ||
+        read("25,500,72",{7,11,14,17,21,25,28,32,40}).spacingValid)
+        throw std::runtime_error("suspected missing sign or digit should force a retry");
+    if (read("1,2,12",{7,10,14,17,46,50}).text != "1,2,")
+        throw std::runtime_error("date supplied the missing height");
+    if (!read("-464,-109,17",{6,10,14,18,21,23,25,33,37,39,41,45}).spacingValid)
+        throw std::runtime_error("peak jitter with intact line width was treated as a deletion");
+    CoordinateCtc::LineDecoder runs(80);
+    runs.Push('1',5,.4);
+    runs.Push('1',6,.98);
+    runs.Push('1',7,.88);
+    runs.Push(0,8,.99);
+    runs.Push('1',11,.95);
+    const auto repeated = runs.Finish();
+    if (repeated.text != "11" || repeated.minProb != .95 || !repeated.spacingValid)
+        throw std::runtime_error("greedy CTC run collapse or peak position changed");
+}
+
 int main(int argc,char**argv) {
     auto require=[](bool b){if(!b)throw std::runtime_error("coordinate runtime invariant failed");};
     try {
+        CheckCtcSpacing();
         CheckPackedCoordinatePixels();
         const bool fullFrame = argc == 4 && std::string_view(argv[3]) == "--snapshot";
         if(argc!=3 && !fullFrame)throw std::runtime_error("Usage: model-directory image.png [--snapshot]");

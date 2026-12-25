@@ -26,7 +26,7 @@ struct AnchorDrawTrace {
     std::uint64_t frame{}, sourceFrame{}, pitchFrame{};
     const char* pitchSource="none";
     double heading{}, pitch{}, travel{}, dx{}, dy{}, rawX{}, rawY{}, leadX{}, finalX{}, finalY{};
-    bool compensated{}, bridgeMiss{};
+    bool compensated{}, bridgeMiss{}, propagated{}, resolved{};
 };
 
 struct AnchorMetrics {
@@ -45,7 +45,7 @@ struct AnchorMetrics {
         }
     };
     Time start{};
-    unsigned captures{}, fresh{}, attempts{}, submitted{}, done{}, candidates{}, accepted{}, published{},
+    unsigned propagated{}, resolved{}, captures{}, fresh{}, attempts{}, submitted{}, done{}, candidates{}, accepted{}, published{},
         busy{}, abandoned{}, invalid{}, late{}, mismatch{}, unconfirmed{}, reused{}, drawnNew{}, repeated{},
         compensated{}, noBridge{}, timedOut{};
     std::array<unsigned,AnchorDrawTrace::Count> reasons{};
@@ -65,7 +65,8 @@ struct AnchorMetrics {
             " ageP50P95Ms[submit,done,consume,publish,firstDraw,draw]="+submitAge.Summary()+","+
             doneAge.Summary()+","+consumeAge.Summary()+","+publishAge.Summary()+","+
             firstDrawAge.Summary()+","+drawAge.Summary()+" lastOcrFrame="+to_string(lastFrame)+
-            " compensated="+to_string(compensated)+" noBridge="+to_string(noBridge);
+            " compensated="+to_string(compensated)+" noBridge="+to_string(noBridge)+
+            " propagated="+to_string(propagated)+" resolved="+to_string(resolved);
         constexpr const char* names[]{"unattached","invalidRoute","camera","heading","source","noOcr",
                                       "positionGuard","outOfView","visible"};
         static_assert(std::size(names)==AnchorDrawTrace::Count);
@@ -201,6 +202,8 @@ public:
         ++metrics.reasons[trace.reason];
         if (trace.bridgeMiss) ++metrics.noBridge;
         if (trace.reason!=AnchorDrawTrace::Visible) return;
+        metrics.propagated+=trace.propagated;
+        metrics.resolved+=trace.resolved;
         metrics.lastVisible=trace;
         metrics.drawAge.Add(trace.at,trace.used);
         if (trace.compensated) ++metrics.compensated;

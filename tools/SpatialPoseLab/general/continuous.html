@@ -1,0 +1,112 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>空间锚点 · 连续回放</title>
+<style>
+:root{color-scheme:dark;--ink:#eef3f5;--red:#ff937d;--green:#62efd4;--hint:#9fb0bf}
+body{background:#11161d;color:var(--ink);font:15px/1.5 'Segoe UI','Microsoft YaHei',sans-serif;margin:0;font-variant-numeric:tabular-nums}
+main{max-width:1024px;margin:auto;padding:16px 28px 48px}h1{font-size:24px;letter-spacing:1px;margin:0}h2{font-size:18px;margin:20px 0 10px}header,nav,.row,.cols{display:flex;align-items:center;gap:9px;flex-wrap:wrap}header,.cols{justify-content:space-between}a{color:#9ad4fc;text-decoration:none}nav{margin:14px 0}
+button,select{font:inherit;background:#202934;color:var(--ink);border-radius:6px;padding:5px 10px;border:1px solid #394654;cursor:pointer}
+button.on,#go{background:#9ae4db;color:#10212b;font-weight:bold;border-color:transparent}
+button:hover{border-color:var(--green)}
+small,p{color:var(--hint);font-size:14px}p{margin:8px 0}.cols>div{flex:1;min-width:240px}.cols select{width:100%}.cols b{font-size:14px;display:block;margin:5px 1px;font-weight:500}
+#screen{aspect-ratio:960 / 522;position:relative;background:#091018;overflow:hidden;border-radius:5px}#screen img,svg{position:absolute;width:100%;height:100%;display:block;inset:0}
+#timeline{width:100%;height:auto;display:block;cursor:crosshair;margin:2px auto 8px}
+.row{margin:8px 0 2px}.row input{flex:1;min-width:100px}input{accent-color:var(--green)}.r{color:var(--red)}.g{color:var(--green)}
+#time{width:102px;text-align:center}table{border-collapse:collapse;width:100%;margin:5px 0;text-align:right}td,th{padding:6px 8px;border-bottom:1px solid #2a3540}td:first-child,th:first-child{text-align:left}th{font-weight:400;color:var(--hint)}tr.g{background:#132e2d}tr.r{background:#352823}
+#context{background:#192531;border-left:3px solid #7fbdcb;padding:9px 13px;color:#dae9ee}
+@media(max-width:690px){main{padding:10px}body,select,button,small{font-size:13px}h1{font-size:20px}td,th{padding:4px 2px}nav{gap:4px}.row{gap:4px}}
+</style>
+<main>
+<header><h1>空间锚点 · 连续回放</h1><a href="index.html">上轮逐帧对照 ↗</a></header>
+<small>离线重放 · 30 帧 / 秒 · 点击曲线定位，左右键逐帧，空格播放</small>
+<nav id="nav"></nav>
+<div class="cols"><div class="r"><select id="a" aria-label="对照方法"></select><b id="infoA"></b></div><div class="g"><select id="b" aria-label="实验方法"></select><b id="infoB"></b></div></div>
+<div id="screen"><img id="shot" alt="录像截图"><svg id="svg" viewBox="0 0 2560 1392" fill="none"></svg></div>
+<div class="row"><button id="go">播放</button><button id="prev">←</button><button id="next">→</button><input id="seek" type="range" aria-label="时间" min="0"><strong id="time"></strong><select id="rate" aria-label="速度"><option value=".25">0.25 ×</option><option selected value=".5">0.5 ×</option><option value="1">1 ×</option></select></div>
+<header><small id="graph"></small><label><input id="visible" type="checkbox" checked> 显示叠加标记</label></header>
+<canvas id="timeline" width="1600" height="188"></canvas>
+<p id="context"></p>
+<small>原画保留录制时的界面。白圈为人工中心，仅标注帧可见。屏幕坐标和误差按 2560 × 1440 计算。底部识别信息已裁掉。</small>
+<h2>位置与跟随表现</h2>
+<table><thead><tr><th>方案</th><th>投影数</th><th>位置 P50 / P90</th><th>小于 100 px</th><th>移动 P50 / P90</th></tr></thead><tbody id="scores"></tbody></table>
+<p>位置取五段开发录像、249 个标注时刻的二维投影误差。缺失点不参与分位数。移动取 A 录像中 295 对原生宝箱图标横移超过 10 px 的相邻帧，比较预测和图标的水平位移差。两列单位均为原画像素。</p>
+<p>移动误差用于观察跟手程度。图标悬在宝箱上方，位置精度另由人工标注验证。A 录像用于追加核验，显示滤波方案在查看这段录像的初次结果后才加入。</p>
+</main><script>
+const [labels,scenes,stats]=__JSON__, by=id=>document.getElementById(id), col=['#ff826d','#4af2ce','#f7fbff']
+let current=0, frame=0, playing=false, cache=[], last=0
+function opts(){return [by('a').value,by('b').value]}
+function plot(){
+ const el=by('timeline'),ctx=el.getContext('2d'),s=scenes[current],k=s.k==='A'?0:1
+ let lines=opts().map(id=>s.rows.map(r=>r.values[id][k]))
+ lines.push(s.rows.map(r=>k?r.ref?.[1]??null:r.cx))
+ const values=lines.flat().filter(x=>x!==null)
+ const min=Math.min(...values)-22,max=Math.max(...values)+22
+ const X=i=>12+1576*i/(s.rows.length-1),Y=v=>14+160*(v-min)/(max-min)
+ ctx.fillStyle='#18222e';ctx.fillRect(0,0,1600,188)
+ for(let x=12;x<=1590;x+=1576*6/(s.rows.length-1)){ctx.fillStyle='#2d3a48';ctx.fillRect(x,0,1,188)}
+ lines.forEach((line,j)=>{
+   ctx.beginPath();ctx.strokeStyle=col[j];ctx.lineWidth=j==2?2.6:3.7;ctx.setLineDash(j==2?[5,6]:[]);let down=false
+   line.forEach((v,i)=>{if(v===null){down=false;return} if(down)ctx.lineTo(X(i),Y(v));else ctx.moveTo(X(i),Y(v));down=true})
+   ctx.stroke();ctx.fillStyle=col[j]
+   line.forEach((v,i)=>{if(v!==null&&(i===frame||j===2&&k)){ctx.beginPath();ctx.arc(X(i),Y(v),6,0,2*Math.PI);ctx.fill()}})
+ })
+ ctx.fillStyle='#f9ffffaf';ctx.fillRect(X(frame)-1,0,2,188)
+}
+function paint(i){
+ const s=scenes[current];frame=(i+s.rows.length)%s.rows.length;let r=s.rows[frame]
+ by('shot').src=cache[frame].src
+ by('seek').value=frame
+ let t=r.t/60;by('time').textContent=Math.floor(t/60).toString().padStart(2,'0')+':'+(t%60).toFixed(3).padStart(6,'0')
+ let svg=''
+ function mark(x,y,path,color){return '<g transform="translate('+x+' '+y+')"><g stroke="#0b1723" stroke-width="11">'+path+'</g><g stroke="'+color+'" stroke-width="5.5">'+path+'</g></g>'}
+ if(r.ref)svg+=mark(...r.ref,'<circle r="40"/>','white')
+ opts().forEach((tag,j)=>{
+   const [x,y,p,f]=r.values[tag]
+   let txt=x==null?'未投影':'坐标 '+Math.round(x)+'，'+Math.round(y)
+   if(x!=null&&r.ref)txt+='　误差 '+Math.hypot(x-r.ref[0],y-r.ref[1]).toFixed(1)+' px'
+   by(j?'infoB':'infoA').textContent=(j?'□ ':'× ')+txt+'　视场 '+f.toFixed(1)+'°'
+   if(x!==null)svg+=mark(x,y,j?'<rect x="-27" y="-27" width="54" height="54"/>':'<path d="M-20 -20L20 20M-20 20L20 -20"/>',col[j])
+ })
+ by('svg').innerHTML=svg;by('svg').style.visibility=by('visible').checked?'visible':'hidden';plot()
+}
+function table(){
+ let [a,b]=opts()
+ by('scores').innerHTML=Object.entries(labels).map(([key,name])=>{
+ let info=stats.development[key].all,m=stats.badge[key]?.move
+ return '<tr class="'+(key===b?'g':key===a?'r':'')+'"><td>'+name+'</td><td>'+info[1]+'</td><td>'+Math.round(info[2])+' / '+Math.round(info[3])+'</td><td>'+info[4]+'</td><td>'+(m?m[2].toFixed(1)+' / '+m[3].toFixed(1):'—')+'</td></tr>'
+ }).join('')
+}
+function play(on){
+ playing=on;by('go').textContent=on?'暂停':'播放';last=performance.now();if(on)requestAnimationFrame(tick)
+}
+function tick(t){
+ if(!playing)return
+ let dt=1000/(30*Number(by('rate').value))
+ if(t-last>=dt){let n=Math.floor((t-last)/dt);last+=n*dt;paint(frame+n)}
+ requestAnimationFrame(tick)
+}
+function scene(i){
+ play(false);current=i;let s=scenes[i]
+ cache=s.rows.map(r=>{let img=new Image();img.src='sequences/'+s.k+r.t+'.jpg';return img})
+ by('seek').max=s.rows.length-1
+ by('graph').textContent=s.k==='A'?'横坐标轨迹 · 白色虚线为原生宝箱图标':'纵坐标轨迹 · 白点为人工中心'
+ by('context').textContent=s.note;by('a').value=s.old;by('b').value=s.candidate
+ ;[...by('nav').children].forEach((btn,j)=>btn.classList.toggle('on',i===j))
+ table();paint(s.frame)
+}
+scenes.forEach((s,i)=>{let btn=document.createElement('button');btn.textContent=s.title;btn.onclick=()=>scene(i);by('nav').append(btn)})
+for(let id of ['a','b']){
+ for(const [k,v] of Object.entries(labels))by(id).add(new Option(v,k))
+ by(id).onchange=()=>{table();paint(frame)}
+}
+by('go').onclick=()=>play(!playing)
+by('seek').oninput=e=>{play(false);paint(Number(e.target.value))}
+by('next').onclick=()=>{play(false);paint(frame+1)}
+by('prev').onclick=()=>{play(false);paint(frame-1)}
+by('visible').onchange=()=>paint(frame)
+by('timeline').onclick=e=>{play(false);paint(Math.round(Math.max(0,Math.min(1,(e.offsetX/e.target.clientWidth*1600-12)/1576))*(scenes[current].rows.length-1)))}
+document.addEventListener('keydown',e=>{
+ if(e.target.tagName==='SELECT')return
+ if(['ArrowLeft','ArrowRight',' '].includes(e.key)){e.preventDefault();if(e.key===' ')play(!playing);else{play(false);paint(frame+(e.key==='ArrowRight'?1:-1))}}
+})
+scene(0)
+</script></html>

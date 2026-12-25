@@ -38,12 +38,10 @@
 #include "Routes/DrawRouteOnMinMap.h"
 #include "Routes/DrawDirection.h"
 #include "Routes/DirectionGlyph.h"
-#ifdef IMAO_SPATIAL_PREVIEW
 #include "Routes/AnchorMouse.h"
 #include "Routes/AnchorVision.h"
 #include "../Runtime/AnchorReadout.h"
 #include "../Runtime/RoutePlanningService.h"
-#endif
 
 #include <chrono>
 #include <sstream>
@@ -490,14 +488,13 @@ int ImGuiOverWindows::start()
     // 只影响叠加层的贴合，不参与任何位置计算。
     OverlayScreenTransform lastMinimapMotion;
     DirectionHud::Indicator direction;
-#ifdef IMAO_SPATIAL_PREVIEW
+    auto previousMode=DirectionHud::Mode::Off;
     DirectionHud::AnchorMouse anchorMouse(overWindowsHwnd.load(),h_window);
     DirectionHud::AnchorVision anchorVision;
     DirectionHud::AnchorReadout anchorReadout;
     DirectionHud::AnchorPacing anchorPacing;
     std::chrono::steady_clock::time_point anchorTick{}, anchorCapture{}, anchorLastSeen{};
     bool captureLate=false;
-#endif
     std::chrono::steady_clock::time_point lastMinimapMotionAt{};
     OverlayVisibilityGap minimapVisibleGap;
     std::chrono::steady_clock::time_point minimapDropStarted{};
@@ -532,9 +529,7 @@ int ImGuiOverWindows::start()
         MSG message;
         while (::PeekMessage(&message, nullptr, 0U, 0U, PM_REMOVE))
         {
-#ifdef IMAO_SPATIAL_PREVIEW
             if (message.message==WM_INPUT) anchorMouse.Receive(message);
-#endif
             ::TranslateMessage(&message);
             ::DispatchMessage(&message);
             if (message.message == WM_QUIT)
@@ -598,14 +593,16 @@ int ImGuiOverWindows::start()
         auto framePeriod = OverlayPacing::FramePeriod(
             toolsWindow.canvasReady, markerFrame && markerFrame->mapVisible, bigMapPeriod);
         const auto foreground = GetForegroundWindow();
+        const auto directionMode=DirectionHud::CurrentMode();
+        if (directionMode!=previousMode) {
+            direction={};
+            previousMode=directionMode;
+        }
         bool anchorDrawn=false;
         std::optional<DirectionHud::CameraView> anchorView;
         auto directionPlayer=markerFrame ? markerFrame->direction.player : std::nullopt;
-        DirectionHud::AnchorDrawTrace* drawTrace=nullptr;
-#ifdef IMAO_SPATIAL_PREVIEW
         DirectionHud::AnchorDrawTrace trace;
-        drawTrace=&trace;
-        const bool anchorGameplay=foreground==h_window && markerFrame && markerFrame->focused &&
+        const bool anchorGameplay=DirectionHud::UsesAnchor(directionMode) && foreground==h_window && markerFrame && markerFrame->focused &&
             !markerFrame->mapVisible && markerFrame->minimapVisible && markerFrame->playerScene>0 &&
             !GameCaptureTarget::Read();
         const auto cameraInput=anchorMouse.Update(anchorGameplay,markerFrame?markerFrame->playerScene:0,
@@ -643,7 +640,6 @@ int ImGuiOverWindows::start()
         trace.pitchAt=anchorVision.SampleTime();
         trace.pitchFrame=anchorVision.SampleFrame();
         trace.pitchSource=anchorVision.SampleSource();
-#endif
         const auto toolsHwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(toolsWindow.hostHwnd));
         const bool toolsRegisteredForGame = toolsWindow.registered &&
             toolsWindow.gameHwnd == reinterpret_cast<std::uintptr_t>(h_window) &&
@@ -691,16 +687,12 @@ int ImGuiOverWindows::start()
         bool bigMapFrame = false;
         bigMapFrame = markerFrame && markerFrame->mapVisible;
         minimapWindowRequested = !forceFullOverlay && markerFrame && !markerFrame->mapVisible;
-        const bool navigating = markerFrame && !markerFrame->direction.itemId.empty();
-#ifdef IMAO_SPATIAL_PREVIEW
+        const bool navigating = directionMode!=DirectionHud::Mode::Off && markerFrame && !markerFrame->direction.itemId.empty();
         // A brief camera miss must not repeatedly resize the swap chain.
         // This only retains the surface dimensions, never a previous glyph.
         if (anchorView) anchorLastSeen=frameStart;
         const bool fullDirection=anchorGameplay && navigating &&
             frameStart-anchorLastSeen<std::chrono::milliseconds(250);
-#else
-        const bool fullDirection=anchorView.has_value();
-#endif
         RECT physicalGame{};
         // The client-space rectangle the mini window covers, and the offset its drawing is presented
         // at. Both stay empty/zero in the normal full-client mode.
@@ -842,7 +834,6 @@ int ImGuiOverWindows::start()
         if (buildOverlayFrame) {
             const auto frame = markerFrame;
             const auto capture = app.ReadCapturedFrame();
-#ifdef IMAO_SPATIAL_PREVIEW
             if (anchorGameplay && navigating) {
                 using namespace std::chrono;
                 const auto now=steady_clock::now();
@@ -860,7 +851,6 @@ int ImGuiOverWindows::start()
                 anchorCapture=capture->capturedAt;
                 captureLate=late;
             }
-#endif
             auto captureReadTrace = FrameStorage::Observe(capture->image.Storage(), FrameStorage::ReaderRole::Renderer, capture->frameId);
             const auto visibility = app.ReadOverlayVisibility();
             ++renderedFrames;
@@ -1044,7 +1034,7 @@ int ImGuiOverWindows::start()
                         DrawRouteOnMinMap::DrawFreeMarkers(frame->minimapFreeMarkers,frame->playerScene,useMotion,
                             frame->minimapMarkers.center,frame->minimapMarkers.radius);
                         if (navigating && attached)
-                            anchorDrawn=direction.Draw(*frame, *capture, useMotion, anchorView,directionPlayer,drawTrace);
+                            anchorDrawn=direction.Draw(*frame, *capture, useMotion, anchorView,directionPlayer,directionMode,trace);
                         drewMinimap = true;
                         presented.motion = useMotion;
                         if (attached) {
@@ -1276,7 +1266,6 @@ int ImGuiOverWindows::start()
             if (holdThisFrame) ++heldPresents;
         }
 
-#ifdef IMAO_SPATIAL_PREVIEW
         const auto anchorEnd=std::chrono::steady_clock::now();
         anchorReadout.Draw(trace);
         if (auto report=anchorReadout.Report(anchorEnd); !report.empty())
@@ -1289,7 +1278,6 @@ int ImGuiOverWindows::start()
                 " presentMs="+std::to_string(framePresentMs)+" resize="+std::to_string(surfaceRecreated)+
                 " anchor="+std::to_string(anchorDrawn));
         }
-#endif
         // Keep fractional milliseconds and include rendering cost in pacing. The wait keeps servicing
         // queued input so this thread's hooks are never deferred for the rest of the frame.
         beginWait();

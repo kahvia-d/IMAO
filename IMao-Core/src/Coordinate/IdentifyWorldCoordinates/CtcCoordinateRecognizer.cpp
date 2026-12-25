@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "CtcCoordinateRecognizer.h"
+#include "CtcLineDecoder.h"
 
 #include "../../Diagnostics/ReproCapture.h"
 #include "../HudLayout.h"
@@ -121,6 +122,8 @@ bool ParseCtcCoord(const std::string& text, int& x, int& y, int& z) {
 
 struct CtcDecodeOutput {
     bool valid = false;
+    bool spacingValid = true;
+    bool separateSuffix = false;
     int x = 0, y = 0, z = 0;
     double minProb = 0.0;
     std::string text;
@@ -286,7 +289,7 @@ nlohmann::json CtcCoordinateRecognizer::RuntimeInfo() const {
 
 namespace {
 template <typename StateT>
-CtcDecodeOutput RunCtcPass(StateT& s, const cv::Mat& bgr320, double minCharProb) {
+CtcDecodeOutput RunCtcPass(StateT& s, const cv::Mat& bgr320, double minCharProb, bool cloud) {
     CtcDecodeOutput res;
     if (!s.api || !s.session || !s.memory || bgr320.rows != kCtcH || bgr320.cols != kCtcW) return res;
     auto& tensor = s.workspace.tensor;
@@ -324,12 +327,7 @@ CtcDecodeOutput RunCtcPass(StateT& s, const cv::Mat& bgr320, double minCharProb)
     s.Check(s.api->GetTensorMutableData(output, reinterpret_cast<void**>(const_cast<float**>(&logits))));
 
     const int T = static_cast<int>(dims[1]);
-    int prev = 0;
-    double curPeak = 0.0;
-    double minProb = 1.0;
-    bool hasChar = false;
-    std::string decoded;
-    decoded.reserve(24);
+    CoordinateCtc::LineDecoder decoder(T, cloud);
 
     for (int t = 0; t < T; ++t) {
         const float* row = logits + t * kCtcClasses;
@@ -346,26 +344,14 @@ CtcDecodeOutput RunCtcPass(StateT& s, const cv::Mat& bgr320, double minCharProb)
             sumExp += std::exp(static_cast<double>(row[c] - maxLogit));
         }
         const double prob = 1.0 / sumExp;
-        if (bestIdx != 0) {
-            if (bestIdx != prev) {
-                if (prev != 0) minProb = std::min(minProb, curPeak);
-                decoded.push_back(kCtcChars[bestIdx - 1]);
-                curPeak = prob;
-                hasChar = true;
-            } else {
-                curPeak = std::max(curPeak, prob);
-            }
-        } else if (prev != 0) {
-            minProb = std::min(minProb, curPeak);
-            curPeak = 0.0;
-        }
-        prev = bestIdx;
+        decoder.Push(bestIdx ? kCtcChars[bestIdx - 1] : 0, t, prob);
     }
-    if (prev != 0) minProb = std::min(minProb, curPeak);
-
-    res.text = std::move(decoded);
-    res.minProb = hasChar ? minProb : 0.0;
-    if (hasChar && res.minProb >= minCharProb && ParseCtcCoord(res.text, res.x, res.y, res.z)) {
+    auto line = decoder.Finish();
+    res.text = std::move(line.text);
+    res.minProb = line.minProb;
+    res.spacingValid = line.spacingValid;
+    res.separateSuffix = line.separateSuffix;
+    if (res.spacingValid && res.minProb >= minCharProb && ParseCtcCoord(res.text, res.x, res.y, res.z)) {
         res.valid = true;
     }
     return res;
@@ -429,13 +415,13 @@ nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool cali
     };
     auto& workspace = state_->workspace;
     const auto roi = workspace.Prepare(crop);
-    auto out = RunCtcPass(*state_, workspace.Resize(roi, cv::INTER_LINEAR), minProb);
+    auto out = RunCtcPass(*state_, workspace.Resize(roi, cv::INTER_LINEAR), minProb, cloudEnhanced_);
     if (timing) timing->firstPassMs = elapsed();
     const char* channel = "ctc-raw";
     if (!out.valid) {
         const auto& enhanced = workspace.Enhance(roi);
         if (timing) timing->enhancementMs = elapsed();
-        auto labOut = RunCtcPass(*state_, enhanced, minProb);
+        auto labOut = RunCtcPass(*state_, enhanced, minProb, cloudEnhanced_);
         if (timing) timing->retryMs = elapsed();
         if (labOut.valid) {
             out = std::move(labOut);
@@ -469,6 +455,8 @@ nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool cali
         {"calibrated", calibrated},
         {"text", out.text},
         {"minProb", out.minProb},
+        {"spacingValid", out.spacingValid},
+        {"separateSuffix", out.separateSuffix},
         {"mirrorBlocked", mirrorBlocked},
         {"selected", selected}
     });

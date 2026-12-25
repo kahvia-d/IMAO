@@ -2,9 +2,7 @@
 #include "..\..\Coordinate\HudLayout.h"
 #include "SimpleCapture.h"
 #include "../../Runtime/FrameStorageAccounting.h"
-#ifdef IMAO_SPATIAL_PREVIEW
 #include "../../Runtime/VisualPitch.h"
-#endif
 #include "..\..\Runtime\StructuredLogger.h"
 #include "..\..\Runtime\OverlayPacing.h"
 #include <iostream>
@@ -597,13 +595,14 @@ bool SimpleCapture::EnsureRoiStaging(ID3D11Texture2D* source)
     UINT widest = 0, totalRows = 0;
     const auto regions = hud::CaptureRegions(layout);
     cv::Rect scenery;
-#ifdef IMAO_SPATIAL_PREVIEW
-    if (haveClientGeometry && DirectionHud::Vision::requested.load(std::memory_order_relaxed))
-        scenery = DirectionHud::Vision::WindowRegion({clientWidth,clientHeight});
-#endif
-    for (size_t i=0; i<regions.size()+!scenery.empty(); ++i)
+    // The outer motion grid spans the client. Use one copy covering the HUD
+    // and scene together. The normal HUD-only path is unchanged.
+    if (haveClientGeometry && DirectionHud::Vision::requested.load(std::memory_order_relaxed) &&
+        !DirectionHud::Vision::WindowRegion({clientWidth,clientHeight}).empty())
+        scenery = {0,0,clientWidth,clientHeight};
+    for (size_t i=0; i<(scenery.empty() ? regions.size() : 1); ++i)
     {
-        const auto& box = i<regions.size() ? regions[i] : scenery;
+        const auto& box = scenery.empty() ? regions[i] : scenery;
         const LONG left = originX + box.x;
         const LONG top = originY + box.y;
         const LONG right = left + box.width;

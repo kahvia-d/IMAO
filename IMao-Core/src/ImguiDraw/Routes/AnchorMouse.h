@@ -4,7 +4,7 @@
 #include <Windows.h>
 
 namespace DirectionHud {
-// Owned by the overlay message pump, only in the opt-in test build. No
+// Owned by the overlay message pump, registered only for modes that use anchors. No
 // desktop coordinates, packet history or persisted camera state.
 class AnchorMouse {
 public:

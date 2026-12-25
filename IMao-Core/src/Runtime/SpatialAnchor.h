@@ -3,6 +3,7 @@
 #include "AnchorAlignment.h"
 #include "MarkerElevation.h"
 #include "NavigationHeight.h"
+#include <array>
 #include <chrono>
 
 namespace DirectionHud {
@@ -16,6 +17,8 @@ struct CameraView {
     double eastSpeed=0,southSpeed=0;
     double rightOffset=0; // player pivot to the right of the optical axis, metres
     AnchorAlignment adjustment{};
+    AnchorPivot pivot = AnchorPivot::Surveyed;
+    AnchorHeading bearing{};
     double Arm() const { return 6.3 - 5.6*travel; }
     double Lift() const {
         // Static scene correspondences at 2560x1440 expand about y=706
@@ -71,6 +74,63 @@ private:
     double pitch=resetDegrees;
 };
 
+// A display-only check for sustained travel. The ordinary guard can fail
+// to acquire at 10 Hz if every step is outside its walking budget. Test the
+// newest *measurement* against a line fitted to earlier fixes only. Never
+// publish that prediction, modify a timestamp or seed the ordinary guard.
+class ForwardTravel {
+    using Fix = NavigationHeight::Fix;
+    using Time = NavigationHeight::Clock::time_point;
+    std::array<Fix,4> samples{};
+    size_t count = 0;
+
+    static double seconds(Time a, Time b) {
+        return std::chrono::duration<double>(a-b).count();
+    }
+public:
+    bool Matches(const Fix& fix, Time now, std::optional<double> heading) {
+        using namespace std::chrono_literals;
+        if (!fix.Fresh(now) || !std::isfinite(fix.x) || !std::isfinite(fix.y)) return false;
+        const auto& last = samples.back();
+        if (count && fix.at < last.at) return false;
+        if (!count || fix.at != last.at) {
+            if (count && (fix.at-last.at > 180ms || fix.at-last.at < 50ms ||
+                std::abs(double(fix.z)-last.z) > 2+24*seconds(fix.at,last.at))) count=0;
+            std::move(samples.begin()+1,samples.end(),samples.begin());
+            samples.back()=fix;
+            count=std::min(count+1,samples.size());
+        } else if (fix.x!=last.x || fix.y!=last.y || fix.z!=last.z) return false;
+        if (count<samples.size() || !heading || !std::isfinite(*heading) || now-fix.at>200ms ||
+            fix.at-samples.front().at<250ms) return false;
+
+        double mx=0, my=0, mt=0;
+        for (int i=0;i<3;++i) {
+            mx+=samples[i].x/3;
+            my+=samples[i].y/3;
+            mt+=seconds(samples[i].at,fix.at)/3;
+        }
+        double vx=0, vy=0, variance=0;
+        for (int i=0;i<3;++i) {
+            const double t=seconds(samples[i].at,fix.at)-mt;
+            vx+=(samples[i].x-mx)*t;
+            vy+=(samples[i].y-my)*t;
+            variance+=t*t;
+        }
+        vx/=variance;
+        vy/=variance;
+        const double speed=std::hypot(vx,vy);
+        if (!(speed>22 && speed<65) ||
+            std::abs(std::remainder(std::atan2(vx,-vy)/rad-*heading,360.))>25) return false;
+        for (int i=0;i<4;++i) {
+            const auto& s=samples[i];
+            const double t=seconds(s.at,fix.at)-mt;
+            if (std::hypot(s.x-mx-vx*t,s.y-my-vy*t) > (i==3 ? 1.6 : 1.25)) return false;
+            if (i && (s.x-samples[i-1].x)*vx+(s.y-samples[i-1].y)*vy<=.5*speed) return false;
+        }
+        return true;
+    }
+};
+
 // Additional on-foot continuity check for drawing a precise anchor only.
 // Never feed a held fix back to localization or to route completion.
 class AnchorPositionGuard {
@@ -79,10 +139,18 @@ class AnchorPositionGuard {
     // observations one interval plus delivery time, without retiming them.
     static constexpr std::chrono::milliseconds stationaryWindow{400};
     std::optional<Fix> previous;
+    ForwardTravel travel;
+    NavigationHeight::Clock::time_point lastForward{};
     bool confirmed=false, stationary=false;
 public:
+    // A fast-only observation must never become a walking interpolation
+    // origin or be followed by an older held reading when the view changes.
+    bool ForwardOnly(const std::optional<Fix>& fix) const {
+        return fix && lastForward!=NavigationHeight::Clock::time_point{} && fix->at==lastForward;
+    }
     std::optional<Fix> Update(const std::optional<Fix>& input, NavigationHeight::Clock::time_point now,
-                              const std::optional<CameraView>& camera={}) {
+                              const std::optional<CameraView>& camera={},
+                              std::optional<double> heading={}) {
         using namespace std::chrono_literals;
         if (previous && !previous->Fresh(now)) { previous.reset(); confirmed=false; }
         if (input && input->Fresh(now) && std::isfinite(input->x) && std::isfinite(input->y) &&
@@ -107,7 +175,14 @@ public:
                 } else if (!confirmed) previous=input;
             }
         }
-        if (confirmed && previous && now-previous->at<=(stationary ? stationaryWindow : 200ms)) return previous;
+        if (input && travel.Matches(*input,now,camera ? heading : std::nullopt) &&
+            input->at>=lastForward && (!previous || previous->at<input->at ||
+                                      (!confirmed && previous->at==input->at))) {
+            lastForward=input->at;
+            return input;
+        }
+        if (confirmed && previous && previous->at>=lastForward &&
+            now-previous->at<=(stationary ? stationaryWindow : 200ms)) return previous;
         return {};
     }
 };
@@ -156,14 +231,15 @@ inline std::optional<Anchor> ProjectAnchor(int width, int height, double east, d
 
 inline std::optional<Anchor> ProjectWorldAnchor(int width,int height,double heading,CameraView camera,
         std::string_view id,MarkerElevation verified,const std::optional<NavigationHeight::Fix>& player,
-        NavigationHeight::Clock::time_point now) {
+        NavigationHeight::Clock::time_point now,const std::optional<NavigationHeight::Fix>& readout={}) {
     if (!player || !player->Fresh(now)) return {};
     const auto target=LookupAnchorPosition(id,verified);
     if (!target) return {};
-    const auto& a=camera.adjustment;
-    if(a.Applies(player->at,now))
-        return ProjectOffset(width,height,target->x-player->x-a.east,target->y-player->y-a.south,
-                             heading+a.yaw,camera,target->z-player->z-a.up);
-    return ProjectOffset(width,height,target->x-player->x,target->y-player->y,heading,camera,target->z-player->z);
+    // Minimap interpolation can move the display point off its integer
+    // cell. Only the original observation at the same time defines that cell.
+    const auto& source=readout && readout->at==player->at ? *readout : *player;
+    const auto a=camera.adjustment.Resolve(camera.pivot,source.x,source.y,source.at,now);
+    return ProjectOffset(width,height,target->x-player->x-a.east,target->y-player->y-a.south,
+                         heading+a.yaw,camera,target->z-player->z-a.up);
 }
 }

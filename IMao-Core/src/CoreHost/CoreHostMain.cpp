@@ -6,6 +6,7 @@
 #include "../Diagnostics/Diagnostics.h"
 #include "../Diagnostics/ReproCapture.h"
 #include "../Runtime/RuntimeStatus.h"
+#include "../Runtime/DirectionMode.h"
 #include "../Runtime/ResourceSnapshotContext.h"
 #include "../Runtime/StructuredLogger.h"
 #include "../Runtime/TextEncoding.h"
@@ -188,6 +189,7 @@ json StatusEvent() {
         { "statusBarEnabled", status.statusBarEnabled },
         { "mapStatusBarEnabled", status.mapStatusBarEnabled },
         { "statusBallEnabled", status.statusBallEnabled },
+        { "directionMode", static_cast<int>(DirectionHud::CurrentMode()) },
         { "diagnosticCapture", ReproCapture::Status() }
     };
 }
@@ -617,6 +619,7 @@ bool ApplyConfigure(const json& command) {
     const auto bar = boolean("statusBarEnabled");
     const auto mapBar = boolean("mapStatusBarEnabled");
     const auto ball = boolean("statusBallEnabled");
+    const auto directionMode = integer("directionMode", 0, static_cast<int>(DirectionHud::Mode::Hybrid));
     const auto autoReplan = boolean("autoReplanEnabled");
     const auto gapFill = boolean("gapFillModeEnabled");
     const auto completionRange = integer("completionRangePixels", NearbySelection::MinimumRangePixels, NearbySelection::MaximumRangePixels);
@@ -647,6 +650,7 @@ bool ApplyConfigure(const json& command) {
     if (bar) RuntimeStatus::SetStatusBarEnabled(*bar);
     if (mapBar) RuntimeStatus::SetMapStatusBarEnabled(*mapBar);
     if (ball) RuntimeStatus::SetStatusBallEnabled(*ball);
+    if (directionMode) DirectionHud::SetMode(static_cast<DirectionHud::Mode>(*directionMode));
     if (autoReplan) RoutePlanningService::SetAutoReplanEnabled(*autoReplan);
     if (gapFill) { RoutePlanningService::SetGapFillModeEnabled(*gapFill); DrawItemBase::ClearMarkerCandidates(true); }
     if (completionRange || guideRange)
@@ -1295,12 +1299,10 @@ __declspec(noinline) static void ProfileFixture(MemoryLifecycle::Recorder& recor
 #endif
 
 int wmain(int argc, wchar_t** wideArgv) {
-#ifdef IMAO_SPATIAL_PREVIEW
-    // In the preview the overlay already has a dedicated low-priority
-    // flow worker. Under game load, nested OpenCV pools can stall even
-    // small crops past the reference lifetime. Set once before workers.
-    cv::setNumThreads(1);
-#endif
+    // OpenCV's pool is process-wide. Only tune it at startup, never while
+    // another worker may be using it during a live display-mode change.
+    if (GetEnvironmentVariableW(L"IMAO_ANCHOR_WORKER", nullptr, 0))
+        cv::setNumThreads(1);
 #ifdef IMAO_MEMORY_PROFILE
     if (argc == 2 && std::wstring_view(wideArgv[1]) == L"--memory-profile-probe") {
         MemoryLifecycle::Recorder probe(true);

@@ -1,6 +1,7 @@
 #include "RoutePlanningServiceTestHost.h"
 #include "Runtime/MarkerElevation.h"
 #include "Runtime/NavigationHeight.h"
+#include "Runtime/DirectionMode.h"
 #include "Runtime/AnchorMotion.h"
 #ifdef IMAO_SPATIAL_PREVIEW
 #include "Runtime/AnchorReadout.h"
@@ -15,6 +16,39 @@ using namespace DirectionHud;
 using Q = MarkerElevation::Match;
 static void Check(bool ok, const char* msg) {
     if (!ok) throw std::runtime_error(msg);
+}
+
+static void CheckDirectionModes() {
+    Check(CurrentMode() == Mode::Off, "navigation cues opt in");
+    struct Case { Mode mode; bool projection, withAnchor, withoutAnchor; };
+    for (auto c : { Case{Mode::Off,false,false,false}, Case{Mode::Arrow,false,true,true},
+                    Case{Mode::Anchor,true,false,false}, Case{Mode::Both,true,true,true},
+                    Case{Mode::Hybrid,true,false,true} }) {
+        SetMode(c.mode);
+        Check(CurrentMode()==c.mode && UsesAnchor(c.mode)==c.projection &&
+              ShowArrow(c.mode,true)==c.withAnchor && ShowArrow(c.mode,false)==c.withoutAnchor,
+              "anchor and arrow visibility");
+    }
+    SetMode(Mode::Off);
+}
+
+static void CheckAnchorOnlyAcquisition() {
+    using namespace std::chrono_literals;
+    using Fix=NavigationHeight::Fix;
+    const auto start=NavigationHeight::Clock::now();
+    RouteContinuity track;
+    AnchorPositionGuard guard;
+    auto sample=[&](auto at,const char* target,int generation=1,int revision=4,int scene=8) {
+        if (!track.Continues(target,generation,revision,scene,at)) guard={};
+        return guard.Update(Fix{344,at,11659,-5076},at);
+    };
+    Check(!ShowArrow(Mode::Anchor,false) && !sample(start,"chest") &&
+          sample(start+100ms,"chest"),"anchor-only confirms a second fix without a painted arrow");
+    Check(!sample(start+200ms,"other") && sample(start+300ms,"other"),"new target reacquires");
+    Check(!sample(start+400ms,"other",2) && !sample(start+500ms,"other",2,5) &&
+          !sample(start+600ms,"other",2,5,9) && sample(start+700ms,"other",2,5,9),
+          "location generation, resize and scene each reset acquisition");
+    Check(!sample(start+1101ms,"other",2,5,9),"a real sample gap discards the fix");
 }
 
 static void CheckHeight() {
@@ -62,6 +96,18 @@ static void CheckDirection() {
     Check(std::abs(Resolve(30,0,90,z,0)->yaw)<.001 &&
           std::abs(Resolve(0,30,90,z,0)->yaw-90*rad)<.001, "relative camera");
     Check(std::abs(Ease({179*rad},{-179*rad},.04).yaw)>178*rad,"shortest arc");
+    {
+        cv::Mat tile(246,246,CV_8UC3);
+        for (int y=0;y<246;y++) for (int x=0;x<246;x++) {
+            const double a=std::atan2(x+.5-246*.506,246*.509-y-.5)/rad;
+            const auto v=static_cast<unsigned char>(50+(std::abs(std::remainder(a,180.))<32.5 ? 25 : 0));
+            tile.at<cv::Vec3b>(y,x)={v,v,v};
+        }
+        const auto fan=CameraFan(tile);
+        Check(!CameraHeading(tile) && !fan.unique && fan.peaks[1].score>=18 &&
+            std::abs(std::remainder(fan.peaks[0].angle-fan.peaks[1].angle,360.))>170,
+            "ambiguous fans must stay available only for temporal association");
+    }
     for (int size : {124,185,246,370}) {
         cv::Mat tile(size,size,CV_8UC4,cv::Scalar(60,60,60,255));
         Check(!CameraHeading(tile), "flat tile");
@@ -300,6 +346,11 @@ static void CheckLead() {
     using namespace std::chrono_literals;
     AnchorLead lead;
     const auto t=NavigationHeight::Clock::now();
+    const AnchorAlignment bridge{t,t+65ms,0.,0.,0.,.25,t,1.5};
+    const auto held = bridge.ForHeading(t);
+    Check(held.yaw==1.75 && held.ForHeading(t).yaw==1.75,"bridge a held compass exactly once");
+    Check(bridge.ForHeading(t+33ms).yaw==.25 && bridge.ForHeading(t+99ms).yaw==.25 &&
+          bridge.ForHeading(t-33ms).yaw==.25,"never add old optical yaw to a different compass sample");
     Check(lead.Update(400,t,t,1)==400,"initial position");
     const auto first=lead.Update(430,t+33ms,t+40ms,1);
     const auto middle=lead.Update(430,t+33ms,t+56ms,1);
@@ -317,6 +368,46 @@ static void CheckLead() {
     Check(!pacing.Fast(true,t+90ms,t+114ms) && !pacing.Fast(true,t+1s,t+1005ms) &&
           pacing.Fast(true,t+3s,t+3005ms),"pressure backs off and recovers");
     Check(!pacing.Fast(true,t+4s,t+4160ms),"single hitch immediately backs off");
+}
+
+static void CheckForwardTravel() {
+    using namespace std::chrono_literals;
+    using Fix=NavigationHeight::Fix;
+    const auto t=NavigationHeight::Clock::now();
+    const CameraView view{-4,0,74};
+    AnchorPositionGuard guard;
+    for (int i=0;i<3;++i) {
+        Fix f{20,t+i*100ms,5.*i,100};
+        Check(!guard.Update(f,f.at,view,90) && !guard.Update(f,f.at+10ms,view,90),
+              "duplicates and three samples cannot establish fast travel");
+    }
+    const Fix fresh{20,t+300ms,15,100};
+    const auto next=guard.Update(fresh,t+320ms,view,90);
+    Check(guard.ForwardOnly(next),"a fast-only reading cannot seed walking interpolation");
+    Check(next && next->at==fresh.at && next->x==15 && next->y==100,
+          "continuous 50 m/s without a vehicle instrument, no extrapolation");
+    Check(!guard.Update(fresh,t+330ms,view,180) && !guard.Update(fresh,t+340ms,{},90) &&
+          !guard.Update(fresh,t+350ms,view) && !guard.Update(fresh,t+360ms,view,NAN),
+          "fast travel requires live corroboration and cannot seed ordinary trust");
+    for (const Fix bad : {Fix{20,t+400ms,28,100},Fix{20,t+400ms,20,105},
+                          Fix{35,t+400ms,20,100},Fix{20,t+620ms,31,100}}) {
+        auto copy=guard;
+        Check(!copy.Update(bad,bad.at,view,90),"no forward bridge for spikes, turns, height jumps or gaps");
+    }
+    Check(!guard.Update(fresh,t+501ms,view,90),"travel cannot refresh the observation");
+    AnchorPositionGuard mixed;
+    for (int i=0;i<4;++i) {
+        const Fix f{20,t+i*100ms,i<3 ? 4.*i : 13.,100};
+        const auto measured=mixed.Update(f,f.at,view,90);
+        if (i>0) Check(measured && measured->at==f.at && mixed.ForwardOnly(measured)==(i==3),
+                       "ordinary samples keep their independent path");
+    }
+    Check(!mixed.Update({},t+301ms,view,180),"no fallback to an older position after fast travel");
+    ForwardTravel turn;
+    for(int i=0;i<4;++i) {
+        const Fix f{20,t+i*100ms,20.,100.-5*i};
+        Check(turn.Matches(f,f.at,359)==(i==3),"camera heading wraps at north");
+    }
 }
 
 static void CheckFlightContinuation() {
@@ -466,6 +557,29 @@ static void CheckSpatialXYZ() {
         return ProjectWorldAnchor(2560,1440,73.43,view,item.itemId,height,fix,t+200ms).value();
     };
     const auto a=aim(pulled),b=aim(middle),c=aim(close);
+    auto orbit=pulled;
+    orbit.pivot=AnchorPivot::Orbit;
+    const auto expected=aim(orbit);
+    orbit.adjustment={fix->at-100ms,t+160ms,2.,1.,-.75,1.};
+    const auto newer=aim(orbit);
+    Check(newer.x==expected.x && newer.y==expected.y && newer.distance==expected.distance &&
+          std::abs(newer.y-a.y)>10,"new OCR keeps orbit geometry, rejects the old motion");
+    orbit.adjustment.sample=fix->at;
+    Check(std::abs(aim(orbit).x-expected.x)>1,"a matching fix still uses measured motion");
+    const auto cell=orbit.adjustment.Resolve(AnchorPivot::Orbit,-7449,-271,t+180ms,t+200ms);
+    const auto zero=orbit.adjustment.Resolve(AnchorPivot::Orbit,0,1.25,t+180ms,t+200ms);
+    const auto powered=orbit.adjustment.Resolve(AnchorPivot::Powered,2,-1,t+180ms,t+200ms);
+    Check(cell.east==-.45 && cell.south==-.45 && cell.up==-.4 && !cell.yaw &&
+          !zero.east && !zero.south && powered.east==.45 && powered.south==-.45 && !powered.up,
+          "centering uses current signed integer coordinates and current pivot");
+    auto moved=*fix;
+    moved.x+=.2;
+    orbit.adjustment={};
+    const auto fractional=ProjectWorldAnchor(2560,1440,73.43,orbit,item.itemId,height,moved,t+200ms,fix);
+    const auto actual=ProjectOffset(2560,1440,world->x-moved.x-.45,world->y-moved.y+.45,73.43,orbit,
+                                    world->z-moved.z+.4);
+    Check(fractional && actual && fractional->x==actual->x && fractional->y==actual->y,
+          "interpolating a readout cannot toggle its cell correction");
     Check(std::abs(a.x-1620)<8 && std::abs(b.x-1690)<8 && std::abs(c.x-1785)<8,
           "surveyed chest projection at far, 23 notches and near");
     Check(a.distance==11 && b.distance==11 && c.distance==11 && a.y<b.y && b.y<c.y &&
@@ -603,11 +717,14 @@ static void Preview(const std::string& root, const std::string& path, int index)
         cv::imwrite(root+"/view"+std::to_string(index)+".png",frame.image),"save previews");
 }
 int main(int argc,char** argv) try {
+    CheckDirectionModes();
+    CheckAnchorOnlyAcquisition();
     CheckHeight();
     CheckDirection();
     CheckAnchor();
     CheckWalkingAnchor();
     CheckFlightContinuation();
+    CheckForwardTravel();
     CheckRegisteredMotion();
     CheckLead();
     CheckStabilizer();

@@ -837,6 +837,15 @@ public sealed partial class SettingsPage : Page
         ToggleSwitch_StatusBar.IsOn = value.StatusBarEnabled;
         ToggleSwitch_MapStatusBar.IsOn = value.MapStatusBarEnabled;
         ToggleSwitch_StatusBall.IsOn = value.StatusBallEnabled;
+        DirectionModeBox.SelectedIndex = value.DirectionMode;
+        DirectionModeSummary.Text = value.DirectionMode switch
+        {
+            1 => UiText.Get("只显示方向箭头。"),
+            2 => UiText.Get("只显示场景锚点，无法定位时不显示提示。"),
+            3 => UiText.Get("保留箭头，能定位时同时显示锚点。"),
+            4 => UiText.Get("优先显示锚点，锚点不可见时改为箭头。"),
+            _ => UiText.Get("不显示箭头或锚点，地图上的路线保持不变。")
+        };
         AutomaticReplan.IsOn = value.AutoReplanEnabled;
         CompletionRangePixels.Value = value.CompletionRangePixels;
         GuideRangePixels.Value = value.GuideRangePixels;
@@ -854,19 +863,27 @@ public sealed partial class SettingsPage : Page
         RestoreRuntime();
     }
 
-    private async Task SaveRuntimeAsync(Func<Task<bool>> update)
+    private async Task SaveRuntimeAsync(Func<Task<bool>> update, InfoBar? message = null)
     {
         if (restoringRuntime || savingRuntime || !IsLoaded) return;
+        message ??= RuntimeMessage;
+        DirectionModeBox.IsEnabled = false;
         savingRuntime = true; RuntimeSettings.IsEnabled = false;
         try
         {
             bool applied = await update();
-            RuntimeMessage.Severity = applied ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
-            RuntimeMessage.Message = applied ? UiText.Get("设置已保存并应用。") : UiText.Get("设置状态：") + coreHost.LastFault;
-            RuntimeMessage.IsOpen = !applied;
+            message.Severity = applied ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
+            message.Message = applied ? UiText.Get("设置已保存并应用。") : UiText.Get("设置状态：") + coreHost.LastFault;
+            message.IsOpen = !applied;
         }
-        catch (Exception error) { RuntimeMessage.Message = error.Message; RuntimeMessage.Severity = InfoBarSeverity.Error; RuntimeMessage.IsOpen = true; }
-        finally { savingRuntime = false; RuntimeSettings.IsEnabled = true; RestoreRuntime(); }
+        catch (Exception error) { message.Message = error.Message; message.Severity = InfoBarSeverity.Error; message.IsOpen = true; }
+        finally { savingRuntime = false; RuntimeSettings.IsEnabled = DirectionModeBox.IsEnabled = true; RestoreRuntime(); }
+    }
+    private async void DirectionMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        int mode = DirectionModeBox.SelectedIndex;
+        if (mode >= 0 && mode != coreHost.Configuration.DirectionMode)
+            await SaveRuntimeAsync(() => coreHost.ConfigureAsync(directionMode: mode), DirectionModeMessage);
     }
     private async void CaptureMethod_SelectionChanged(object sender, SelectionChangedEventArgs e)
     { if (ComboBox_CaptureMethod.SelectedIndex >= 0) await SaveRuntimeAsync(() => coreHost.ConfigureAsync(captureWay: ComboBox_CaptureMethod.SelectedIndex)); }
@@ -2085,6 +2102,7 @@ public sealed partial class SettingsPage : Page
         SettingsGroup_Sync.Visibility = showAll || key == "sync" ? Visibility.Visible : Visibility.Collapsed;
         SettingsGroup_Updates.Visibility = showAll || key == "updates" ? Visibility.Visible : Visibility.Collapsed;
         SettingsGroup_System.Visibility = showAll || key == "system" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsGroup_Experimental.Visibility = showAll || key == "experimental" ? Visibility.Visible : Visibility.Collapsed;
         SettingsGroup_Other.Visibility = showAll || key == "other" ? Visibility.Visible : Visibility.Collapsed;
 
         var primaryStyle = Application.Current.Resources["IMaoPrimaryButtonStyle"] as Style;

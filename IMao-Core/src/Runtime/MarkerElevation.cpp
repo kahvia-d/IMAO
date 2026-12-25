@@ -49,7 +49,6 @@ MarkerElevation LookupMarkerElevation(const ItemDatas& item, Coordinate game, in
 }
 
 std::optional<AnchorPosition> LookupAnchorPosition(std::string_view id, MarkerElevation validated) {
-#ifdef IMAO_SPATIAL_PREVIEW
     struct Site { std::uint64_t id; std::uint32_t placement; AnchorPosition position; };
     static constexpr Site sites[]={
 #include "AnchorPositions.inc"
@@ -61,6 +60,5 @@ std::optional<AnchorPosition> LookupAnchorPosition(std::string_view id, MarkerEl
         [](const Site& s,std::uint64_t key){ return s.id<key; });
     if (site!=std::end(sites) && site->id==marker->id && site->placement==marker->placement &&
         Centimeters(site->position.z)==marker->cm) return site->position;
-#endif
     return {};
 }
