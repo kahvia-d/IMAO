@@ -40,6 +40,7 @@
 #include "Routes/DirectionGlyph.h"
 #include "Routes/AnchorMouse.h"
 #include "Routes/AnchorVision.h"
+#include "../Runtime/AnchorCapture.h"
 #include "../Runtime/AnchorReadout.h"
 #include "../Runtime/RoutePlanningService.h"
 
@@ -611,7 +612,7 @@ int ImGuiOverWindows::start()
         DirectionHud::AnchorDrawTrace trace;
         const bool anchorGameplay=DirectionHud::UsesAnchor(directionMode) && foreground==h_window && markerFrame && markerFrame->focused &&
             !markerFrame->mapVisible && markerFrame->minimapVisible && markerFrame->playerScene>0 &&
-            !GameCaptureTarget::Read() && !DirectionHud::Vision::SceneRegion(clientSize).empty() &&
+            DirectionHud::Vision::CanTrackViewport(clientSize,markerFrame->geometryRevision,GameCaptureTarget::Revision()) &&
             markerFrame->clientRect.right==clientSize.width && markerFrame->clientRect.bottom==clientSize.height;
         const auto cameraInput=anchorMouse.Update(anchorGameplay,markerFrame?markerFrame->playerScene:0,
             markerFrame && !markerFrame->direction.itemId.empty() && markerFrame->direction.target.match==MarkerElevation::Match::Near);
@@ -621,13 +622,13 @@ int ImGuiOverWindows::start()
             captureLate=false;
         }
         auto anchorPixels=cameraInput ? app.ReadCapturedFrame() : nullptr;
-        if (anchorPixels && anchorPixels->image.size()!=clientSize) anchorPixels.reset();
+        if (anchorPixels && (!markerFrame || anchorPixels->geometryRevision!=markerFrame->geometryRevision ||
+                             anchorPixels->image.size()!=clientSize)) anchorPixels.reset();
         const auto readAt=std::chrono::steady_clock::now();
         const bool useIndependent=anchorGameplay && anchorPixels && markerFrame->direction.visualWorld &&
             !markerFrame->minimapReadout.active && markerFrame->minimapMotion.reliable &&
             markerFrame->Fresh(readAt) && markerFrame->routePlayer.Fresh(readAt) &&
             markerFrame->geometryRevision==GameCaptureTarget::Revision() &&
-            anchorPixels->geometryRevision==markerFrame->geometryRevision &&
             anchorPixels->image.cols==markerFrame->clientRect.right && anchorPixels->image.rows==markerFrame->clientRect.bottom &&
             !markerFrame->minimapRoutes.empty() &&
             markerFrame->minimapRoutes.front().profileId==DrawItemBase::MarkerProfile() &&

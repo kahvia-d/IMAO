@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include "Runtime/CaptureStartup.h"
 #include "Runtime/BrowserFrame.h"
+#include "Runtime/AnchorCapture.h"
 #include "WindowsCapture/BitBltCapture/BitBltCapture.h"
 #include <future>
 #include <dwmapi.h>
@@ -68,6 +69,37 @@ int BrowserCaptureRecoveryTests() {
     check(!BrowserFrame::Inspect(client.rowRange(0,530), target, content), "resized client rejected");
     auto old = target; old.surface.right = 970;
     check(!BrowserFrame::Inspect(client, old, content), "stale UIA crop rejected before accessing pixels");
+
+    // The browser client includes chrome and letterboxing. Only the video
+    // rectangle is in game coordinates, including after a same-size move.
+    {
+        using namespace DirectionHud::Vision;
+        GameCaptureTarget::Selection cloud{};
+        cloud.width = 1360; cloud.height = 980;
+        cloud.surface = {40,80,1320,980};
+        cloud.area = {40,170,1320,890};
+        cv::Mat browser(cloud.height,cloud.width,CV_8UC4,cv::Scalar::all(255));
+        BrowserFrame::View(browser,cloud.surface).setTo(cv::Scalar::all(0));
+        auto game = BrowserFrame::View(browser,cloud.area);
+        game.setTo(cv::Scalar::all(60));
+        game.colRange(640,1280).setTo(cv::Scalar::all(160));
+        check(BrowserFrame::Inspect(browser,cloud,content) && content && content->top==90 && content->bottom==810,
+            "video bounds exclude browser chrome and black bars");
+        GameCaptureTarget::Set(cloud);
+        const auto revision = GameCaptureTarget::Revision();
+        check(CanTrackViewport(game.size(),revision,GameCaptureTarget::Revision()),
+            "current browser game viewport allows anchor tracking");
+        cv::Mat panel,wide;
+        check(PrepareScene(CapturePixels(game),panel,wide) && wide.at<uchar>(0,0)==60 &&
+              wide.at<uchar>(539,959)==160, "anchor scene uses only cropped video pixels");
+        cloud.area.top += 10; cloud.area.bottom += 10;
+        GameCaptureTarget::Set(cloud);
+        check(!CanTrackViewport(game.size(),revision,GameCaptureTarget::Revision()),
+            "same-size browser viewport move invalidates previous anchor frame");
+        GameCaptureTarget::Set(std::nullopt);
+        check(CanTrackViewport(game.size(),0,0) && !CanTrackViewport({800,450},0,0),
+            "native game keeps its existing scene size limits");
+    }
 
     WNDCLASSW wc{};
     wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"IMaoBrowserCaptureTest";

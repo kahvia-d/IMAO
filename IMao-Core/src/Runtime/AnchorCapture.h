@@ -3,8 +3,15 @@
 #include "VisualPitch.h"
 #include "../Coordinate/HudLayout.h"
 #include <opencv2/imgproc.hpp>
+#include <cstdint>
 
 namespace DirectionHud::Vision {
+inline bool CanTrackViewport(cv::Size client, std::uint64_t frameRevision, std::uint64_t currentRevision) {
+    // Both capture paths supply game coordinates. A browser crop can move
+    // without changing size, so dimensions alone cannot validate the frame.
+    return frameRevision == currentRevision && !SceneRegion(client).empty();
+}
+
 // WGC packs each rectangle independently. A 16:9 scene covers every HUD
 // box. On a wider or taller client keep only the extra boxes it misses.
 inline auto TrackingRegions(const hud::Layout& layout, bool tracking) {
