@@ -5,7 +5,7 @@
     "version": "2026.12.26.1",
     "sequence": 64,
     "artifactDigest": "ef8892d942c786061b113c661a92cce3f9414d88cd0627fde81d73b4e1301d24",
-    "status": "awaiting-signature",
+    "status": "publishing",
     "sourceCommit": "2a753cc898fb1e6c0a8fb3ff32c7cc702374bc14",
     "id": "a279866e2c564d6f87e4ef9716be579a",
     "previousChannelSequence": 63,
@@ -16,7 +16,9 @@
     "tag": "v2026.12.26.1",
     "requestId": "b9dbcee25209cb5f0a3c7ffa3528bd8266cd3f08542a5811e5d8cf8dc37fc0d5",
     "requestArtifactId": 17864523324,
-    "requestArtifactDigest": "8ac1e1a4b691435e3d8b5dea65a97014da1ffaf2e0d58214b6783cc30d20b44d"
+    "requestArtifactDigest": "8ac1e1a4b691435e3d8b5dea65a97014da1ffaf2e0d58214b6783cc30d20b44d",
+    "responseSha256": "3360403ec98a2dd80aab21bb49a516f9716ecab6a1ef122b35404b48e12a9258",
+    "response": "{\r\n  \"formatVersion\": 1,\r\n  \"requestId\": \"b9dbcee25209cb5f0a3c7ffa3528bd8266cd3f08542a5811e5d8cf8dc37fc0d5\",\r\n  \"keyId\": \"wwmap-production-2026\",\r\n  \"catalogSha256\": \"606c5daa1542fea462c7b05fae892f2fb609f7a35a2469445ccaa2ac1a3f098c\",\r\n  \"approvalSha256\": \"f013eccb3d10d1ce3164fbfd41e27d10960b1ceca773a56af434154fa00515c5\",\r\n  \"catalogSignature\": \"rSxSIqgPKCev\\u002BlP/0KN/o1N/ovVW4qApsj6WTzGO9LakvYApEP3B3Y4/D21YKdpj4\\u002B6oQE1SXzu7SYcR\\u002BgQD3Q==\",\r\n  \"approvalSignature\": \"ZIX3t9MRxRVZBX3UerFGrS1mYRFthZcm4VuDh3O6wNl0t4cYWmNQIIZMUiaRC8IcKob0sfJtSNmtbhAvDU1XSg==\"\r\n}"
   },
   "completed": [
     {
