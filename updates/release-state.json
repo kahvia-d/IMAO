@@ -13,7 +13,10 @@
     "previousStableSha256": "2c5334aadf497acc5c53747eef54c33f5052aca503956c51766615e05c980a0b",
     "releaseId": null,
     "artifactId": 17864915610,
-    "tag": "v2026.12.26.1"
+    "tag": "v2026.12.26.1",
+    "requestId": "b9dbcee25209cb5f0a3c7ffa3528bd8266cd3f08542a5811e5d8cf8dc37fc0d5",
+    "requestArtifactId": 17864523324,
+    "requestArtifactDigest": "8ac1e1a4b691435e3d8b5dea65a97014da1ffaf2e0d58214b6783cc30d20b44d"
   },
   "completed": [
     {
