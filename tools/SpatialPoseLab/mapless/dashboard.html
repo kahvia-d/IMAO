@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>首次飞过 · 无预建地图实验</title>
+<style>
+*{box-sizing:border-box}body{background:#0b121b;color:#edf5fb;margin:0;font:15px/1.7 "Segoe UI","Microsoft YaHei UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1180px;margin:0 auto;padding:36px 26px 70px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,3vw,36px);margin:.2em 0;line-height:1.45}h2{font-size:21px;margin:30px 0 9px}h3{font-size:16px}
+p{color:#b8cadc}small,.foot{color:#9eb6ce;font-size:13px}.foot{margin-top:10px}a{color:#86c3ff}.mint,.kicker{color:#5be4ca}.kicker{font:600 12px "Segoe UI",sans-serif;letter-spacing:2px}.metrics{display:grid;grid-template-columns:repeat(3,1fr);margin:21px 0 24px;gap:14px}
+.card,.panel{border:1px solid #24394d;border-radius:12px;background:#101e2c;overflow:hidden}
+.card{padding:14px 18px}.metrics strong{font-size:25px;display:block;line-height:1.5}
+button,select{font:inherit;font-size:14px;color:#ccdaeb;background:#17293a;border:1px solid #31465a;border-radius:6px;padding:6px 12px;cursor:pointer}button:hover{border-color:#68a596}button[aria-pressed=true]{background:#113730;border-color:#388f82;color:#67edd2}
+nav,.controls,.head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}nav{margin-bottom:10px}
+.grid{display:grid;grid-template-columns:2.05fr minmax(320px,1fr)}.left{background:#070e14;display:flex;flex-direction:column;justify-content:space-around}svg{width:100%;display:block;margin:auto}
+.controls{padding:11px;flex-wrap:nowrap;background:#101b28}input{accent-color:#49d8ba}.controls input{flex:1;width:20%}
+aside{padding:14px 19px}.head{justify-content:space-between}#stamp{font-size:24px}#detail{background:#182c3e;border-radius:7px;padding:10px 12px;color:#bcd0e4;font-size:13px;margin-top:12px}
+#legend label{display:flex;align-items:center;cursor:pointer;padding:5px 0;border-bottom:1px solid #243747;font-size:14px;gap:7px}
+#legend b{margin-left:auto;font-weight:600}#legend input{margin:0}.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right;font-size:14px}th,td{padding:9px 15px;border-bottom:1px solid #24384a}th{background:#17293a;color:#aec3d6;font-weight:500}th:first-child,td:first-child{text-align:left}
+tr:last-child td{border:0}.bar{background:#1d3446;height:8px;width:100%;border-radius:6px}.bar i{display:block;height:8px;border-radius:6px;background:#627eab}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}.two .card{padding:20px}.two p{margin-top:7px}.method p{margin-top:12px}.warn{color:#ffca87}
+@media(max-width:820px){.grid,.two{grid-template-columns:1fr}main{padding:18px 12px}.metrics{gap:6px}.metrics strong{font-size:18px}.card{padding:9px}.metrics small{font-size:12px}.metrics{margin:14px 0}button{font-size:13px;padding:5px 8px}aside{padding:12px 14px}#legend label{font-size:13px}}
+</style>
+<main>
+<div class="kicker">IMAO　 /　 SPATIAL POSE LAB　　 2026.12.25</div>
+<h1>首次飞过，能靠最近两秒定位吗？</h1>
+<p>每个时刻都从空白状态开始。只读取当时能看到的坐标、小地图朝向、飞行仪表和最近的画面，不查询预建地标，也不使用未来帧。</p>
+<div class="metrics">
+<div class="card"><small>最新录像 · 飞行有解</small><strong>13 / 13</strong><small>选定的单帧标注</small></div>
+<div class="card"><small>同帧误差中位数 · px</small><strong class="mint">43.9 → 35.3</strong><small>录像 → 两秒估计</small></div>
+<div class="card"><small>同帧误差 P90 · px</small><strong class="mint">190.9 → 53.7</strong><small>13 帧中有 11 帧改善</small></div>
+</div>
+<nav id="groups"></nav>
+<div class="panel grid"><div class="left"><svg id="stage" viewBox="0 0 1100 664" role="img" aria-label="原始帧局部与落点对照"></svg>
+<div class="controls"><button id="prev" aria-label="前一个">←</button><input type="range" min="0" id="range" aria-label="标注时间"><button id="next" aria-label="后一个">→</button><small id="counter"></small></div></div>
+<aside><div class="head"><b id="stamp"></b><small id="mode"></small></div><div id="legend"></div><div id="detail"></div></aside></div>
+<p class="foot">白圈为人工读取的箱体中心。可按左右键切换时刻，勾选图层对比。误差按原始 2560 × 1440 画面计算，超出裁剪区的落点保留数值。缺失值包括录像中没有可读的锚点、缺少观测或未通过检查。</p>
+<h2>当前组 · 各方案的覆盖率与误差</h2>
+<div class="panel scroll"><table><thead><tr><th>方案</th><th>有解 / 样本</th><th>中位数</th><th>P90</th><th>最大偏差</th><th style="min-width:150px">中位数 · 0–150 px</th></tr></thead><tbody id="stats"></tbody></table></div>
+<p id="paired" class="foot"></p>
+<h2>为什么能边飞边定位</h2>
+<div class="two"><article class="card"><h3>镜头运动提供方向线索</h3><p>先用左侧飞行仪表的弧线和指示符识别状态，再追踪场景中随镜头移动的特征。把短时轨迹、角色坐标和朝向放在一起，求出相机朝向、镜头枢轴和场景点的相对深度。每次估计结束后均丢弃临时几何信息。</p>
+<p>在最新录像的 13 个飞行时刻，仅使用半分辨率画面第 320 行以上的观测，仍有 13 个解。中位误差 34.0 px。所有飞行标注的箱体中心都低于这片区域。</p></article>
+<article class="card"><h3>静止时缺少约束</h3><p>4:38.00 前两秒几乎没有移动，朝向变化约 0.02°。虽然有 234 条当前内点轨迹，估计俯仰仍停在初值附近，落点误差 202.1 px。静止的合成对照同样无法区分两个不同的初始俯仰。</p><p>最新录像近地组中，旧离线方案与本次两秒估计共有 37 个解。中位误差分别为 28.6 和 62.9 px。缺少转动和位移时仍需保留可靠的历史姿态或退回方向提示。</p></article></div>
+<h2>半米修正为什么还不能直接采用</h2>
+<div class="panel scroll"><table><thead><tr><th>片段</th><th>有解</th><th>原坐标中位数</th><th>格心假设中位数</th><th>原坐标 P90</th><th>格心假设 P90</th></tr></thead><tbody id="center"></tbody></table></div>
+<p class="foot">假设屏幕整数来自向零截断，把各轴移到对应一米格的中心。本区域相当于游戏 X + 0.5、Y − 0.5、Z + 0.5 m。相机拟合与目标坐标固定。这个实验只改变投影时的坐标解释。镜头偏移和目标原点仍可能产生相同现象。</p>
+<section class="method"><h2>实验范围与复现条件</h2>
+<p><b>样本。</b> 最新为 12 月 25 日 00:05，旧录像 B、C 分别为 12 月 24 日 22:50 和 23:35。单帧组共 107 个标注。连续组 34 个采样时刻独立标注，与单帧组部分重叠，合计 134 个不同时刻。全部围绕同一箱体。不能据此判断其他区域、目标、角色、宽高比或界面缩放下的精度。</p>
+<p><b>相机模型。</b> 从 C 的三个小块提取仪表模板，只用于识别界面。在近地、普通飞行、加速时采用 74°、86°、94° 的水平视场角假设，按仪表横向位置插值。默认相机后移 6.3 m，枢轴高 0.6 m，普通飞行横偏 1.15 m。左侧仪表可见性和遮挡会影响判断。</p>
+<p><b>对照。</b> 0 秒为本机 <a href="https://arxiv.org/abs/2409.06704">GeoCalib</a> 的单幅中心裁剪，给出近地或飞行类别和固定焦距先验，不使用历史帧。单帧基准保留 OCR 的异常值。多帧方案按 0.1 秒取样，在窗口内检查读数连续性，允许用近期一致的坐标短时外推。采用<a href="https://ieeexplore.ieee.org/document/6096039">视觉里程计</a>中的短窗优化思路。未读取任何地图三维点，箱体世界坐标与人工标注只在投影和评分时使用。</p>
+<p><b>有解条件。</b> 至少 15 条当前轨迹在三个以上时刻符合重投影检查，横纵跨度至少 190 × 60 个半分辨率像素，俯仰绝对值小于 50°。成功拟合仍可能产生较大偏差。上表按各自有解样本统计，表下另列同帧比较。每个窗口都独立重算，短窗长度不等于实时启动延迟。</p>
+<p><b>性能和限制。</b> 轻量对照在相同两秒内选 9 个时刻、最多 85 条轨迹，单线程求解中位耗时约 53 ms，不含解码、光流、坐标和仪表读取。原型使用回看窗口的光流轨迹，尚未验证客户端实时性。单图推理时模型曾报告迭代达到上限，结果保留。所有筛选与参数都经过现有样本的探索，仍需在新地点独立验证。</p></section>
+</main><script>
+const sets=/*RECORDS*/,$=id=>document.getElementById(id);
+const names=['最新 · 飞行','连续 · 急转','连续 · 接近','最新 · 近地','旧录像 · 飞行','旧录像 · 近地'];
+const methods=['live','single-fixed','auto-5','auto-11','auto-21','auto-21-center','upper-21','reduced'];
+const title=['录像原锚点','单帧 · 0 秒','最近 0.4 秒','最近 1 秒','最近 2 秒','两秒 ＋ 格心假设','仅取上方景物','轻量版 · 2 秒'];
+const colors=['#ff9a59','#c6b3ff','#ffdf73','#87b8ff','#45f3d2','#ff91c1','#b9da89','#d0defc'];
+const prefix={B:'22:50',C:'23:35',Q:'00:05'};
+let group=0,idx=0,selected=new Set([0,4,5]);
+function percentile(arr,p){let a=arr.slice().sort((a,b)=>a-b),n=(a.length-1)*p;return a[Math.floor(n)]+(n%1)*(a[Math.ceil(n)]-a[Math.floor(n)])}
+function vals(a,name){return a.filter(r=>r.p[name]).map(r=>r.p[name][2])}
+function num(a,p=.5){return a.length?percentile(a,p).toFixed(1):'—'}
+function time(f){return Math.floor(f/3600)+':'+(f%3600/60).toFixed(2).padStart(5,'0')}
+function compare(){
+ const a=sets[group];let rows='';
+ methods.forEach((m,i)=>{
+  if(i===1&&[1,2].includes(group))return;
+  let v=vals(a,m),w=Math.min(100,Number(num(v))*100/150);
+  rows+='<tr><td style="color:'+colors[i]+'">'+title[i]+'</td><td>'+v.length+' / '+a.length+'</td><td>'+num(v)+'</td><td>'+num(v,.9)+'</td><td>'+num(v,1)+'</td><td><div class="bar"><i style="width:'+w+'%;background:'+colors[i]+'"></i></div></td></tr>'
+ });
+ $('stats').innerHTML=rows;
+ const common=a.filter(r=>r.p.live&&r.p['auto-21']),before=vals(common,'live'),after=vals(common,'auto-21');
+ $('paired').textContent='误差单位为像素。录像与两秒方案共同有解的 '+before.length+' 帧中，误差中位数从 '+num(before)+' 变为 '+num(after)+' px，'+after.filter((x,j)=>x<before[j]).length+' 帧改善。';
+}
+function draw(){
+ const r=sets[group][idx],a=r.ref[0]-r.o[0],b=r.ref[1]-r.o[1];
+ let s='<image width="1100" height="664" href="data:image/jpeg;base64,'+r.im+'"/>';
+ for(let i of selected){
+  let p=r.p[methods[i]];if(!p)continue;
+  let x=p[0]-r.o[0],y=p[1]-r.o[1];
+  s+='<path stroke="'+colors[i]+'" opacity=".9" stroke-dasharray="6 6" stroke-width="2.5" d="M'+a+' '+b+'L'+x+' '+y+'"/><g transform="translate('+x+' '+y+')" stroke-linecap="round"><path d="M-12 0H12M0-12V12" stroke="#08131d" stroke-width="7"/><path d="M-12 0H12M0-12V12" stroke="'+colors[i]+'" stroke-width="3.5"/></g>'
+ }
+ $('stage').innerHTML=s+'<g transform="translate('+a+' '+b+')"><circle r="17" fill="none" stroke="#06141b" stroke-width="6"/><circle r="17" fill="none" stroke="#fff" stroke-width="3"/><circle r="2" fill="#fff"/></g>';
+}
+function render(){
+ let r=sets[group][idx],o=r.obs;
+ $('stamp').textContent=time(r.t);$('mode').textContent=prefix[r.k]+' 录像 · '+(r.mode==='g'?'近地':o.fov>90?'加速':'飞行');
+ $('range').max=sets[group].length-1;$('range').value=idx;$('counter').textContent=(idx+1)+' / '+sets[group].length;
+ $('legend').replaceChildren();
+ methods.forEach((m,i)=>{
+  if(i===1&&[1,2].includes(group))return;
+  const el=document.createElement('label'),p=r.p[m];
+  el.innerHTML='<input type="checkbox" style="accent-color:'+colors[i]+'"><span style="color:'+colors[i]+'">'+title[i]+'</span><b>'+(p?p[2].toFixed(1)+' px':'—')+'</b>';
+  const input=el.firstChild;input.disabled=!p;input.checked=selected.has(i);
+  input.onchange=()=>{if(input.checked)selected.add(i);else selected.delete(i);draw()};
+  $('legend').append(el);
+ });
+ $('detail').textContent=r.good?'两秒窗口内朝向跨度 '+o.turn.toFixed(1)+'°，当前内点轨迹 '+o.n+' 条。估计俯仰 '+o.pitch.toFixed(1)+'°，视场角 '+o.fov+'°。'+(o.fresh===0?'本帧坐标读数异常，使用近期轨迹推算。':'')+(o.sd>1.5?'俯仰约束较弱。':''):'两秒窗口未通过检查。'+(o.n===null?'关键观测缺失。':'当前内点轨迹 '+o.n+' 条。');
+ draw();
+}
+function choose(j){
+ group=j;idx=sets[j].findIndex(r=>r.t===[14862,14856,4761,16680,5358,4560][j]);
+ if(idx<0)idx=0;
+ selected=new Set([0,4,5]);
+ Array.from($('groups').children).forEach((el,k)=>el.setAttribute('aria-pressed',j===k));
+ compare();render()
+}
+names.forEach((name,i)=>{
+ let el=document.createElement('button');el.textContent=name+'　'+sets[i].length;el.onclick=()=>choose(i);$('groups').appendChild(el);
+ let x=vals(sets[i],'auto-21'),y=vals(sets[i],'auto-21-center');
+ $('center').insertAdjacentHTML('beforeend','<tr><td>'+name+'</td><td>'+x.length+' / '+sets[i].length+'</td><td>'+num(x)+'</td><td class="'+(Number(num(y))>Number(num(x))?'warn':'mint')+'">'+num(y)+'</td><td>'+num(x,.9)+'</td><td>'+num(y,.9)+'</td></tr>');
+});
+function step(d){const n=sets[group].length;idx=(idx+n+d)%n;render()}
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
+$('range').oninput=e=>{idx=Number(e.target.value);render()};
+document.addEventListener('keydown',e=>{if(e.target===$('range')||e.altKey||e.metaKey||e.ctrlKey)return;if(['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();step(e.key==='ArrowRight'?1:-1)}});
+choose(0);
+</script></html>

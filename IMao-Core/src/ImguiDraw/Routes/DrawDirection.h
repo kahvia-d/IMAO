@@ -1,11 +1,15 @@
 #pragma once
 #include "../../Runtime/FrameState.h"
-#include "../../Runtime/DirectionCue.h"
+#include "../../Runtime/SpatialAnchor.h"
+#include "../../Runtime/AnchorMotion.h"
 
 namespace DirectionHud {
+struct AnchorDrawTrace;
 class Indicator {
 public:
-    void Draw(const OverlayFrame& frame, const CapturedFrame& capture, const OverlayScreenTransform& motion);
+    bool Draw(const OverlayFrame& frame, const CapturedFrame& capture, const OverlayScreenTransform& motion,
+              std::optional<CameraView> camera, const std::optional<NavigationHeight::Fix>& player,
+              AnchorDrawTrace* trace);
 private:
     using Clock = std::chrono::steady_clock;
     std::string target;
@@ -13,5 +17,11 @@ private:
     Clock::time_point cameraAt{}, drawnAt{};
     std::optional<double> heading;
     Cue previous{};
+    std::optional<cv::Point2d> lastAnchor;
+    AnchorPositionGuard guard;
+    AnchorMotion movement;
+    AnchorLead lead;
+    AnchorStabilizer horizontal;
+    int sceneId=0;
 };
 }

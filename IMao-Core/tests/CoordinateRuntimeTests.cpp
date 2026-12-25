@@ -3,6 +3,9 @@
 #include "Coordinate/IdentifyWorldCoordinates/CtcCoordinateRecognizer.h"
 #include "Runtime/CapturePixels.h"
 #include "Runtime/RuntimeStatus.h"
+#ifdef IMAO_SPATIAL_PREVIEW
+#include "Runtime/AnchorReadout.h"
+#endif
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <chrono>
@@ -48,6 +51,80 @@ static void CheckPackedCoordinatePixels() {
         }
     }
 }
+
+#ifdef IMAO_SPATIAL_PREVIEW
+static void CheckAnchorWorker(const cv::Mat& crop,const CoordinateCandidate& expected) {
+    using namespace DirectionHud;
+    using Clock=NavigationHeight::Clock;
+    const auto check=[](bool pass,const char* why) { if(!pass) throw std::runtime_error(why); };
+    cv::Mat frame(1440,2560,CV_8UC3,cv::Scalar::all(0));
+    crop.copyTo(frame(CtcCoordinateRecognizer::Region(frame.size())));
+    const CapturePixels pixels(frame);
+    auto signal=std::make_shared<LocalizationSignal>();
+    auto seen=signal->Snapshot();
+    std::this_thread::sleep_for(110ms);
+    CoordinateRecognitionRequest r;
+    r.sessionId=22; r.uiGeneration=12; r.frameId=201; r.requestId=101;
+    r.completionSignal=signal;
+    r.capturedAt=Clock::now()-500ms;
+    check(!SubmitAnchorOcr(r,pixels),"stale anchor submission");
+    r.capturedAt=Clock::now();
+    auto ticket=SubmitAnchorOcr(r,pixels);
+    check(bool(ticket),"fresh anchor submission");
+    const auto deadline=Clock::now()+5s;
+    while (!ticket->ready.load() && Clock::now()<deadline) std::this_thread::sleep_for(1ms);
+    check(ticket->ready.load() && ticket->result.status==CoordinateRecognitionStatus::Ready &&
+          ticket->result.candidates.front().z==expected.z,"actual preview OCR");
+    check(!IdentifyWorldCoordinates::HasLatestResult() && signal->Snapshot().result==seen.result,
+          "anchor inference woke localization or occupied its result slot");
+    std::this_thread::sleep_for(55ms);
+    check(!SubmitAnchorOcr(r,pixels),"duplicate capture inference");
+    ++r.requestId;
+    check(IdentifyWorldCoordinates::Submit(r,pixels),"preview blocked priority OCR");
+    check(signal->WaitUntil(seen,Clock::now()+5s,false),"regular inference missing");
+    CoordinateRecognitionResult regular;
+    check(IdentifyWorldCoordinates::TryTakeLatestResult(regular) && regular.requestId==r.requestId &&
+          regular.status==CoordinateRecognitionStatus::Ready && regular.candidates.front().x==expected.x &&
+          regular.inferenceMilliseconds==0,"same capture must reuse raw OCR under normal request identity");
+    ++r.frameId; r.capturedAt=Clock::now();
+    check(!SubmitAnchorOcr(r,pixels),"yield to recent regular OCR");
+    std::this_thread::sleep_for(110ms);
+    ++r.requestId; r.capturedAt=Clock::now();
+    seen=signal->Snapshot();
+    ticket=SubmitAnchorOcr(r,pixels);
+    check(bool(ticket),"priority contention setup");
+    ++r.frameId; ++r.requestId; r.capturedAt=Clock::now();
+    check(IdentifyWorldCoordinates::Submit(r,pixels) && signal->WaitUntil(seen,Clock::now()+5s,false) &&
+        IdentifyWorldCoordinates::TryTakeLatestResult(regular) && regular.frameId==r.frameId &&
+        regular.inferenceMilliseconds>0 && ticket->ready.load(),"normal worker owns priority result");
+    std::this_thread::sleep_for(110ms);
+    seen=signal->Snapshot();
+    AnchorReadout reader;
+    const AnchorContext key{22,12,3,8,"p","r","chest"};
+    const Coordinate visual(expected.x,expected.y);
+    const auto start=Clock::now();
+    auto capture=start;
+    int used=0;
+    for (int i=0;i<120;++i) {
+        std::this_thread::sleep_until(start+std::chrono::microseconds(1000000LL*i/60));
+        const auto now=Clock::now();
+        if (i%2==0) capture=now;
+        auto fix=reader.Update(key,visual,300+i/2,capture,now,{},[&](CoordinateRecognitionRequest q) {
+            return SubmitAnchorOcr(std::move(q),pixels);
+        });
+        if (fix) {
+            check(fix->x==expected.x && fix->y==expected.y && fix->z==expected.z,"preview XYZ mismatch");
+            ++used;
+        }
+    }
+    const auto& stats=reader.Stats();
+    check(stats.submitted>1 && stats.done>1 && stats.published>0 && used>0 &&
+          !IdentifyWorldCoordinates::HasLatestResult() && signal->Snapshot().result==seen.result,
+          "independent sampling produced no usable XYZ or leaked into normal path");
+    std::cout<<"PASS real CTC preview in 2s, submitted="<<stats.submitted<<" done="<<stats.done
+             <<" published="<<stats.published<<" consumedTicks="<<used<<" localizationWakes=0\n";
+}
+#endif
 
 int main(int argc,char**argv) {
     auto require=[](bool b){if(!b)throw std::runtime_error("coordinate runtime invariant failed");};
@@ -181,6 +258,9 @@ int main(int argc,char**argv) {
             }
         }
         std::cout << "PASS real worker failure publishes failed backend and later successful recognition recovers\n";
+#ifdef IMAO_SPATIAL_PREVIEW
+        CheckAnchorWorker(crop,result.candidates.front());
+#endif
         IdentifyWorldCoordinates::Shutdown();require(!IdentifyWorldCoordinates::isLoaded.load());
         IdentifyWorldCoordinates::BeginPreload((model/"missing"/"coordinate-ctc").string());
         require(!IdentifyWorldCoordinates::AwaitReady(error)&&!error.empty());

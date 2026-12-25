@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>空间锚点 · 录像对照</title>
+<style>
+*{box-sizing:border-box} body{margin:0;background:#10161e;color:#edf1f7;font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif} main{width:min(1340px,96vw);margin:auto;padding:18px 0}
+header,nav,.stats,.bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}
+h1{font-weight:580;font-size:23px;margin:0}p,small{color:#acbbc9}
+.stats{font-variant-numeric:tabular-nums;margin:12px 0}
+button,select{border:1px solid #435161;border-radius:7px;background:#1b2531;color:#fff;padding:8px 13px;font-size:14px;cursor:pointer}button:hover{background:#344456}
+section{position:relative;background:black;aspect-ratio:16/9;border-radius:8px;overflow:hidden}img,svg{position:absolute;width:100%;height:100%;inset:0}svg{filter:drop-shadow(0px 1px 2px #000)}
+input[type=range]{width:100%;accent-color:#55dfd0}label{cursor:pointer}input[type=checkbox]{accent-color:#55dfd0}
+.bar{justify-content:flex-start;margin-top:10px}span{font-variant-numeric:tabular-nums}b{font-weight:550}small{font-size:13px}
+</style>
+<main>
+<header><h1>空间锚点 · 录像对照</h1>
+<nav><select id="group"><option value="">所有标注</option><option value="field">新区域</option><option value="far">新区域远处箱体</option><option value="flight">旧区域飞行</option><option value="ground">旧区域地面</option></select>
+<select id="filter"><option value="">全部结果</option><option value="miss">无投影</option><option value="large">偏差超过 100 像素</option><option value="gain">恢复显示</option></select>
+<button onclick="move(-1)">← 上一帧</button><button onclick="move(1)">下一帧 →</button></nav></header>
+<div class="stats"><span id="time"></span><span id="overview"></span></div>
+<section><img id="photo" alt="录屏画面"><svg viewBox="0 0 2560 1440" id="overlay"></svg></section>
+<input aria-label="标注序号" id="scrub" type="range" min="0" step="1">
+<div class="bar" id="legend"></div>
+<p>用左右方向键切换标注，点击图例切换标记。误差按 2560 × 1440 原画面计算。蓝绿色标记为离线回放的投影位置。背景中的游戏界面、箭头与锚点均来自原始录像。</p>
+<small>箱体中心由人工标注。录制版锚点取自图像检测，未检出时不计误差。回放使用此前的画面、坐标与小地图朝向，不读取标注。这里没有模拟实时绘制延迟、鼠标输入或路线状态。</small>
+</main>
+<script>
+const rows=/*references*/[], names={N:"02:26:36",Q:"00:05:07",C:"23:35:52",B:"22:50:25"}
+const $=id=>document.getElementById(id), colors=['#fff','#ffad5c','#42ffda'],labels=['＋ 箱体中心','○ 录制版','◇ 新投影']
+let ar=[],i=0,visible=[true,true,true]
+function pick(){
+ const g=$('group').value,f=$('filter').value
+ ar=rows.filter(r=>(!g||r.g===g)&&(!f||({miss:r.values[2][0]==null,large:r.values[2][2]>100,gain:r.values[1][0]==null&&r.values[2][0]!=null})[f]))
+ i=0;$('scrub').max=Math.max(0,ar.length-1);show()
+}
+function move(n){if(ar.length){i=(i+n+ar.length)%ar.length;show()}}
+function show(){
+ const r=ar[i];$('overlay').innerHTML='';$('legend').innerHTML=''
+ if(!r){$('overview').textContent='没有符合条件的标注';$('photo').removeAttribute('src');$('time').textContent='';return}
+ $('scrub').value=i;$('photo').src='../'+r.img
+ const sec=r.f/60
+ $('time').textContent='录像 '+names[r.k]+'　'+Math.floor(sec/60)+':'+(sec%60).toFixed(2).padStart(5,'0')+'　帧 '+r.f
+ $('overview').textContent=(i+1)+' / '+ar.length+'　录制版检出 '+ar.filter(x=>x.values[1][0]!=null).length+'　新投影有效 '+ar.filter(x=>x.values[2][0]!=null).length
+ r.values.forEach(([x,y,e],j)=>{
+ const el=document.createElement('label');el.style.color=colors[j]
+ el.innerHTML='<input type="checkbox" '+(visible[j]?'checked':'')+'> '+labels[j]+(e!=null?'　'+e+' px':j?'　'+(j===1?'未检出':'无投影'):'')
+ el.firstChild.onchange=()=>{visible[j]=!visible[j];show()};$('legend').appendChild(el)
+ if(x==null||!visible[j])return
+ const shape=['<path d="M-17 0H17 M0 -17V17"/>','<circle r="24"/>','<path d="M0 -30L25 0L0 30L-25 0Z"/>'][j]
+ $('overlay').innerHTML+='<g stroke="'+colors[j]+'" stroke-width="4" fill="none" transform="translate('+x+' '+y+')">'+shape+'</g>'
+ })
+}
+$('group').onchange=$('filter').onchange=pick
+$('scrub').oninput=e=>{i=+e.target.value;show()}
+document.onkeydown=e=>{if(e.target.tagName!=='SELECT'&&['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();move(e.key==='ArrowLeft'?-1:1)}}
+pick()
+</script>
+</html>

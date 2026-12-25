@@ -9,6 +9,9 @@
 #include "../../Runtime/OcrBackendOperation.h"
 #include "../../Runtime/ReadoutWorkSchedule.h"
 #include "CtcCoordinateRecognizer.h"
+#ifdef IMAO_SPATIAL_PREVIEW
+#include "AnchorOcr.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -83,6 +86,57 @@ public:
         if (!started_ || !initializationComplete_ || !IdentifyWorldCoordinates::isLoaded.load() ||
             (lastSubmittedAt_ != std::chrono::steady_clock::time_point{} &&
                 now - lastSubmittedAt_ < (request.deadlineScheduled ? std::chrono::milliseconds(50) : kMinimumSubmissionInterval))) return false;
+        auto queued = Prepare(std::move(request), source, now);
+#ifdef IMAO_SPATIAL_PREVIEW
+        // Localization can displace a preview crop that hasn't started yet.
+        if (pendingRequest_ && pendingRequest_->anchor) {
+            CoordinateRecognitionResult dropped;
+            dropped.status = CoordinateRecognitionStatus::Stale;
+            pendingRequest_->anchor->Finish(std::move(dropped));
+        }
+        lastRegularFrame_ = {queued.request.sessionId, queued.request.uiGeneration, queued.request.frameId};
+#endif
+        pendingRequest_ = std::move(queued);
+        lastSubmittedAt_ = now;
+        condition_.notify_all();
+        return true;
+    }
+
+#ifdef IMAO_SPATIAL_PREVIEW
+    std::shared_ptr<DirectionHud::AnchorTicket> SubmitAnchor(CoordinateRecognitionRequest request,
+                                                           const CapturePixels& source) {
+        using namespace std::chrono_literals;
+        std::unique_lock lock(mutex_, std::try_to_lock);
+        const auto now = std::chrono::steady_clock::now();
+        const FrameKey key{request.sessionId, request.uiGeneration, request.frameId};
+        if (!lock || !started_ || !initializationComplete_ || !IdentifyWorldCoordinates::isLoaded.load() ||
+            pendingRequest_ || processing_ || latestResult_ || !request.frameId || key == lastRegularFrame_ ||
+            key == lastAnchorFrame_ || now < request.capturedAt || now - request.capturedAt >= 120ms ||
+            now - lastSubmittedAt_ < kMinimumSubmissionInterval || now - lastAnchorAt_ < 50ms) return {};
+        request.completionSignal.reset();
+        auto queued = Prepare(std::move(request), source, now);
+        if (queued.request.snapshot.empty()) return {};
+        auto ticket = std::make_shared<DirectionHud::AnchorTicket>();
+        queued.anchor = ticket;
+        pendingRequest_ = std::move(queued);
+        lastAnchorAt_ = now;
+        lastAnchorFrame_ = key;
+        condition_.notify_all();
+        return ticket;
+    }
+#endif
+
+private:
+    struct QueuedRequest {
+        CoordinateRecognitionRequest request;
+        cv::Size sourceFrameSize;
+        std::chrono::steady_clock::time_point queuedAt{};
+#ifdef IMAO_SPATIAL_PREVIEW
+        std::shared_ptr<DirectionHud::AnchorTicket> anchor;
+#endif
+    };
+    QueuedRequest Prepare(CoordinateRecognitionRequest request, const CapturePixels& source,
+                          std::chrono::steady_clock::time_point now) {
         const size_t sourceBytes = source.Storage().total() * source.Storage().elemSize();
         const cv::Size sourceSize = source.size();
         const auto region = CtcCoordinateRecognizer::Region(sourceSize);
@@ -92,13 +146,10 @@ public:
                 " ownedBytes=" + std::to_string(request.snapshot.total() * request.snapshot.elemSize()) +
                 " cropped=" + std::to_string(!sourceSize.empty()));
         request.submittedAt = now;
-        pendingRequest_ = QueuedRequest{ std::move(request), sourceSize };
-        pendingRequest_->queuedAt = std::chrono::steady_clock::now();
-        lastSubmittedAt_ = now;
-        condition_.notify_all();
-        return true;
+        return {std::move(request), sourceSize, std::chrono::steady_clock::now()};
     }
 
+public:
     bool HasResult() { std::scoped_lock lock(mutex_); return latestResult_.has_value(); }
 
     bool TakeResult(CoordinateRecognitionResult& result) {
@@ -207,6 +258,11 @@ public:
             pendingRequest_.reset();
             latestResult_.reset();
             lastSubmittedAt_ = {};
+#ifdef IMAO_SPATIAL_PREVIEW
+            lastAnchorAt_ = {};
+            lastRegularFrame_ = lastAnchorFrame_ = {};
+            processing_ = false;
+#endif
             inputStorageTraces_ = 0;
             IdentifyWorldCoordinates::isLoaded.store(false);
         }
@@ -262,6 +318,11 @@ private:
         } catch (...) {
             Diagnostics::Record("ocr-color-warmup","failed, retry on actual enhanced input");
         }
+#ifdef IMAO_SPATIAL_PREVIEW
+        // A normal request may arrive just after a preview started on the
+        // very same capture. Reuse only its raw recognition, never a position.
+        std::optional<CoordinateRecognitionResult> lastRaw;
+#endif
         while (!stopToken.stop_requested()) {
             QueuedRequest queued;
             auto& request = queued.request;
@@ -274,6 +335,9 @@ private:
                 if (stopToken.stop_requested()) return;
                 queued = std::move(*pendingRequest_);
                 pendingRequest_.reset();
+#ifdef IMAO_SPATIAL_PREVIEW
+                processing_ = true;
+#endif
             }
 
             const auto workerStart = ThreadWorkTiming::Read();
@@ -290,7 +354,15 @@ private:
             result.capturedAt = request.capturedAt;
             result.status = CoordinateRecognitionStatus::NoCandidate;
             try {
-                result = Recognize(request, queued.sourceFrameSize);
+#ifdef IMAO_SPATIAL_PREVIEW
+                if (!queued.anchor && lastRaw && lastRaw->sessionId == request.sessionId &&
+                    lastRaw->uiGeneration == request.uiGeneration && lastRaw->frameId == request.frameId &&
+                    lastRaw->capturedAt == request.capturedAt) {
+                    result.candidates = std::move(lastRaw->candidates);
+                    result.status = lastRaw->status;
+                } else
+#endif
+                    result = Recognize(request, queued.sourceFrameSize);
             }
             catch (const cv::Exception& exception) {
                 Diagnostics::Record("ocr-worker", std::string("OpenCV exception: ") + exception.what());
@@ -302,6 +374,10 @@ private:
                 Diagnostics::Record("ocr-worker", "unknown exception");
             }
             const auto workerEnd = ThreadWorkTiming::Read();
+#ifdef IMAO_SPATIAL_PREVIEW
+            lastRaw.reset();
+            if (queued.anchor) lastRaw = result;
+#endif
             const double inferenceMs = result.inferenceMilliseconds;
             result.processingFinishedAt = workerEnd.at;
             const auto publishLockStartedAt = std::chrono::steady_clock::now();
@@ -312,7 +388,12 @@ private:
                     publishLockAcquiredAt - publishLockStartedAt).count();
                 result.submittedAt = request.submittedAt;
                 result.completedAt = std::chrono::steady_clock::now();
-                latestResult_ = std::move(result);
+#ifdef IMAO_SPATIAL_PREVIEW
+                processing_ = false;
+                if (queued.anchor) queued.anchor->Finish(std::move(result));
+                else
+#endif
+                    latestResult_ = std::move(result);
             }
             if (auto signal = request.completionSignal.lock()) signal->NotifyResult();
             if (workerEnd.at - request.submittedAt >= std::chrono::milliseconds(50) ||
@@ -337,11 +418,15 @@ private:
     bool started_ = false;
     bool initializationComplete_ = false;
     std::string error_;
-    struct QueuedRequest {
-        CoordinateRecognitionRequest request;
-        cv::Size sourceFrameSize;
-        std::chrono::steady_clock::time_point queuedAt{};
+#ifdef IMAO_SPATIAL_PREVIEW
+    struct FrameKey {
+        std::uint64_t session{}, generation{}, frame{};
+        bool operator==(const FrameKey&) const = default;
     };
+    FrameKey lastRegularFrame_, lastAnchorFrame_;
+    bool processing_ = false;
+    std::chrono::steady_clock::time_point lastAnchorAt_{};
+#endif
     std::optional<QueuedRequest> pendingRequest_;
     size_t inputStorageTraces_ = 0;
     std::optional<CoordinateRecognitionResult> latestResult_;
@@ -404,3 +489,10 @@ void IdentifyWorldCoordinates::Shutdown() {
 }
 
 bool IdentifyWorldCoordinates::HasLatestResult() { return Runtime().HasResult(); }
+
+#ifdef IMAO_SPATIAL_PREVIEW
+std::shared_ptr<DirectionHud::AnchorTicket> DirectionHud::SubmitAnchorOcr(
+    CoordinateRecognitionRequest request, const CapturePixels& source) {
+    return Runtime().SubmitAnchor(std::move(request), source);
+}
+#endif

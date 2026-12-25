@@ -1,5 +1,6 @@
 #pragma once
 #include "../../Runtime/DirectionCue.h"
+#include "../../Runtime/SpatialAnchor.h"
 
 namespace DirectionHud {
 struct Point { float x, y; };
@@ -9,6 +10,32 @@ struct Layout {
 };
 inline Layout Place(int width, int height) {
     return {{width * .5f, height * .28f}, std::max(.8f, std::min(width/1920.f, height/1080.f))};
+}
+
+// A hollow marker keeps the object visible. The small dot at its foot is the
+// projected position; the distance stays above the silhouette.
+template<class Painter>
+void PaintAnchor(Painter& p, const Anchor& anchor, float scale) {
+    const auto at=[&](float x,float y) -> Point {
+        return {float(anchor.x)+x*scale,float(anchor.y)+y*scale};
+    };
+    constexpr unsigned shade=0x211a19, gold=0xffc45a, ivory=0xfffae6;
+    const Point top=at(0,-36), right=at(12,-23), tip=at(0,-9), left=at(-12,-23);
+    const Point corners[]={top,right,tip,left};
+    for (int i=0;i<4;++i) {
+        p.Line(corners[i],corners[(i+1)%4],shade,205,4.6f*scale);
+    }
+    for (int i=0;i<4;++i) {
+        p.Line(corners[i],corners[(i+1)%4],i==0||i==3?ivory:gold,255,2.25f*scale);
+    }
+    p.Triangle(at(-5,-16),at(5,-16),tip,gold,255);
+    const auto dot=[&](float r, unsigned color) {
+        p.Triangle(at(-r,0),at(0,-r),at(r,0),color,255);
+        p.Triangle(at(-r,0),at(r,0),at(0,r),color,255);
+    };
+    dot(3.5f,shade);
+    dot(2.4f,ivory);
+    p.Label(at(0,-49),anchor.distance,scale,ivory,shade);
 }
 
 // Draw in client pixels. The test rasterizer uses exactly the same faces and strokes.

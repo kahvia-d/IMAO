@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-Hans"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>山崖箱体 · 三维定位离线实验</title>
+<style>
+*{box-sizing:border-box}body{background:#0b1017;color:#ebf3fb;font:15px/1.7 "Segoe UI","Microsoft YaHei UI",sans-serif;margin:0;font-variant-numeric:tabular-nums}
+main{max-width:1180px;margin:auto;padding:36px 26px 60px}h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,3vw,36px);margin:.16em 0;line-height:1.5;letter-spacing:.01em}
+h2{font-size:21px;line-height:1.5;margin-bottom:12px}h3{font-size:17px;margin-bottom:6px}small,.small{font-size:13px;color:#a7bbce}
+.label{color:#53e3c9;font:600 12px/1.6 "Segoe UI",sans-serif;letter-spacing:.14em}p{color:#c2cfdd}a{color:#81c8ff}b{color:#edf6ff}.accent{color:#53e3c9}
+button{color:#bed1df;font:inherit;font-size:14px;background:#172230;border:1px solid #2d3b4b;border-radius:7px;padding:7px 14px;cursor:pointer}
+button:hover{border-color:#7ab1c6}button[aria-pressed=true]{background:#173630;color:#6bf9dd;border-color:#348b7d}
+nav,.controls,.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}nav{margin:26px 0 12px}.panel{background:#111b27;border:1px solid #223043;border-radius:12px;overflow:hidden}
+.flex{display:grid;grid-template-columns:minmax(0,2.06fr) minmax(310px,1fr)}.left{background:#06090e;min-width:0;display:flex;flex-direction:column;justify-content:space-between}
+svg{width:100%;display:block;max-height:515px;margin:auto}aside{padding:19px 21px;display:flex;flex-direction:column;gap:12px}
+#stamp{font-size:27px;letter-spacing:.02em}#count{float:right;line-height:45px}.controls{padding:12px;flex-wrap:nowrap;background:#101821}
+input{accent-color:#47d6c0}.controls input{width:25%;flex:1}#markers label{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid #253344;font-size:14px;cursor:pointer}
+#markers input{margin:0;cursor:pointer}#markers .metric{margin-left:auto;font-weight:600;white-space:nowrap}#note{background:#192736;border-radius:6px;padding:10px 12px;font-size:13px;color:#d3e1ef}
+section{margin-top:34px}article{padding:20px 22px}.two{display:grid;grid-template-columns:1fr 1fr;gap:15px}#foot{margin-top:10px}.scroll{overflow:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}td,th{text-align:right;padding:12px 15px}th{font-weight:500;color:#a4bccf;background:#172434}td{border-top:1px solid #243142}td:first-child,th:first-child{text-align:left}
+.summary{margin:12px 0 16px}#cloud{display:block;width:100%;height:365px;touch-action:none;cursor:grab;background:radial-gradient(ellipse,#122535,#080d14)}#cloud:active{cursor:grabbing}.actions{padding:12px}
+.actions span{margin-left:auto}.method p{margin-top:12px}.num{display:block;font-size:23px;font-weight:600;margin-bottom:8px}.warn{color:#ffc774}
+@media(max-width:820px){.flex,.two{grid-template-columns:1fr}main{padding:22px 14px}aside{gap:6px;padding:12px 15px}button{padding:6px 10px}.actions span{width:100%;margin:0}#cloud{height:290px}article{padding:14px}#markers label{font-size:13px}}
+</style>
+<main>
+<header><div class="label">IMAO　 /　 SPATIAL POSE LAB　　 2026.12.25</div>
+<h1>飞行急转时，三维地标能找回锚点吗？</h1>
+<p>在同一处山崖，三段旧录像用于建图，00:05 的新录像用于复测。急转能找回部分丢失的锚点。飞近时，即使固定相机估计，仅改变箱体在局部地图中的位置，也能大幅改变投影误差。</p></header>
+<nav id="groups" aria-label="切换实验"></nav>
+<div class="panel flex">
+<div class="left">
+<svg id="image" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="箱体周围画面与投影位置对照"></svg>
+<div class="controls"><button id="prev" aria-label="上一帧">←</button><input type="range" min="0" aria-label="选择样本" id="time"><button id="next" aria-label="下一帧">→</button><small id="seq"></small></div>
+</div>
+<aside>
+<div><small id="count"></small><b id="stamp"></b></div>
+<p id="focus"></p>
+<div id="markers"></div>
+<div id="note"></div>
+<small>勾选图层可比较落点。误差按 2560 × 1440 原图计算。虚线指向估计位置，裁剪区外的点保留读数。</small>
+</aside>
+</div>
+<p class="small" id="foot">白圈标出人工读取的箱体中心。橙色表示录像里实际显示的锚点。未显示或未通过检查的估计记作缺失。可用左右方向键切换样本。</p>
+<section>
+<h2>01　同一帧上的落点误差</h2>
+<div class="panel scroll"><table><thead><tr><th>比较方法</th><th>各自有解</th><th>共同帧</th><th>中位数 · px</th><th>P90 · px</th><th>后者更准</th></tr></thead><tbody>
+<tr><td>飞行　录像 → 三维定位</td><td>13、9 / 13</td><td>9</td><td class="accent">35.4 → 14.7</td><td>89.9 → 34.5</td><td>7 / 9</td></tr>
+<tr><td>飞行　上一轮离线 → 三维定位</td><td>9、9 / 13</td><td>6</td><td>20.5 → 12.6</td><td>63.6 → 39.1</td><td>5 / 6</td></tr>
+<tr><td>近地　录像 → 三维定位</td><td>41、22 / 46</td><td>18</td><td>75.2 → 34.6</td><td>116.6 → 48.5</td><td>16 / 18</td></tr>
+<tr><td>近地　上一轮离线 → 三维定位</td><td>38、22 / 46</td><td>21</td><td class="warn">27.8 → 35.2</td><td>76.0 → 50.4</td><td>11 / 21</td></tr>
+<tr><td>近地　上一轮离线 → 三维加坐标约束</td><td>38、22 / 46</td><td>21</td><td>27.8 → 28.7</td><td>76.0 → 53.5</td><td>13 / 21</td></tr>
+<tr><td>近地　仅对齐地图 → 联合优化地图</td><td>33、22 / 46</td><td>21</td><td>216.8 → 35.2</td><td>403.2 → 50.4</td><td>21 / 21</td></tr>
+</tbody></table></div>
+<p class="summary small">每行独立取交集。P90 表示 90% 的误差不超过该数值。共同帧可能偏向容易识别的场景，必须同时看有解数量。单帧表中“录像”只计画面上能读到原锚点的帧。</p></section>
+<section>
+<h2>02　为什么相机朝向看起来准，箱体仍会偏？</h2>
+<div class="two">
+<article class="panel"><h3>4:36.00　近地远景占主导</h3><span class="num warn">278 m 地标　/　36 m 目标</span>
+<p>38 个匹配点通过检查。每次随机保留约四分之三，从原解出发重新拟合，共 40 次。相对原解的变化量在第 90 百分位分别为俯仰 <b>0.04°</b>、相机位置 <b>3.94 m</b>、箱体投影 <b>152.6 px</b>。这些数值衡量稳定性，与上表的实测误差含义不同。</p></article>
+<article class="panel"><h3>只保留视觉方向的对照</h3><span class="num accent">106.7 → 14.0 px</span>
+<p>同一帧，使用画面读出的角色坐标和固定镜头偏移来推算相机位置，单独保留三维求得的朝向。放到全部 22 个近地解，中位误差只从 35.2 降到 33.2 px，P90 反而从 50.1 升到 89.9 px。角色坐标的读取误差与镜头偏移也会影响近距离投影。</p></article>
+</div>
+<p class="summary">近地样本的地标距离中位数约为目标距离的 8.37 倍，飞行为 1.63 倍（先逐帧计算比值，再取中位数）。小幅平移对远景造成的像素变化很小，同样的平移在近处会放大。重采样投影变化 P90 的组内中位数分别为 30.4 和 1.7 px。</p></section>
+<section><h2>03　短时跟踪能补回哪些时刻？</h2>
+<div class="panel scroll"><table><thead><tr><th>片段</th><th>单帧 → 加短时跟踪</th><th>跟踪中位数</th><th>跟踪 P90</th><th>跟踪最大误差</th></tr></thead><tbody>
+<tr><td>4:07.40 – 4:07.90　急转</td><td>9 → 13 / 16</td><td>12.5 px</td><td>21.9 px</td><td>24.0 px</td></tr>
+<tr><td>1:18.70 – 1:19.55　接近</td><td>6 → 16 / 18</td><td class="warn">71.3 px</td><td>108.4 px</td><td>123.4 px</td></tr>
+</tbody></table></div>
+<p class="summary">按原帧率用 LK 光流传递已定位的三维点，并定期重新匹配。两段共 34 个采样时刻，15 个单帧解增加到 29 个。接近时，旧地标持续参与定位，落点仍可能明显漂移。两段与单帧组有重叠，采用独立裁剪和重新标注，不能合并成 93 个独立样本。</p></section><section>
+<h2>补充对照　固定相机，把箱体重新定位到飞行地图</h2>
+<p class="summary">接近段里有 8 个时刻，换掉约四分之一匹配点后，落点变化的 P90 不超过 5 px，实测误差却全部超过 50 px。即使给相同内点重新拟合焦距，接近段的中位误差也只由 71.3 降到 59.4 px，急转段则由 12.5 升到 16.3 px。仅凭内部稳定性很难识别这种偏差。</p>
+<p class="summary">冻结地图与全部新录像相机解。使用 22:50 录像的 2 个视角和 23:35 录像的 14 个视角，根据旧画面人工标出的箱体中心做鲁棒三角测量。所得位置相对原坐标偏西 0.92 m、偏北 0.27 m、偏下 0.30 m，合计约 1 m。下面只替换这一处箱体的投影坐标，未使用新录像的标注拟合。粉色十字显示该结果。</p>
+<div class="panel scroll"><table><thead><tr><th>验证组</th><th>帧数</th><th>中位数 · px</th><th>P90 · px</th><th>最大误差 · px</th></tr></thead><tbody>
+<tr><td>飞行单帧</td><td>9</td><td class="accent">14.7 → 3.2</td><td>34.5 → 12.1</td><td>63.5 → 21.8</td></tr>
+<tr><td>急转跟踪</td><td>13</td><td>12.5 → 8.6</td><td>21.9 → 12.6</td><td>24.0 → 13.7</td></tr>
+<tr><td>接近跟踪</td><td>16</td><td class="accent">71.3 → 21.7</td><td>108.4 → 32.6</td><td>123.4 → 43.5</td></tr>
+<tr><td>对照　套用到近地地图</td><td>22</td><td class="warn">35.2 → 50.7</td><td>50.1 → 75.5</td><td>106.7 → 130.7</td></tr>
+</tbody></table></div>
+<p class="summary">单独使用 23:35 的 14 个视角，9 个飞行单帧的中位误差也降到 4.9 px。这个实验能确认目标在局部地图中的相对位置会显著影响落点。单个箱体不足以区分地图配准、局部形变、镜头模型和箱体坐标定义各自的贡献。无法把约 1 m 的差值直接推广到其他目标。接近人工标注精度的数值只供参考。</p>
+</section><section><h2>04　旧录像恢复的局部三维地标</h2>
+<div class="panel"><div class="actions"><button id="fly">飞行地图</button><button id="ground">近地地图</button><button id="reset">重置视角</button><span id="howmany" class="small"></span></div>
+<canvas id="cloud" aria-label="可旋转的三维点云"></canvas></div>
+<p class="small summary">拖动旋转，滚轮缩放。蓝绿色为地标，金色为建图相机中心，白色十字为箱体位置，网格间距 50 m。近地合并显示三个分别对齐的模型。这里展示的是稀疏估计，无法据此读取精确地形。</p></section>
+<section class="method">
+<h2>05　复现实验与结论边界</h2>
+<p><b>数据隔离。</b> 12 月 24 日 21:09、22:50、23:35 三段旧录像用于建图。手动选定新录像的时刻与飞行或近地类别。单帧三维主实验仅用场景特征求位姿，求解阶段不使用当前角色坐标、箱体坐标或手工落点。求解后再投影目标并评分。额外的角色坐标实验单独列出。1:18.00 的高度读取异常，保留其纯视觉结果，跳过依赖坐标的朝向对照。</p>
+<p><b>建图。</b> 对半分辨率画面加遮罩，提取 RootSIFT 并做几何验证。通过 <a href="https://colmap.github.io/pycolmap/pycolmap.html">PyCOLMAP</a> 增量重建，相似变换对齐到游戏坐标系。联合优化时以旧录像角色位置和朝向作软约束，重估相机、焦距与三维点。五个模型中有一个飞行子图尺度退化，排除后保留四个。</p>
+<p><b>定位。</b> 参考 <a href="https://github.com/cvg/Hierarchical-Localization/blob/master/hloc/localize_sfm.py">hloc 的 2D–3D 对应与绝对位姿估计</a>，按多视图匹配选点，使用带随机采样的 PnP 求相机姿态和位置。水平视场角尝试近地 74°，飞行 86° 或 94°。单帧至少 10 个内点，分布跨度至少为半分辨率的 180 × 60 像素，检查横滚、俯仰和目标在镜头前方。31 个通过的单帧解中，未发现落在手工箱体中心 90 px 内的内点。</p>
+<p><b>限制。</b> 缺少独立的真实相机位姿。评分针对同一箱体的近似中心，包含人工读数、锚点定义和坐标误差。当前实验没有验证跨区域泛化或实时帧率。下一步应在有独立地标的画面上区分位置不稳定、焦距或镜头偏移有系统误差、光流累计偏差，再决定何时采用视觉位置。</p>
+</section></main>
+<script>
+const sets=/*REPLAY*/, maps=/*CLOUD*/, $=id=>document.getElementById(id);
+const tabs=['飞行 · 13 帧','近地 · 46 帧','急转 · 连续 16 帧','接近 · 连续 18 帧'];
+const colors=['#ffffff','#ff9855','#74aeff','#35ffce','#d8a4ff','#fcdc62','#ff76ac'];
+const labels=['箱体中心','录像中的锚点','上一轮离线估计','三维定位','三维朝向 ＋ 角色位置','三维定位 ＋ 坐标约束','飞行地图重估箱体'];
+const trail=labels.slice(0,2).concat(['对齐地图 ＋ 跟踪','优化地图 ＋ 跟踪','优化地图单帧','','飞行地图重估箱体']);
+let group=0,index=0,shown=[true,true,true,true,false,false];
+const pad=n=>String(n).padStart(2,'0');
+function ts(f){return Math.floor(f/3600)+':'+pad(Math.floor(f/60)%60)+'.'+pad(Math.round(f%60*100/60))}
+function drawImage(r){
+ const [w,h]=r.wh;const im=$('image');im.setAttribute('viewBox','0 0 '+w+' '+h);
+ let svg='<image width="'+w+'" height="'+h+'" href="data:image/jpeg;base64,'+r.img+'"/>';
+ const [a,b]=r.p[0].map((v,k)=>v-r.o[k]);
+ for(let i of [5,4,2,1,3,6,0]){
+  const p=r.p[i];if(!p||!shown[i])continue;
+  const [x,y]=p.map((v,k)=>v-r.o[k]);
+  const c=colors[i];
+  if(i&&shown[0])svg+='<path d="M'+a+' '+b+' L'+x+' '+y+'" fill="none" stroke="'+c+'" stroke-width="2" stroke-dasharray="6,6" opacity=".86"/>';
+  const shape=i?'<path d="M-11 0H11M0 -11V11"/>':'<circle r="14"/><circle r="1"/>';
+  svg+='<g transform="translate('+x+' '+y+')" fill="none" stroke-linecap="round"><g stroke="#030b14" stroke-width="6">'+shape+'</g><g stroke="'+c+'" stroke-width="3">'+shape+'</g></g>';
+ }
+ im.innerHTML=svg;
+}
+function render(){
+ const data=sets[group],r=data[index],main=group<2?labels:trail;
+ $('time').max=data.length-1;$('time').value=index;
+ $('stamp').textContent=ts(r.f);$('seq').textContent=(index+1)+' / '+data.length;
+ $('count').textContent=r.n+' 个内点';
+ $('focus').textContent=group===0?'仅使用旧录像建成的地图，单帧估计新录像中的相机位置和朝向。':group===1?'对比完整视觉位姿与保留角色位置的结果。':group===2?'急转期间的相邻画面，每隔两帧取样。':'接近箱体期间的相邻画面，每隔三帧取样。';
+ $('note').textContent=r.note;
+ $('markers').replaceChildren();
+ r.p.forEach((point,i)=>{
+  if(group!==1&&i===5)return;
+  const row=document.createElement('label');
+  const value=point?(i?Math.hypot(point[0]-r.p[0][0],point[1]-r.p[0][1]).toFixed(1)+' px':'参照'):'—';
+  row.innerHTML='<input type="checkbox" style="accent-color:'+colors[i]+'"><span style="color:'+colors[i]+'">'+(i===6&&group===1?'套用飞行地图偏移':main[i])+'</span><span class="metric">'+value+'</span>';
+  const input=row.firstChild;input.checked=shown[i];input.disabled=!point;
+  input.onchange=()=>{shown[i]=input.checked;drawImage(r)};
+  $('markers').appendChild(row);
+ });
+ drawImage(r);
+}
+function choose(i){
+ group=i;index=sets[i].findIndex(r=>r.f===[14862,16560,14862,4761][i]);
+ shown=[true,true,true,true,i===1,false,i!==1];
+ Array.from($('groups').children).forEach((el,k)=>el.setAttribute('aria-pressed',k===i));
+ render();
+}
+tabs.forEach((label,i)=>{let btn=document.createElement('button');btn.textContent=label;btn.onclick=()=>choose(i);$('groups').appendChild(btn)});
+function step(d){let n=sets[group].length;index=(index+n+d)%n;render()}
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
+$('time').oninput=e=>{index=+e.target.value;render()};
+document.addEventListener('keydown',e=>{if(e.target===$('time')||e.altKey||e.ctrlKey||e.metaKey)return;if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();step(e.key==='ArrowLeft'?-1:1)}});
+choose(0);
+let which=0,azimuth,elevation,zoom,drag;
+const cv=$('cloud'),ctx=cv.getContext('2d');
+function plot(){
+ const dpr=Math.min(2,window.devicePixelRatio||1),w=cv.clientWidth,h=cv.clientHeight;
+ cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);ctx.scale(dpr,dpr);
+ const data=maps[which],sca=zoom*Math.min(w/850,h/430);
+ const ca=Math.cos(azimuth),sa=Math.sin(azimuth),ce=Math.cos(elevation),se=Math.sin(elevation);
+ function proj(x,y,z){return [w*.5+sca*(x*ca-y*sa),h*.55-sca*((y*ca+x*sa)*se+z*ce)]}
+ function segment(a,b){ctx.moveTo(...proj(...a));ctx.lineTo(...proj(...b))}
+ ctx.strokeStyle='#274253';ctx.lineWidth=.6;ctx.beginPath();
+ for(let m=-500;m<=500;m+=50){segment([m,-500,0],[m,500,0]);segment([-500,m,0],[500,m,0])}ctx.stroke();
+ ctx.fillStyle=which?'#64e3d9ce':'#5ee1d78f';
+ for(let p of data.x){let [x,y]=proj(...p);ctx.fillRect(x,y,1.8,1.8)}
+ ctx.fillStyle='#ffbf5d';for(let p of data.c){let [x,y]=proj(...p);ctx.fillRect(x-1.7,y-1.7,3.4,3.4)}
+ const [x,y]=proj(0,0,0);
+ ctx.beginPath();ctx.moveTo(x-9,y);ctx.lineTo(x+9,y);ctx.moveTo(x,y-9);ctx.lineTo(x,y+9);ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();
+ ctx.fillStyle='#fff';ctx.font='13px Microsoft YaHei UI,sans-serif';ctx.fillText('箱体',x+12,y-8);
+ $('howmany').textContent=data.x.length.toLocaleString('zh-CN')+' 个地标　/　'+data.c.length+' 个相机记录';
+}
+function reset(whichMap){which=whichMap;azimuth=.58;elevation=.62;zoom=which ? .62 : 1.15;
+ $('fly').setAttribute('aria-pressed',!which);$('ground').setAttribute('aria-pressed',!!which);plot()}
+cv.onpointerdown=e=>{drag=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId)};
+cv.onpointermove=e=>{if(!drag)return;azimuth+=(e.clientX-drag[0])*.01;elevation=Math.max(-1.57,Math.min(1.57,elevation+(e.clientY-drag[1])*.01));drag=[e.clientX,e.clientY];plot()};
+cv.onlostpointercapture=cv.onpointerup=()=>drag=null;
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom=Math.max(.2,Math.min(12,zoom*Math.exp(-e.deltaY*.001)));plot()},{passive:false});
+$('reset').onclick=()=>reset(which);$('fly').onclick=()=>reset(0);$('ground').onclick=()=>reset(1);
+window.addEventListener('resize',plot);reset(0);
+</script></html>

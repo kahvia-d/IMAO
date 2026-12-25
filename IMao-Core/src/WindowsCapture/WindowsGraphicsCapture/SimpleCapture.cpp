@@ -2,6 +2,9 @@
 #include "..\..\Coordinate\HudLayout.h"
 #include "SimpleCapture.h"
 #include "../../Runtime/FrameStorageAccounting.h"
+#ifdef IMAO_SPATIAL_PREVIEW
+#include "../../Runtime/VisualPitch.h"
+#endif
 #include "..\..\Runtime\StructuredLogger.h"
 #include "..\..\Runtime\OverlayPacing.h"
 #include <iostream>
@@ -592,8 +595,15 @@ bool SimpleCapture::EnsureRoiStaging(ID3D11Texture2D* source)
 
     std::vector<RoiSlot> slots;
     UINT widest = 0, totalRows = 0;
-    for (const auto& box : hud::CaptureRegions(layout))
+    const auto regions = hud::CaptureRegions(layout);
+    cv::Rect scenery;
+#ifdef IMAO_SPATIAL_PREVIEW
+    if (haveClientGeometry && DirectionHud::Vision::requested.load(std::memory_order_relaxed))
+        scenery = DirectionHud::Vision::WindowRegion({clientWidth,clientHeight});
+#endif
+    for (size_t i=0; i<regions.size()+!scenery.empty(); ++i)
     {
+        const auto& box = i<regions.size() ? regions[i] : scenery;
         const LONG left = originX + box.x;
         const LONG top = originY + box.y;
         const LONG right = left + box.width;

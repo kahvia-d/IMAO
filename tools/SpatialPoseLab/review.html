@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>相机姿态研究 · 四段录像离线复核</title>
+<style>
+*{box-sizing:border-box}body{background:#101820;color:#edf4f6;font:15px/1.68 "Segoe UI","Microsoft YaHei",sans-serif;margin:0}
+main{max-width:1200px;margin:auto;padding:32px 28px 70px}
+h1{font-size:32px;margin:6px 0}h2{font-size:21px;margin:30px 0 10px}p{margin:6px 0 14px}small,.muted{color:#a9bfcc;font-size:14px}
+.eyebrow{color:#6bdfc1;font:600 13px Consolas,monospace;letter-spacing:2px}
+.nav,.markers,.step{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+button,select{color:#eaf3f9;border:1px solid #42535e;background:#1d2b38;border-radius:7px;padding:8px 12px;cursor:pointer;font:inherit}
+button:hover,button.active{background:#a8ebd5;color:#122b29}
+button:focus-visible{outline:2px solid white}
+.grid{display:grid;grid-template-columns:2.05fr 1fr;gap:16px}.panel{background:#192631;padding:20px;border-radius:12px}
+#scene{background:#080d11;border-radius:10px;width:100%;display:block}
+#stamp{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+#readouts label{display:flex;gap:6px;align-items:center;padding:10px 0;border-bottom:1px solid #354650;cursor:pointer}
+#readouts b{margin-left:auto;font-variant-numeric:tabular-nums}
+#readouts input{accent-color:#65d9bd}
+#range{width:100%;accent-color:#65d9bd;cursor:pointer}
+#stepText{margin-left:auto;color:#a9bfcc}#ticks{display:flex;height:28px;gap:2px}
+#ticks button{flex:1;padding:0;min-width:1px;border:0;border-radius:3px;background:#354650}#ticks button.now{outline:2px solid white}
+table{width:100%;border-collapse:collapse;text-align:left;font-variant-numeric:tabular-nums}td,th{padding:10px;border-bottom:1px solid #354650}th{color:#91b6c7;font-size:13px}
+a{color:#8cdbc9}b.good{color:#7ce2c9}.scroll{overflow:auto}li{margin-bottom:6px}strong{color:#f0faf7}
+@media(max-width:800px){.grid{grid-template-columns:1fr}main{padding:20px 12px}h1{font-size:24px}td,th{white-space:nowrap}.panel{padding:12px}}
+</style>
+<main>
+<div class="eyebrow">IMAO　/　2026.12.25　/　离线实验</div>
+<h1>锚点偏了多少，镜头停下后还会不会漂移？</h1>
+<p class="muted">四段 2560 × 1440 录像 · 同一处山崖宝箱 · 107 个手工估计的箱体中心 · 本页可离线打开</p>
+<p>多角度场景匹配显著改善了反复转镜后的垂直漂移。快速飞行时仍会失去匹配，部分画面给出的误差更大。当前结果只支持继续离线研究。</p>
+<div class="nav" id="groups"></div>
+<div class="grid">
+<section><svg id="scene" viewBox="0 0 1024 684" xmlns="http://www.w3.org/2000/svg"><image id="back" width="1024" height="684"/><g id="over"></g></svg>
+<div class="step"><button id="prev">← 上一帧</button><button id="next">下一帧 →</button><select id="jump" aria-label="选择画面"></select><span id="stepText"></span></div>
+<input type="range" min="0" id="range" aria-label="逐帧定位">
+<div id="ticks"></div><small>彩条按实验落点误差分组，绿色 ≤ 40 px，黄色 ≤ 80 px，红色 &gt; 80 px，灰色表示无解。分组仅供浏览。</small>
+</section>
+<section class="panel">
+<div id="stamp"></div><div id="readouts"></div>
+<p class="muted" id="note"></p><small>可勾选图层。灰度裁片中原有的菱形和箭头属于录像。基准是箱体中心，误差单位为原始画面像素。白色交互徽标随画面变化，未当作箱体真值。</small>
+</section>
+</div>
+<h2>区分落点精度和出解数量</h2>
+<div class="scroll"><table><thead><tr><th>对照组</th><th>标注</th><th>原方法 / 实验有解</th><th>共同帧</th><th>中位误差 px</th><th>P90 误差 px</th><th>改善帧数</th></tr></thead><tbody id="results"></tbody></table></div>
+<p class="muted">每行只比较双方都给出投影的帧。两列有解数分别计算。无解没有记作零误差。每个时刻权重相同，连续画面相关，不能据此推算全图成功率。不同年代录像各自使用当时的客户端。</p>
+<h2>三项值得复核的结果</h2>
+<ul>
+<li><strong>静止漂移</strong>　00:05 录像的 4:36 与 4:38，实拍白点向上移动 96 px，联合估计的纵坐标只变化约 3 px。在 4:26 与 4:30，白点原来相差 163 px，重算后相差约 8 px。</li>
+<li><strong>丢失后的恢复</strong>　1:49 至 2:14 每秒取五个时刻，原片一直显示箭头。只用本段历史有 22 / 125 个时刻能求出俯仰，加入旧录像后有 58 / 125 个。有解不保证位置正确。五个可标注时刻只恢复三个。</li>
+<li><strong>急转仍有风险</strong>　00:05 录像的 1:19.5，受约束的两视图法误差接近 200 px。4:07.7 时图像严重模糊，实验没有给出落点。旧版与新版样本相互交叠，不能将各行样本量相加。</li>
+</ul>
+<h2>如何读这组实验</h2>
+<p>用坐标、朝向和过去视角筛选照片候选。在保留的上方场景内提取 SIFT，使用归一化描述子匹配，以远景近似纯旋转，按直立相机分解俯仰。多组独立解一致时才保存为参考，失锁时可直接向这些关键帧配准。参考不会从连续传播的解中反复生成。姿态求解不读取箱体标签或客户端投影。</p>
+<p>最新录像用本段过去 14 秒以及 21:09、22:50、23:35 三段旧录像。另在 23:35 录像测试，候选仅含本段过去和更早两段。旧录像会改变匹配覆盖和误差分布。同一地点的重复视角不能说明其他地形同样有效。没有使用完整三维场景地图或全局束调整。</p>
+<p>飞行单独用最多五组 0.2 至 1 秒基线。通用本质矩阵分解在 37 个标注时刻里得到 9 个解。另一组使用玩家位移、画面朝向、近似镜头臂长及按速度选择的视场角，联合拟合极线残差，得到 21 个解。两组使用的几何假设和筛选条件不同。37 个时刻包括一个不在传感器采样网格内的旧样本和无法读出朝向等情况。</p>
+<p>同帧对照用原有独立回放程序，以 30 Hz 向跟踪器传入画面，5 Hz 输入朝向、10 Hz 输入坐标，模拟零读取延迟，最终统一位置、朝向和投影参数，只替换俯仰。其参考值与实拍会有差异。实拍包含采集、平滑和呈现延迟。手工标注包含运动模糊和实体原点偏移，几像素差异不宜解读为可靠提升。</p>
+<p>本机以 OpenCV 双线程抽测 12 帧，在半分辨率画面上提取特征的耗时中位数约 181 ms，尚未计入匹配和求解。这里的每秒五个时刻是离线取样密度，不代表实时吞吐率。</p>
+<h2>研究参考</h2>
+<p><a href="https://doi.org/10.1007/s11263-006-0002-3">Brown 与 Lowe 的全景拼接</a> 提供旋转配准的参照。
+<a href="https://arxiv.org/abs/1502.00956">ORB-SLAM</a> 和 <a href="https://github.com/cvg/Hierarchical-Localization">hloc</a> 提供关键帧重定位与候选检索思路。
+飞行基线使用 <a href="https://docs.opencv.org/4.13.0/d9/d0c/group__calib3d.html">OpenCV 两视图几何</a>。实验借鉴方法，未部署完整 SLAM 系统。</p>
+</main>
+<script>
+const sets=/*DATA*/;
+const $=id=>document.getElementById(id);
+const marks=['箱体中心','录像白点','同帧原俯仰','实验落点','轨迹倾角'];
+const colors=['#fff','#ff9c75','#b6a3ff','#37ffd0','#edcf65'];
+const names=['00:05 · 加旧录像','00:05 · 仅本段历史','23:35 · 早期录像复测','飞行 · 三段录像'];
+const clip={Q:'00:05',C:'23:35',B:'22:50'};
+const clock=r=>clip[r.key]+'　'+Math.floor(r.f/3600)+':'+(r.f/60%60).toFixed(2).padStart(5,'0');
+const err=(r,i)=>r.points[i]===null?null:Math.hypot(...r.points[i].map((v,k)=>v-r.points[0][k]));
+let group=0,index=0,show=[true,true,false,true,false];
+function render(){
+ const list=sets[group], r=list[index];$('stamp').textContent=clock(r);
+ $('back').setAttribute('href','data:image/jpeg;base64,'+r.jpg);
+ $('jump').value=index;$('range').value=index;$('stepText').textContent=(index+1)+' / '+list.length;
+ let markup='';$('readouts').replaceChildren();
+ marks.forEach((m,i)=>{
+  if((i===4&&group!==3)||(i===2&&(group===2||r.key!=='Q')))return;
+  const d=err(r,i),p=r.points[i],col=colors[i];
+  const label=document.createElement('label');
+  label.innerHTML='<input type="checkbox" '+(show[i]?'checked':'')+'><span style="color:'+col+'">'+m+'</span><b>'+(d===null?'无解':i===0?p.join(', '):d.toFixed(1)+' px')+'</b>';
+  label.firstChild.onchange=e=>{show[i]=e.target.checked;render()};$('readouts').append(label);
+  if(p===null||!show[i])return;
+  const [x,y]=p.map((v,k)=>v-r.origin[k]);
+  const shapes=['<circle r="22"/>','<path d="M-13 0H13M0 -13V13"/>','<rect x="-10" y="-10" width="20" height="20"/>','<circle r="12"/><circle r="2"/>','<path d="M-10 -10L10 10 M-10 10L10 -10"/>'];
+  markup+='<g transform="translate('+x+' '+y+')" fill="none"><g stroke="#071419" stroke-width="8">'+shapes[i]+'</g><g stroke="'+col+'" stroke-width="4">'+shapes[i]+'</g></g>';
+ });
+ $('over').innerHTML=markup;$('note').textContent='原片帧号 '+r.f+'。'+(r.points[3]?'':'本帧实验没有给出足够可信的解。');
+ [...$('ticks').children].forEach((el,k)=>el.classList.toggle('now',index===k));
+}
+function go(i){index=(i+sets[group].length)%sets[group].length;render()}
+function choose(g){
+ group=g;let list=sets[g];$('range').max=list.length-1;
+ $('jump').replaceChildren();$('ticks').replaceChildren();
+ [...$('groups').children].forEach((b,k)=>b.classList.toggle('active',g===k));
+ list.forEach((r,k)=>{
+  $('jump').add(new Option(clock(r),k));
+  let btn=document.createElement('button'),d=err(r,3);
+  btn.title=clock(r);btn.setAttribute('aria-label',btn.title);btn.onclick=()=>go(k);
+  if(d!==null)btn.style.background=d<=40?'#41c7ac':d<=80?'#dda94e':'#eb7666';
+  $('ticks').append(btn)
+ });go(g<2?list.findIndex(r=>r.f===16560):g===3?list.findIndex(r=>r.key==='Q'&&r.f===4770):0);
+}
+names.forEach((name,g)=>{let b=document.createElement('button');b.textContent=name;b.onclick=()=>choose(g);$('groups').append(b)});
+$('prev').onclick=()=>go(index-1);$('next').onclick=()=>go(index+1);
+$('range').oninput=e=>go(+e.target.value);$('jump').onchange=e=>go(+e.target.value);
+document.addEventListener('keydown',e=>{if(['INPUT','SELECT'].includes(e.target.tagName))return;if(e.key==='ArrowRight')go(index+1);if(e.key==='ArrowLeft')go(index-1)});
+function pct(v,p){v.sort((a,b)=>a-b);let i=(v.length-1)*p;return (v[Math.floor(i)]+(i%1)*(v[Math.ceil(i)]-v[Math.floor(i)])).toFixed(1)}
+function report(name,data,j){
+ let a=data.filter(r=>r.points[j]),b=data.filter(r=>r.points[3]),pair=a.filter(r=>r.points[3]);
+ let x=pair.map(r=>err(r,j)),y=pair.map(r=>err(r,3)),wins=y.filter((z,i)=>z<x[i]).length;
+ let row=[name,data.length,a.length+' / '+b.length,pair.length,pct([...x],.5)+' → '+pct([...y],.5),pct(x,.9)+' → '+pct(y,.9),wins];
+ $('results').insertAdjacentHTML('beforeend','<tr>'+row.map(v=>'<td>'+v+'</td>').join('')+'</tr>');
+}
+report('00:05 · 实拍 vs 本段',sets[1],1);report('00:05 · 实拍 vs 加旧录像',sets[0],1);
+report('00:05 · 同帧 vs 加旧录像',sets[0],2);report('23:35 · 实拍 vs 复测',sets[2],1);
+report('三段飞行 · 轨迹 vs 位移约束',sets[3],4);report('00:05 飞行 · 同帧 vs 位移约束',sets[3].filter(r=>r.key==='Q'),2);
+choose(0);
+</script></html>

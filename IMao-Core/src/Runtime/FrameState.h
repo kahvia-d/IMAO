@@ -53,6 +53,9 @@ struct OverlayFrame {
         std::string itemId;
         MarkerElevation target;
         std::optional<NavigationHeight::Fix> player;
+        // Only populated for an eligible preview. Keep the layout identical
+        // across all translation units, including those built without preview.
+        std::optional<Coordinate> visualWorld;
     } direction;
 
     bool Fresh(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) const {

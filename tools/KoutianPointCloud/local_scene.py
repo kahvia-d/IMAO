@@ -1,4 +1,4 @@
-"""Read only plain Levels/8 entity placements from the local version-12 config package.
+"""Read plain entity placements from the local version-12 config package (Levels/8 by default).
 
 No package discovery, protected content, decompression, or general asset export.
 Index format here is specific to the inspected build. Refuse other layouts.
@@ -23,8 +23,9 @@ def read_at(stream, start, length):
     return result
 
 
-def directory(stream: BinaryIO):
-    """Return the name -> metadata location mapping for just one world."""
+def directory(stream: BinaryIO, *, levels=None):
+    """Read only named levels. The default single-world caller uses integer keys."""
+    allowed = {f"Levels/{level}/": level for level in (levels if levels is not None else (8,))}
     length = stream.seek(0, 2)
     check(length > 512, "Invalid package size")
     footer = read_at(stream, length - 512, 512)
@@ -77,11 +78,11 @@ def directory(stream: BinaryIO):
         seen += entries
         for _ in range(entries):
             file_name, location = name(), integer()
-            if path != "Levels/8/":
+            if path not in allowed:
                 continue
             stem = file_name.removesuffix(".bytes")
             check(stem.isdecimal() and file_name.endswith(".bytes"), "Unexpected level entry")
-            key = int(stem)
+            key = int(stem) if levels is None else (allowed[path], int(stem))
             check(key not in records, "Duplicate level entity")
             records[key] = location
     check(seen == total, "Incomplete directory")
@@ -105,7 +106,7 @@ def plain_record(stream, metadata, start, location):
     return read_at(stream, offset + 53, size)
 
 
-def placement(data, expected_id):
+def placement(data, expected_id, *, survey_only=True):
     """Read a small subset of the Entity FlatBuffer. Coordinates use game units."""
     def integer(p):
         return struct.unpack_from("<I", data, p)[0]
@@ -130,7 +131,7 @@ def placement(data, expected_id):
     root = fields(0)
     check(text(root[0]) == "Entity" and integer(root[7]) == expected_id, "Entity mismatch")
     area = integer(root[17]) if 17 in root else 0
-    if area not in (1601, 1602, 1603, 1612):
+    if survey_only and area not in (1601, 1602, 1603, 1612):
         return None
     pos = fields(fields(root[15])[0])
     xyz = [struct.unpack_from("<f", data, pos[j])[0]/100 if j in pos else 0.0
@@ -139,7 +140,7 @@ def placement(data, expected_id):
     if not any(xyz):
         return None
     x, y, z = xyz
-    if area == 1612 and not (2060 < x < 2270 and 3310 < y < 3530):
+    if survey_only and area == 1612 and not (2060 < x < 2270 and 3310 < y < 3530):
         return None
     return dict(id=expected_id, area=area, name=text(root[4]), kind=text(root[5]),
                 x=x, y=y, z=z, defaultZ=2 not in pos)

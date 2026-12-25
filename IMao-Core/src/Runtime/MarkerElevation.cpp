@@ -15,6 +15,17 @@ constexpr Record table[] = {
 #include "MarkerElevation.inc"
 };
 
+const Record* Find(std::string_view text) {
+    if (text.empty() || text.front()=='0') return nullptr;
+    std::uint64_t id=0;
+    const auto end=text.data()+text.size();
+    const auto parsed=std::from_chars(text.data(),end,id);
+    if (parsed.ec!=std::errc{} || parsed.ptr!=end) return nullptr;
+    const auto it=std::lower_bound(std::begin(table),std::end(table),id,
+        [](const Record& r,std::uint64_t key){ return r.id<key; });
+    return it!=std::end(table) && it->id==id ? it : nullptr;
+}
+
 int Centimeters(double coordinate) {
     return static_cast<int>(std::floor(coordinate * 100 + 0.500001));
 }
@@ -30,14 +41,26 @@ std::uint32_t Placement(const ItemDatas& item, Coordinate game) {
 }
 
 MarkerElevation LookupMarkerElevation(const ItemDatas& item, Coordinate game, int gravity) {
-    if (item.layer.stopKind != StopKind::Catalog || item.itemId.empty() || item.itemId.front() == '0' ||
+    if (item.layer.stopKind != StopKind::Catalog ||
         !(std::abs(game.x) <= 100000 && std::abs(game.y) <= 100000)) return {};
-    std::uint64_t id = 0;
-    const auto end = item.itemId.data() + item.itemId.size();
-    const auto parsed = std::from_chars(item.itemId.data(), end, id);
-    if (parsed.ec != std::errc{} || parsed.ptr != end) return {};
-    const auto it = std::lower_bound(std::begin(table), std::end(table), id,
-        [](const Record& r, std::uint64_t key) { return r.id < key; });
-    if (it == std::end(table) || it->id != id || it->placement != Placement(item, game)) return {};
+    const auto* it=Find(item.itemId);
+    if (!it || it->placement != Placement(item, game)) return {};
     return {it->cm, gravity == 1 ? it->quality : Q::SpecialGravity};
+}
+
+std::optional<AnchorPosition> LookupAnchorPosition(std::string_view id, MarkerElevation validated) {
+#ifdef IMAO_SPATIAL_PREVIEW
+    struct Site { std::uint64_t id; std::uint32_t placement; AnchorPosition position; };
+    static constexpr Site sites[]={
+#include "AnchorPositions.inc"
+    };
+    if (validated.match!=Q::Near) return {};
+    const auto* marker=Find(id);
+    if (!marker || marker->quality!=Q::Near || marker->cm!=validated.centimeters) return {};
+    const auto site=std::lower_bound(std::begin(sites),std::end(sites),marker->id,
+        [](const Site& s,std::uint64_t key){ return s.id<key; });
+    if (site!=std::end(sites) && site->id==marker->id && site->placement==marker->placement &&
+        Centimeters(site->position.z)==marker->cm) return site->position;
+#endif
+    return {};
 }

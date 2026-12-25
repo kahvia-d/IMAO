@@ -1295,6 +1295,12 @@ __declspec(noinline) static void ProfileFixture(MemoryLifecycle::Recorder& recor
 #endif
 
 int wmain(int argc, wchar_t** wideArgv) {
+#ifdef IMAO_SPATIAL_PREVIEW
+    // In the preview the overlay already has a dedicated low-priority
+    // flow worker. Under game load, nested OpenCV pools can stall even
+    // small crops past the reference lifetime. Set once before workers.
+    cv::setNumThreads(1);
+#endif
 #ifdef IMAO_MEMORY_PROFILE
     if (argc == 2 && std::wstring_view(wideArgv[1]) == L"--memory-profile-probe") {
         MemoryLifecycle::Recorder probe(true);
