@@ -129,6 +129,7 @@ void App::MinimapPass::ApplyPosition(VisualLocalizationCandidate& candidate, con
     app.routeFixSequence = fix.frame;
     app.routeFixCapturedAt = capturedAt;
     app.routeVisualFix = fix.Visual();
+    app.minimapFixUsesReference = fix.UpdatesReference() || fix.matchedTrustedContour;
     if (fix.Recognition() && candidate.affineEstimated && std::isfinite(candidate.scale) &&
         candidate.scale >= Scene::MinimapScale(candidate.sceneId) * 0.85 &&
         candidate.scale <= Scene::MinimapScale(candidate.sceneId) * 1.15) {
@@ -168,6 +169,7 @@ void App::MinimapPass::ApplyPosition(VisualLocalizationCandidate& candidate, con
         app.trustedMinimapMapCenter = candidate.mapCenter;
         app.trustedMinimapSceneId = candidate.sceneId;
         app.trustedMinimapCapturedAt = capturedAt;
+        app.trustedMinimapFrame = fix.frame;
         app.trustedMinimapGeneration = app.coordinateUiGeneration;
         app.latestOcrHints.clear();
     }

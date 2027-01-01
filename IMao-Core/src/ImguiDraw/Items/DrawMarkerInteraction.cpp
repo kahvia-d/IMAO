@@ -5,6 +5,7 @@
 #endif
 #include "DrawMarkerInteraction.h"
 #include "../../Runtime/GameCaptureTarget.h"
+#include "../../Runtime/OverlayWindowBounds.h"
 #include "../../Runtime/MarkerLayout.h"
 #include "../../Runtime/StructuredLogger.h"
 #include "../../Diagnostics/Diagnostics.h"
@@ -13,7 +14,7 @@
 #include "../../Runtime/HandRouteInput.h"
 #include "../Routes/DrawFreePointBadge.h"
 #include "../../Runtime/RouteGeometry.h"
-#include "../../Runtime/RouteViewportCandidates.h"
+#include "../../Runtime/RouteLayerPolicy.h"
 #include "../../Runtime/PlanningEscapeKey.h"
 #include "../../Runtime/GuideHotkeyRouting.h"
 #include "../../Runtime/RuntimeHotkeys.h"
@@ -220,10 +221,8 @@ MarkerHitRegion ToolsPanel(const MapToolsBridge::State& state, POINT origin) {
     if (!state.registered) return {};
     RECT actual{};
     const auto host = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(state.hostHwnd));
-    if (!IsWindowVisible(host) || !GetWindowRect(host, &actual)) return {};
-    // Exclude both the last reported animation geometry and current physical
-    // HWND. No draw/click may slip through a moving tools window.
-    if (state.bounds.right > state.bounds.left) UnionRect(&actual, &actual, &state.bounds);
+    if (!IsWindowVisible(host) || IsIconic(host) ||
+        !OverlayWindowBounds::ToolPanel(host, state.bounds, actual)) return {};
     return {static_cast<double>(actual.left - origin.x), static_cast<double>(actual.top - origin.y),
         static_cast<double>(actual.right - origin.x), static_cast<double>(actual.bottom - origin.y), {}};
 }
@@ -876,11 +875,11 @@ struct ToolbarUi {
     std::string caption, hint, notice;
 };
 // ⚠️ 这个函数目前**没有调用点**（`DrawPlanningToolbar` / `PlanningPanel` 全项目都没有调用者）：
-// 路线工具栏已经搬进 WinUI 工具窗（`IMao-WinUI/Views/MapToolsWindow.cs` 的 `RenderRoute`，
-// 见 `DrawMapToolsLauncher` 那句 "The WinUI window is the only expanded UI."）。
+// 路线工具栏已统一收敛至轻量原生工具窗（`IMao-WinUI/Background/GameToolsWindow.cs` 的 `RenderRoute`，
+// 见 `DrawMapToolsLauncher` 那句 "The native GameToolsWindow is the only expanded UI."）。
 // 在这里保留按钮只是为了让这套工具栏万一被重新启用时不会缺功能——**改按钮要改的是
-// `MapToolsWindow.RenderRoute` 和 `FunctionPage`，不是这里。**（2026-09-27 我为刷怪采集模式
-// 只改了这里，于是按钮在实机上根本看不见。）
+// `GameToolsWindow.RenderRoute` 和 `FunctionPage`，不是这里。**（2026-09-27 为刷怪采集模式
+// 只改过这里，导致实机上看不见。）
 ToolbarUi BuildPlanningToolbar(const RoutePlanningView& view, const RECT& rect) {
     ToolbarUi ui;
     const float scale = OverlayUiScale::Frame(OverlayUiScale::Part::Tools);
@@ -997,33 +996,34 @@ void DrawPlanningToolbar(const RoutePlanningView& view, const ToolbarUi& ui, con
     const auto& panel = ui.layout.panel; const float s = ui.layout.scale;
     auto* draw = ImGui::GetBackgroundDrawList();
     draw->PushClipRect(ImVec2(0, 0), ImVec2(static_cast<float>(rect.right), static_cast<float>(rect.bottom)), true);
-    draw->AddRectFilled(ImVec2(panel.left, panel.top + 4 * s), ImVec2(panel.right, panel.bottom + 4 * s), IM_COL32(0, 0, 0, 80), 12 * s);
-    draw->AddRectFilled(ImVec2(panel.left, panel.top), ImVec2(panel.right, panel.bottom), IM_COL32(16, 21, 29, 245), 12 * s);
-    draw->AddRect(ImVec2(panel.left, panel.top), ImVec2(panel.right, panel.bottom), IM_COL32(60, 81, 98, 235), 12 * s);
+    // 黑曜石风格兜底规划工具条（仅备用渲染路径，与主工具台视觉一致）
+    draw->AddRectFilled(ImVec2(panel.left, panel.top + 4 * s), ImVec2(panel.right, panel.bottom + 4 * s), IM_COL32(0, 0, 0, 88), 5 * s);
+    draw->AddRectFilled(ImVec2(panel.left, panel.top), ImVec2(panel.right, panel.bottom), IM_COL32(0x13, 0x15, 0x19, 246), 5 * s);
+    draw->AddRect(ImVec2(panel.left, panel.top), ImVec2(panel.right, panel.bottom), IM_COL32(0x3D, 0x41, 0x4A, 235), 5 * s);
     AddRegion((panel.left + panel.right) / 2, (panel.top + panel.bottom) / 2, panel.Width() / 2, panel.Height() / 2, origin, "route:panel");
     const auto text = [&](const std::string& value, float x, float y, float size, ImU32 color, float width) {
         const auto fitted = ToolbarText(value, size, width);
         draw->AddText(RuntimeStatusBar::UiFont(), size, ImVec2(x, y), color, fitted.c_str());
     };
-    if (!ui.caption.empty()) text(ui.caption, panel.left + 14 * s, ui.layout.captionTop, 20 * s, IM_COL32(232, 241, 247, 255), panel.Width() - 28 * s);
+    if (!ui.caption.empty()) text(ui.caption, panel.left + 14 * s, ui.layout.captionTop, 20 * s, IM_COL32(0xF1, 0xF0, 0xEB, 255), panel.Width() - 28 * s);
     for (std::size_t index = 0; index < ui.buttons.size(); ++index) {
         const auto& button = ui.buttons[index]; const auto& box = ui.layout.buttons[index];
-        const auto background = !button.enabled ? IM_COL32(30, 37, 46, 255) : button.active ? IM_COL32(29, 67, 76, 255) : IM_COL32(37, 49, 64, 255);
-        draw->AddRectFilled(ImVec2(box.left, box.top), ImVec2(box.right, box.bottom), background, 7 * s);
-        if (button.active && button.enabled)
-            draw->AddRect(ImVec2(box.left, box.top), ImVec2(box.right, box.bottom), IM_COL32(79, 150, 165, 255), 7 * s);
+        const auto background = !button.enabled ? IM_COL32(0x0F, 0x11, 0x16, 255) : button.active ? IM_COL32(0x1E, 0x1B, 0x15, 255) : IM_COL32(0x18, 0x1B, 0x21, 255);
+        draw->AddRectFilled(ImVec2(box.left, box.top), ImVec2(box.right, box.bottom), background, 4 * s);
+        draw->AddRect(ImVec2(box.left, box.top), ImVec2(box.right, box.bottom),
+            button.active && button.enabled ? IM_COL32(0xDE, 0xC4, 0x86, 255) : IM_COL32(0x24, 0x28, 0x30, 255), 4 * s);
         text(button.label, box.left + 13 * s, box.top + 10 * s, 18 * s,
-            !button.enabled ? IM_COL32(127, 141, 155, 255) : button.active ? IM_COL32(150, 239, 248, 255) : IM_COL32(226, 235, 243, 255),
+            !button.enabled ? IM_COL32(0x57, 0x5C, 0x67, 255) : button.active ? IM_COL32(0xDE, 0xC4, 0x86, 255) : IM_COL32(0xF1, 0xF0, 0xEB, 255),
             box.Width() - 26 * s);
         AddRegion((box.left + box.right) / 2, (box.top + box.bottom) / 2, box.Width() / 2, box.Height() / 2, origin,
             button.enabled ? button.key : "route:disabled");
     }
     float footer = ui.layout.footerTop;
     if (!ui.hint.empty()) {
-        text(ui.hint, panel.left + 14 * s, footer, 15 * s, IM_COL32(166, 184, 200, 255), panel.Width() - 28 * s);
+        text(ui.hint, panel.left + 14 * s, footer, 15 * s, IM_COL32(0xA4, 0xA8, 0xB2, 255), panel.Width() - 28 * s);
         footer += 22 * s;
     }
-    if (!ui.notice.empty()) text(ui.notice, panel.left + 14 * s, footer, 15 * s, IM_COL32(153, 210, 222, 255), panel.Width() - 28 * s);
+    if (!ui.notice.empty()) text(ui.notice, panel.left + 14 * s, footer, 15 * s, IM_COL32(0xDE, 0xC4, 0x86, 255), panel.Width() - 28 * s);
     draw->PopClipRect();
 }
 
@@ -1068,12 +1068,21 @@ void DrawGesturePreview(const RECT& rect) {
         const auto point = gesture.binding.positions[i];
         draw->AddCircle(ImVec2(static_cast<float>(point.x), static_cast<float>(point.y)), 15, IM_COL32(103, 255, 193, 255), 0, 2);
     }
+    // 框选/套索跟随计数浮标：黑曜石底面 + 暖金描边 + 香槟金菱形刻度
     const auto label = DisplayLanguage::Choose("将新增 ", "Add ") + std::to_string(added) + DisplayLanguage::Choose(" 个", " markers");
     const auto size = ScaledSize(OverlayUiScale::Part::Hint, label.c_str());
-    const ImVec2 position(static_cast<float>(std::clamp(gesture.current.x + 16, 6.0, std::max(6.0, rect.right - size.x - 16.0))),
-        static_cast<float>(std::clamp(gesture.current.y + 16, 6.0, std::max(6.0, rect.bottom - size.y - 8.0))));
-    draw->AddRectFilled(ImVec2(position.x - 5, position.y - 3), ImVec2(position.x + size.x + 5, position.y + size.y + 3), IM_COL32(19, 35, 34, 240), 4);
-    ScaledText(draw, OverlayUiScale::Part::Hint, position, IM_COL32_WHITE, label.c_str());
+    const float hScale = OverlayUiScale::Frame(OverlayUiScale::Part::Hint);
+    const float diamondPad = 14.0f * hScale;
+    const ImVec2 position(static_cast<float>(std::clamp(gesture.current.x + 16, 6.0, std::max(6.0, rect.right - size.x - diamondPad - 20.0))),
+        static_cast<float>(std::clamp(gesture.current.y + 16, 6.0, std::max(6.0, rect.bottom - size.y - 10.0))));
+    const ImVec2 boxMin(position.x - 8 * hScale, position.y - 4 * hScale);
+    const ImVec2 boxMax(position.x + diamondPad + size.x + 8 * hScale, position.y + size.y + 4 * hScale);
+    draw->AddRectFilled(boxMin, boxMax, IM_COL32(0x13, 0x15, 0x19, 244), 4.0f * hScale);
+    draw->AddRect(boxMin, boxMax, IM_COL32(0x4E, 0x43, 0x2D, 240), 4.0f * hScale, 0, 1.0f);
+    const ImVec2 dm(position.x + 3.0f * hScale, (boxMin.y + boxMax.y) * 0.5f);
+    const float dh = 3.2f * hScale;
+    draw->AddQuadFilled({dm.x, dm.y - dh}, {dm.x + dh, dm.y}, {dm.x, dm.y + dh}, {dm.x - dh, dm.y}, IM_COL32(0xDE, 0xC4, 0x86, 255));
+    ScaledText(draw, OverlayUiScale::Part::Hint, ImVec2(position.x + diamondPad, position.y), IM_COL32(0xF1, 0xF0, 0xEB, 255), label.c_str());
 }
 
 void FinishToolsCanvas(std::uint64_t session, const std::string& message) {
@@ -1536,7 +1545,9 @@ void DrawMarkerInteraction::Clear() {
 void DrawMarkerInteraction::DrawMapToolsLauncher(const RECT& rect, HWND gameWindow) {
     const auto profile = DrawItemBase::MarkerProfile();
     const auto state = MapToolsBridge::Shared().Read(profile);
-    if (state.registered) return; // The WinUI window is the only expanded UI.
+    // Registration precedes the first presented frame. Keep the compass painted
+    // below the preparing panel until the game hands over focus, without a second hit target.
+    if (state.registered && (state.interactive || GetForegroundWindow() != gameWindow)) return;
     const auto current = GamepadContextSnapshot::Shared().Read(profile);
     if (!current.running || !current.observable || !current.bigMap || !DrawItemBase::IsMarkerGameFocused(gameWindow)) return;
     const double scale = std::min({OverlayUiScale::Effective(OverlayUiScale::Part::Tools, GetDpiForWindow(gameWindow), rect.right, rect.bottom), rect.right/56.0, rect.bottom/80.0});
@@ -1545,17 +1556,30 @@ void DrawMarkerInteraction::DrawMapToolsLauncher(const RECT& rect, HWND gameWind
     POINT origin{}; if (!GameCaptureTarget::Origin(gameWindow, origin)) return;
     auto* draw = ImGui::GetForegroundDrawList();
     const ImVec2 center(static_cast<float>(x), static_cast<float>(y));
-    draw->AddCircleFilled(ImVec2(center.x, center.y + static_cast<float>(3 * scale)), static_cast<float>(radius), IM_COL32(0, 0, 0, 80));
-    draw->AddCircleFilled(center, static_cast<float>(radius), IM_COL32(21, 34, 44, 248));
-    draw->AddCircle(center, static_cast<float>(radius), IM_COL32(105, 220, 231, 230), 0, static_cast<float>(1.5 * scale));
-    // A simple sliders glyph avoids font-dependent icon substitution.
-    for (int row = -1; row <= 1; ++row) {
-        const float lineY = center.y + static_cast<float>(row * 8 * scale);
-        draw->AddLine(ImVec2(center.x - static_cast<float>(11 * scale), lineY),
-            ImVec2(center.x + static_cast<float>(11 * scale), lineY), IM_COL32(211, 239, 245, 255), static_cast<float>(2 * scale));
-        draw->AddCircleFilled(ImVec2(center.x + static_cast<float>((row == 0 ? 5 : -5) * scale), lineY),
-            static_cast<float>(3 * scale), IM_COL32(105, 220, 231, 255));
-    }
+    // The off-white compass needle and a short brass arc use the same 56 DIP
+    // target as the map hit tester. Pressing changes only the inset artwork.
+    POINT mouse{};
+    const bool hot = GetCursorPos(&mouse) && std::hypot(mouse.x - origin.x - x, mouse.y - origin.y - y) <= radius;
+    const bool down = !state.registered && hot && leftCapture.owned && !leftCapture.cancelled && leftCapture.target == "maptools:open";
+    const float unit = static_cast<float>(scale);
+    const float face = static_cast<float>(radius) - (down ? 2.0f * unit : 0.0f);
+    auto at = [&](float dx, float dy) { return ImVec2(center.x + dx * unit, center.y + dy * unit); };
+    // 底部中央黑曜石罗盘启动钮：常态细银边+香槟金星芒，悬停亮金外环
+    const auto gold = hot ? IM_COL32(0xEF, 0xE0, 0xB8, 255) : IM_COL32(0xDE, 0xC4, 0x86, 255);
+    draw->AddCircleFilled(at(0, 3), face, IM_COL32(0, 0, 0, 96));
+    draw->AddCircleFilled(center, face, hot ? IM_COL32(0x20, 0x23, 0x2B, 252) : IM_COL32(0x13, 0x15, 0x19, 246));
+    draw->AddCircle(center, face - unit, hot ? gold : IM_COL32(0x3D, 0x41, 0x4A, 245), 48, (hot ? 1.8f : 1.3f) * unit);
+    draw->PathArcTo(center, face - unit, -2.22f, -0.92f, 16);
+    draw->PathStroke(gold, 0, 2.2f * unit);
+    draw->AddCircle(center, 15.5f * unit, IM_COL32(0x34, 0x39, 0x44, 180), 36, unit);
+    // 精密四角罗盘星芒
+    const ImVec2 star[8] = {
+        at(0, -13), at(3.2f, -3.2f), at(13, 0), at(3.2f, 3.2f),
+        at(0, 13), at(-3.2f, 3.2f), at(-13, 0), at(-3.2f, -3.2f)
+    };
+    draw->AddPolyline(star, 8, gold, ImDrawFlags_Closed, 1.5f * unit);
+    draw->AddCircleFilled(center, 2.6f * unit, IM_COL32(0x13, 0x15, 0x19, 255));
+    if (state.registered) return;
     hitClientRect = rect; displayedProfile = profile;
     AddRegion(x, y, radius, radius, origin, "maptools:open");
     mapInteractive = true;
@@ -1564,12 +1588,8 @@ void DrawMarkerInteraction::DrawMapToolsLauncher(const RECT& rect, HWND gameWind
 
 std::uint64_t DrawMarkerInteraction::IconTextureLookupMicros() { return iconTextureLookupMicros; }
 
-void DrawMarkerInteraction::DrawIcon(const ItemDatas& item, ImVec2 position, float radius, bool highlighted, bool completed, std::size_t count, bool layeredBadge, bool current) {
-    // Inside a layer the surface collectibles are not drawn at all, and a collectible on
-    // another floor of the same layered map is dimmed and marked with a direction. Deciding
-    // here covers the large map and the minimap at once; callers additionally skip Hidden
-    // items before building their layout so nothing invisible stays clickable.
-    const auto layeredRole = LayeredMap::RoleFor(item);
+void DrawMarkerInteraction::DrawIcon(const ItemDatas& item, LayeredMap::MarkerRole layeredRole, ImVec2 position, float radius, bool highlighted, bool completed, std::size_t count, bool layeredBadge, bool current) {
+    // Reuse the role that admitted this marker to the layout, including route exceptions.
     if (layeredRole == LayeredMap::MarkerRole::Hidden) return;
     const bool otherFloor = layeredRole == LayeredMap::MarkerRole::Above ||
         layeredRole == LayeredMap::MarkerRole::Below;
@@ -1718,18 +1738,22 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
     // question the click answers.
     const auto mapTools = MapToolsBridge::Shared().Read(frame.profileId);
     const auto observedPanel = ToolsPanel(mapTools, origin);
-    AutoRoute::ViewportCandidates eligible, displayedMarkers;
+    const auto floor = LayeredMap::Read();
+    const auto scope = AutoRoute::BulkScopeFor(floor, displayedScene);
+    const AutoRoute::RouteMarkerDisplay observedMarkers(floor, previousPlanning,
+        RoutePlanningService::DrawingVisibility(), displayedScene, frame.profileId, false);
+    AutoRoute::ViewportCandidates eligible(scope), displayedMarkers;
     if (GapFillFilter::Enabled() || previousPlanning.enabled || previousPlanning.active || previousPlanning.handDrawnActive) for (const auto& item : frame.markers) {
         if (!DrawItemBase::AllowsGapFill(frame.sceneName, item)) continue;
-        if(LayeredMap::RoleFor(item)==LayeredMap::MarkerRole::Hidden)continue;
+        if(observedMarkers.RoleFor(item)==LayeredMap::MarkerRole::Hidden)continue;
         const auto position = motion.Apply(item.screenCoordiante);
         displayedMarkers.Add(item, position, rect.right, rect.bottom,
             (previousPlanning.enabled || !showCompleted) && completed(item), false);
         eligible.Add(item, position, rect.right, rect.bottom,
             (previousPlanning.handDrawnActive&&showCompleted)?false:completed(item), observedPanel.Contains(position.x, position.y));
     }
-    const int sceneId = Scene::SceneNameToId(frame.sceneName);
-    RoutePlanningService::ObserveMap(sceneId, eligible.inViewport, &displayedMarkers.inViewport);
+    const int sceneId = displayedScene;
+    RoutePlanningService::ObserveMap(sceneId, eligible.inViewport, &displayedMarkers.inViewport, scope);
     auto planning = RoutePlanningService::View();
     PlanningBinding currentBinding;
     currentBinding.origin = origin; currentBinding.rect = rect; currentBinding.profile = frame.profileId;
@@ -1762,7 +1786,9 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
     const bool drafting = planning.handDraft.has_value() && planning.handDrawnSceneId == displayedScene;
     // Mouse gestures belong to an active editor even before its first point exists.
     const bool drawing = planning.HandDrawingInScene(displayedScene);
-    const bool showActiveRouteOnMap = !RoutePlanningService::DrawingVisibility().hideActiveOnMap;
+    const auto visibility = RoutePlanningService::DrawingVisibility();
+    const bool showActiveRouteOnMap = !visibility.hideActiveOnMap;
+    const AutoRoute::RouteMarkerDisplay routeMarkers(floor, planning, visibility, sceneId, frame.profileId, false);
     // Publish the current input mode for the mouse hook.
     handDrawMode = drawing;
     renderedHandHits.clear();renderedHandRevision=planning.handRevision;renderedHandView=planning;
@@ -1799,6 +1825,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
         }
     }
     std::vector<MarkerLayoutPoint> points;
+    std::vector<LayeredMap::MarkerRole> roles(mapItems.size());
     std::unordered_map<std::string, std::size_t> visible;
     for (std::size_t index = 0; index < mapItems.size(); ++index) {
         const auto& item = mapItems[index];
@@ -1806,7 +1833,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
         if ((planning.enabled || !showCompleted) && completed(item)) continue;
         // Hidden markers must not reach the layout either: a marker that is not drawn must
         // not stay hoverable, selectable or counted in a group.
-        const auto role = LayeredMap::RoleFor(item);
+        const auto role = roles[index] = routeMarkers.RoleFor(item);
         if (role == LayeredMap::MarkerRole::Hidden) continue;
         const auto position = AutoRoute::IsFreeStop(item)?item.screenCoordiante:motion.Apply(item.screenCoordiante);
         if (position.x < -radius || position.y < -radius || position.x > rect.right + radius || position.y > rect.bottom + radius) continue;
@@ -1880,7 +1907,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
         const auto selectedCount = std::count_if(group.members.begin(), group.members.end(), [&](const auto& member) {
             return planningBinding.selectedKeys.contains(member.key);
         });
-        DrawIcon(item, anchor, radius, hover || (planning.enabled ? selectedCount > 0 : selected == group.anchor.key),
+        DrawIcon(item, roles[group.anchor.sourceIndex], anchor, radius, hover || (planning.enabled ? selectedCount > 0 : selected == group.anchor.key),
             completed(item), group.members.size(),true,AutoRoute::Key(item)==currentFreeKey);
         GamepadCursorGeometry::Footprint groupFootprint;
         groupFootprint.position = {anchor.x,anchor.y}; groupFootprint.radius = radius;
@@ -1956,7 +1983,10 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
             cover.cover = cover.rectangle = true;
             cover.left=left; cover.top=top; cover.right=left+panelWidth; cover.bottom=top+height;
             cursorGeometry.footprints.push_back(std::move(cover));
-            draw->AddRectFilled(ImVec2(left, top), ImVec2(left + panelWidth, top + height), IM_COL32(25, 31, 42, 245), 8);
+            // 大地图叠点展开浮层：黑曜石 4px 微倒角卡片 + 1px 细银边
+            draw->AddRectFilled(ImVec2(left, top + 3 * uiScale), ImVec2(left + panelWidth, top + height + 3 * uiScale), IM_COL32(0, 0, 0, 88), 4.0f * uiScale);
+            draw->AddRectFilled(ImVec2(left, top), ImVec2(left + panelWidth, top + height), IM_COL32(0x13, 0x15, 0x19, 246), 4.0f * uiScale);
+            draw->AddRect(ImVec2(left, top), ImVec2(left + panelWidth, top + height), IM_COL32(0x3D, 0x41, 0x4A, 235), 4.0f * uiScale, 0, 1.0f);
             AddRegion(left + panelWidth/2, top + height / 2, panelWidth/2, height / 2, origin, "panel");
         }
         for (std::size_t index = begin; index < end; ++index) {
@@ -1968,10 +1998,15 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
             const float angle = -1.5707963f + static_cast<float>(index) * 6.2831853f / static_cast<float>(expandedMembers.size());
             ImVec2 position = list ? ImVec2(left + radius + 8, top + row/2 + static_cast<float>(index - begin) * row) :
                 ImVec2(orbitCenter.x + std::cos(angle) * orbit, orbitCenter.y + std::sin(angle) * orbit);
-            draw->AddLine(ImVec2(static_cast<float>(truePosition.x), static_cast<float>(truePosition.y)), position, IM_COL32(173, 192, 214, 160), 1);
+            draw->AddLine(ImVec2(static_cast<float>(truePosition.x), static_cast<float>(truePosition.y)), position, IM_COL32(0xDE, 0xC4, 0x86, 150), 1);
             const bool memberHover = list ? mouseX >= left && mouseX <= left + panelWidth && std::abs(mouseY - position.y) <= row/2 :
                 std::hypot(mouseX - position.x, mouseY - position.y) <= radius + 3;
-            DrawIcon(item, position, radius, memberHover || (planning.enabled ? planningBinding.selectedKeys.contains(id) : selected == id),
+            if (list && memberHover) {
+                draw->AddRectFilled(ImVec2(left + 4 * uiScale, position.y - row / 2 + 2 * uiScale),
+                    ImVec2(left + panelWidth - 4 * uiScale, position.y + row / 2 - 2 * uiScale),
+                    IM_COL32(0x20, 0x23, 0x2B, 255), 3.0f * uiScale);
+            }
+            DrawIcon(item, roles[found->second], position, radius, memberHover || (planning.enabled ? planningBinding.selectedKeys.contains(id) : selected == id),
                 completed(item),1,true,AutoRoute::Key(item)==currentFreeKey);
             GamepadCursorGeometry::Footprint memberFootprint;
             memberFootprint.position={position.x,position.y}; memberFootprint.radius=radius;
@@ -1983,7 +2018,7 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
             if (list) {
                 const std::string label = DisplayName(item.nameId) + (item.layer.level.empty() ? "" : "  [" + item.layer.level + "]");
                 draw->PushClipRect(ImVec2(left + radius * 2 + 16, position.y - row/2), ImVec2(left + panelWidth-5*uiScale, position.y + row/2), true);
-                draw->AddText(OverlayTextFont::For(label.c_str()),15*uiScale, ImVec2(position.x + radius + 8, position.y - 7*uiScale), IM_COL32_WHITE, label.c_str());
+                draw->AddText(OverlayTextFont::For(label.c_str()),15*uiScale, ImVec2(position.x + radius + 8, position.y - 7*uiScale), IM_COL32(0xF1, 0xF0, 0xEB, 255), label.c_str());
                 draw->PopClipRect();
                 AddRegion(left + panelWidth/2, position.y, panelWidth/2-3*uiScale, row/2, origin, "p:" + id);
             } else {
@@ -1991,15 +2026,17 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
                 const auto label = std::to_string(index + 1) + (item.layer.level.empty() ? "" : " · " + item.layer.level);
                 const auto textSize = OverlayTextFont::For(label.c_str())->CalcTextSizeA(15*uiScale,FLT_MAX,0, label.c_str());
                 const ImVec2 textPosition(position.x - textSize.x / 2, position.y + radius + 2);
-                draw->AddRectFilled(ImVec2(textPosition.x - 2, textPosition.y - 1),
-                    ImVec2(textPosition.x + textSize.x + 2, textPosition.y + textSize.y + 1), IM_COL32(25, 31, 42, 210), 2);
-                draw->AddText(RuntimeStatusBar::UiFont(),15*uiScale, textPosition, IM_COL32_WHITE, label.c_str());
+                draw->AddRectFilled(ImVec2(textPosition.x - 3, textPosition.y - 1),
+                    ImVec2(textPosition.x + textSize.x + 3, textPosition.y + textSize.y + 1), IM_COL32(0x13, 0x15, 0x19, 235), 3);
+                draw->AddText(RuntimeStatusBar::UiFont(),15*uiScale, textPosition, IM_COL32(0xF1, 0xF0, 0xEB, 255), label.c_str());
             }
         }
         if (list) {
+            const float sepY = top + static_cast<float>(end - begin) * row + 2 * uiScale;
+            draw->AddLine(ImVec2(left + 8 * uiScale, sepY), ImVec2(left + panelWidth - 8 * uiScale, sepY), IM_COL32(0x24, 0x28, 0x30, 255), 1.0f);
             const float y = top + static_cast<float>(end - begin) * row + 44*uiScale;
             const std::string caption = "<  " + std::to_string(listPage + 1) + " / " + std::to_string((expandedMembers.size() + perPage-1) / perPage) + "  >";
-            draw->AddText(RuntimeStatusBar::UiFont(),15*uiScale, ImVec2(left + panelWidth/2 - 40*uiScale, y - 7*uiScale), IM_COL32_WHITE, caption.c_str());
+            draw->AddText(RuntimeStatusBar::UiFont(),15*uiScale, ImVec2(left + panelWidth/2 - 40*uiScale, y - 7*uiScale), IM_COL32(0xA4, 0xA8, 0xB2, 255), caption.c_str());
             AddRegion(left + panelWidth*.27f, y, panelWidth*.2f, 15*uiScale, origin, "page:previous");
             AddRegion(left + panelWidth*.73f, y, panelWidth*.2f, 15*uiScale, origin, "page:next");
         }
@@ -2008,16 +2045,17 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
             const float x = list ? left + panelWidth/2 : orbitCenter.x;
             const auto label = DisplayLanguage::Choose("加入全部 ", "Add all ") + std::to_string(expandedMembers.size()) + DisplayLanguage::Choose(" 个", " markers");
             const auto size = OverlayTextFont::For(label.c_str())->CalcTextSizeA(15*uiScale,FLT_MAX,0, label.c_str());
-            draw->AddRectFilled(ImVec2(x - size.x / 2 - 12*uiScale, y - 13*uiScale), ImVec2(x + size.x / 2 + 12*uiScale, y + 13*uiScale), IM_COL32(26, 99, 77, 250), 5);
-            draw->AddText(RuntimeStatusBar::UiFont(),15*uiScale, ImVec2(x - size.x / 2, y - size.y / 2), IM_COL32_WHITE, label.c_str());
-            AddRegion(x, y, size.x / 2 + 12*uiScale, 13*uiScale, origin, "route:addGroup");
+            // 叠点展开主操作：香槟金唯一主推进按钮
+            draw->AddRectFilled(ImVec2(x - size.x / 2 - 14*uiScale, y - 14*uiScale), ImVec2(x + size.x / 2 + 14*uiScale, y + 14*uiScale), IM_COL32(0xDE, 0xC4, 0x86, 255), 4.0f * uiScale);
+            draw->AddText(RuntimeStatusBar::UiFont(),15*uiScale, ImVec2(x - size.x / 2, y - size.y / 2), IM_COL32(0x13, 0x15, 0x19, 255), label.c_str());
+            AddRegion(x, y, size.x / 2 + 14*uiScale, 14*uiScale, origin, "route:addGroup");
         }
         const char* help = planning.enabled ? DisplayLanguage::Choose("Esc 收起 · 点击成员切换选中", "Esc Close · Click to toggle") : DisplayLanguage::Choose("Esc 收起 · 左键攻略 · 右键完成", "Esc Close · Left Guide · Right Complete");
         const float helpWidth = RuntimeStatusBar::UiFont()->CalcTextSizeA(15*uiScale,FLT_MAX,0,help).x;
         const float helpSize = list ? 15*uiScale*std::min(1.0f,(panelWidth-16)/std::max(1.0f,helpWidth)) : 15*uiScale;
-        const ImVec2 helpPosition = list ? ImVec2(left+8,top+static_cast<float>(end-begin)*row+3*uiScale) :
+        const ImVec2 helpPosition = list ? ImVec2(left+8,top+static_cast<float>(end-begin)*row+6*uiScale) :
             ImVec2(std::clamp(expandedAnchor.x + radius + 5,4.0f,std::max(4.0f,rect.right-helpWidth-4)),std::max(4.0f,expandedAnchor.y-radius-16));
-        draw->AddText(RuntimeStatusBar::UiFont(),helpSize,helpPosition,IM_COL32_WHITE,help);
+        draw->AddText(RuntimeStatusBar::UiFont(),helpSize,helpPosition,IM_COL32(0xA4, 0xA8, 0xB2, 255),help);
     }
     if (planningBinding.valid) {
         const bool previewing = !drafting && planning.enabled && planning.preview.has_value();
@@ -2116,42 +2154,49 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
         const float scale=std::min({OverlayUiScale::Frame(OverlayUiScale::Part::HandPalette), rect.right/220.0f, rect.bottom/300.0f});
         const float r=18*scale,gap=8*scale,x=24*scale+r;
         const float top=std::clamp(static_cast<float>(rect.bottom)*0.4f,50*scale,std::max(50*scale,static_cast<float>(rect.bottom)-210*scale));
+        // 左侧手绘自由点图标栏：黑曜石常态 + 香槟金选中态
         const auto circle=[&](float px,float py,const std::string& label,const std::string& key,bool active){
-            draw->AddCircleFilled({px,py},r,active?IM_COL32(233,165,57,255):IM_COL32(25,44,58,245));
-            draw->AddCircle({px,py},r,IM_COL32(102,201,222,255),0,active?2.5f:1.0f);
+            draw->AddCircleFilled({px,py+2*scale},r,IM_COL32(0,0,0,85));
+            draw->AddCircleFilled({px,py},r,active?IM_COL32(0xDE,0xC4,0x86,255):IM_COL32(0x13,0x15,0x19,245));
+            draw->AddCircle({px,py},r,active?IM_COL32(0xEF,0xE0,0xB8,255):IM_COL32(0x3D,0x41,0x4A,240),0,active?1.8f:1.2f);
             const auto size=RuntimeStatusBar::UiFont()->CalcTextSizeA(15*scale,FLT_MAX,0, label.c_str());
-            draw->AddText(RuntimeStatusBar::UiFont(),15*scale, {px-size.x/2,py-size.y/2},IM_COL32_WHITE,label.c_str());
+            draw->AddText(RuntimeStatusBar::UiFont(),15*scale, {px-size.x/2,py-size.y/2},
+                active?IM_COL32(0x13,0x15,0x19,255):IM_COL32(0xF1,0xF0,0xEB,255),label.c_str());
             AddRegion(px,py,r,r,origin,key);
         };
         if(planning.handDrawnTypeChoosing&&handFarmPrompt) {
             const float scale=std::min({OverlayUiScale::Frame(OverlayUiScale::Part::HandPalette), rect.right/720.0f, rect.bottom/300.0f});
-            // This modal uses the same published hit regions as the type chooser; no
-            // game click underneath it may accidentally select or create a point.
-            const float width=std::min(680*scale,static_cast<float>(rect.right)-40*scale);
-            const float height=230*scale,left=(rect.right-width)/2,top=(rect.bottom-height)/2;
+            const float width=std::min(560*scale,static_cast<float>(rect.right)-40*scale);
+            const float height=216*scale,left=(rect.right-width)/2,top=(rect.bottom-height)/2;
             AddRegion(rect.right/2.0,rect.bottom/2.0,rect.right/2.0,rect.bottom/2.0,origin,"route:hand:panel");
-            draw->AddRectFilled({0,0},{static_cast<float>(rect.right),static_cast<float>(rect.bottom)},IM_COL32(0,0,0,120));
-            draw->AddRectFilled({left,top},{left+width,top+height},IM_COL32(25,44,58,255),10*scale);
-            draw->AddRect({left,top},{left+width,top+height},IM_COL32(102,201,222,255),10*scale);
-            draw->AddText(RuntimeStatusBar::UiFont(),15*scale, {left+20*scale,top+22*scale},IM_COL32_WHITE,DisplayLanguage::Choose("为此路线开启刷怪采集模式？", "Enable farming for this route?"));
-            draw->AddText(RuntimeStatusBar::UiFont(),15*scale*0.85f,{left+20*scale,top+65*scale},IM_COL32(190,207,218,255),
+            draw->AddRectFilled({0,0},{static_cast<float>(rect.right),static_cast<float>(rect.bottom)},IM_COL32(0,0,0,136));
+            draw->AddRectFilled({left,top},{left+width,top+height},IM_COL32(0x13,0x15,0x19,252),5*scale);
+            draw->AddRect({left,top},{left+width,top+height},IM_COL32(0x3D,0x41,0x4A,245),5*scale,0,1.0f);
+            draw->AddLine({left,top+46*scale},{left+width,top+46*scale},IM_COL32(0x24,0x28,0x30,255),1.0f);
+            const ImVec2 dm(left+20*scale, top+23*scale);
+            draw->AddQuadFilled({dm.x,dm.y-4*scale},{dm.x+4*scale,dm.y},{dm.x,dm.y+4*scale},{dm.x-4*scale,dm.y},IM_COL32(0xDE,0xC4,0x86,255));
+            draw->AddText(RuntimeStatusBar::UiFont(),16*scale, {left+32*scale,top+14*scale},IM_COL32(0xF1,0xF0,0xEB,255),DisplayLanguage::Choose("为此路线开启刷怪采集模式？", "Enable farming for this route?"));
+            draw->AddText(RuntimeStatusBar::UiFont(),14*scale,{left+20*scale,top+60*scale},IM_COL32(0xA4,0xA8,0xB2,255),
                 DisplayLanguage::Choose("导航时，接近当前目标并停留片刻会自动标记完成，然后指引下一个目标；无需逐个手动标记。此模式不会代替游戏内的战斗或拾取操作。", "Stay near a target briefly to mark it complete and move to the next one. Fight and collect items in the game yourself."),nullptr,width-40*scale);
             const char* labels[]={DisplayLanguage::Choose("开启并绘制", "Draw with farming"),DisplayLanguage::Choose("不开启并绘制", "Draw without"),DisplayLanguage::Choose("取消", "Cancel")};
             const char* keys[]={"route:hand:farm:on","route:hand:farm:off","route:hand:farm:cancel"};
-            const float buttonWidth=(width-60*scale)/3,buttonTop=top+height-58*scale;
+            const float buttonWidth=(width-60*scale)/3,buttonTop=top+height-56*scale;
             for(int i=0;i<3;++i) {
-                const float x=left+20*scale+i*(buttonWidth+10*scale),h=38*scale;
-                draw->AddRectFilled({x,buttonTop},{x+buttonWidth,buttonTop+h},i==0?IM_COL32(38,111,127,255):IM_COL32(44,61,75,255),5*scale);
-                const auto text=RuntimeStatusBar::UiFont()->CalcTextSizeA(15*scale,FLT_MAX,0, labels[i]);
-                draw->AddText(RuntimeStatusBar::UiFont(),15*scale, {x+(buttonWidth-text.x)/2,buttonTop+(h-text.y)/2},IM_COL32_WHITE,labels[i]);
-                AddRegion(x+buttonWidth/2,buttonTop+h/2,buttonWidth/2,h/2,origin,keys[i]);
+                const float bx=left+20*scale+i*(buttonWidth+10*scale),bh=36*scale;
+                draw->AddRectFilled({bx,buttonTop},{bx+buttonWidth,buttonTop+bh},i==0?IM_COL32(0xDE,0xC4,0x86,255):IM_COL32(0x18,0x1B,0x21,255),4*scale);
+                draw->AddRect({bx,buttonTop},{bx+buttonWidth,buttonTop+bh},i==0?IM_COL32(0xEF,0xE0,0xB8,255):IM_COL32(0x34,0x39,0x44,255),4*scale,0,1.0f);
+                const auto text=RuntimeStatusBar::UiFont()->CalcTextSizeA(14*scale,FLT_MAX,0, labels[i]);
+                draw->AddText(RuntimeStatusBar::UiFont(),14*scale, {bx+(buttonWidth-text.x)/2,buttonTop+(bh-text.y)/2},
+                    i==0?IM_COL32(0x13,0x15,0x19,255):IM_COL32(0xF1,0xF0,0xEB,255),labels[i]);
+                AddRegion(bx+buttonWidth/2,buttonTop+bh/2,buttonWidth/2,bh/2,origin,keys[i]);
             }
         } else if(planning.handDrawnTypeChoosing) {
             for(int i=0;i<2;++i) {
                 const auto label=i==0?DisplayLanguage::Choose("收集物路线", "Collectibles"):DisplayLanguage::Choose("非收集物路线", "Daily route");
-                const float y=top+i*(2*r+gap),width=std::max(150.0f*scale,RuntimeStatusBar::UiFont()->CalcTextSizeA(15*scale,FLT_MAX,0, label).x+20*scale);
-                draw->AddRectFilled({x-r,y-r},{x-r+width,y+r},IM_COL32(25,44,58,245),4);
-                draw->AddText(RuntimeStatusBar::UiFont(),15*scale, {x-r+10*scale,y-RuntimeStatusBar::UiFont()->CalcTextSizeA(15*scale,FLT_MAX,0, label).y/2},IM_COL32_WHITE,label);
+                const float y=top+i*(2*r+gap),width=std::max(150.0f*scale,RuntimeStatusBar::UiFont()->CalcTextSizeA(15*scale,FLT_MAX,0, label).x+24*scale);
+                draw->AddRectFilled({x-r,y-r},{x-r+width,y+r},IM_COL32(0x13,0x15,0x19,246),4*scale);
+                draw->AddRect({x-r,y-r},{x-r+width,y+r},IM_COL32(0x3D,0x41,0x4A,235),4*scale,0,1.0f);
+                draw->AddText(RuntimeStatusBar::UiFont(),15*scale, {x-r+12*scale,y-RuntimeStatusBar::UiFont()->CalcTextSizeA(15*scale,FLT_MAX,0, label).y/2},IM_COL32(0xF1,0xF0,0xEB,255),label);
                 AddRegion(x-r+width/2,y,width/2,r,origin,i==0?"route:hand:type:collectible":"route:hand:type:daily");
             }
         } else {
@@ -2196,10 +2241,12 @@ void DrawMarkerInteraction::DrawMap(const RECT& rect, HWND gameWindow, const Ite
         const auto editNode=HandNodeAtHit(Hit(mouseX+origin.x,mouseY+origin.y),planning);
         const auto label = !editNode.empty()?std::string(DisplayLanguage::Choose("按住拖拽修改连接 · 双击 Backspace 移除点位", "Drag to reconnect · Double-tap Backspace to remove")) : incompatible ? std::string(DisplayLanguage::Choose("该点位与路线类型不匹配，无法连接", "Marker type does not match the route")) : onPoint ? DisplayLanguage::Choose("点击加入这个点位，再拖拽连接（或按 ", "Click to add, then drag to connect (or press ") + key + DisplayLanguage::Choose("）", ")") : DisplayLanguage::Choose("点击记下这里 · ", "Click to place · ") + std::string(AutoRoute::CategoryLabel(planning.handCategory)) + " · " + (planning.handIcon==FreePointIcon::Number?std::string(DisplayLanguage::Choose("数", "#")):AutoRoute::FreePointLabel(planning.handIcon,0)) + DisplayLanguage::Choose("（或按 ", " (or press ") + key + DisplayLanguage::Choose("）", ")");
         const auto size = ScaledSize(OverlayUiScale::Part::Hint, label.c_str());
-        const ImVec2 text(mouseX - size.x / 2, mouseY + radius + 10);
-        draw->AddRectFilled(ImVec2(text.x - 4, text.y - 2), ImVec2(text.x + size.x + 4, text.y + size.y + 2),
-            IM_COL32(25, 31, 42, 225), 3);
-        ScaledText(draw, OverlayUiScale::Part::Hint, text, IM_COL32_WHITE, label.c_str());
+        const ImVec2 text(static_cast<float>(mouseX) - size.x / 2.0f, static_cast<float>(mouseY) + radius + 10.0f);
+        draw->AddRectFilled(ImVec2(text.x - 6, text.y - 3), ImVec2(text.x + size.x + 6, text.y + size.y + 3),
+            IM_COL32(0x13, 0x15, 0x19, 240), 4);
+        draw->AddRect(ImVec2(text.x - 6, text.y - 3), ImVec2(text.x + size.x + 6, text.y + size.y + 3),
+            IM_COL32(0x3D, 0x41, 0x4A, 220), 4);
+        ScaledText(draw, OverlayUiScale::Part::Hint, text, IM_COL32(0xF1, 0xF0, 0xEB, 255), label.c_str());
     }
     GamepadCursorGeometry::Shared().Publish(std::move(cursorGeometry));
     mapInteractive = DrawItemBase::IsMarkerGameFocused(gameWindow) || ToolsFocused() || GuideBrowsing();

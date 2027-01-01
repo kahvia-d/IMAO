@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$DependencyRoot,
     [string]$BuildDirectory,
-    [ValidateRange(1, 16)][int]$Parallel = 2
+    [ValidateRange(1, 16)][int]$Parallel = 2,
+    [switch]$CaptureOnly
 )
 $ErrorActionPreference = 'Stop'
 $sourceRoot = Split-Path -Parent $PSScriptRoot
@@ -41,6 +42,10 @@ function Invoke-OfflineBuild([string]$Command) {
 }
 
 $nativeSource = Join-Path $sourceRoot 'IMao-Core/tools/CoordinateOffline'
-Invoke-OfflineBuild ('"' + $cmake + '" -S "' + $nativeSource + '" -B "' + $BuildDirectory + '" -G Ninja -DCMAKE_BUILD_TYPE=Release "-DIMAO_DEPENDENCY_ROOT=' + $DependencyRoot + '"')
-Invoke-OfflineBuild ('"' + $cmake + '" --build "' + $BuildDirectory + '" --parallel ' + $Parallel)
-Write-Host "Offline adapter: $(Join-Path $BuildDirectory 'IMaoCoordinateOffline.exe')"
+# Set the option in both modes so reusing a Ninja cache never changes the requested build.
+$captureMode = if ($CaptureOnly) { 'ON' } else { 'OFF' }
+Invoke-OfflineBuild ('"' + $cmake + '" -S "' + $nativeSource + '" -B "' + $BuildDirectory + '" -G Ninja -DCMAKE_BUILD_TYPE=Release "-DIMAO_DEPENDENCY_ROOT=' + $DependencyRoot + '" -DIMAO_COORDINATE_CAPTURE_ONLY=' + $captureMode)
+$target = if ($CaptureOnly) { ' --target IMaoCoordinateSampleCapture' } else { '' }
+Invoke-OfflineBuild ('"' + $cmake + '" --build "' + $BuildDirectory + '" --parallel ' + $Parallel + $target)
+$program = if ($CaptureOnly) { 'IMaoCoordinateSampleCapture.exe' } else { 'IMaoCoordinateOffline.exe' }
+Write-Host "Built: $(Join-Path $BuildDirectory $program)"

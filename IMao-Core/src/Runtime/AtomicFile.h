@@ -11,14 +11,9 @@
 
 // Commit beside the destination so a failed write cannot truncate user data.
 //
-// Replacing a file that something else still holds open fails with ERROR_ACCESS_DENIED and then
-// succeeds on the very next attempt. On this machine that is not hypothetical: the route service
-// test hit it about once in seven runs, and the same flake had already been written off as
-// "Windows 上的偶发占用" in Docs/MengshuTianluo_20260930.md. The window is the moment after the
-// temporary file is closed, when a scanner or the search indexer has just picked it up. Giving up
-// there would lose the player's save to somebody else's timing, so the commit is retried a few
-// times before the failure is reported. A file that is genuinely locked stays locked and is still
-// reported as a failure — the retries only cost about a tenth of a second before that answer.
+// A scanner can briefly hold the temporary file just after close. Retry replacement
+// for a bounded interval and report a persistent lock without truncating the previous save.
+// See Docs/MapRegionRefactor-Handoff.md for the file replacement checks.
 inline void WriteTextAtomically(const std::filesystem::path& path, const std::string& text) {
     static std::atomic_uint64_t sequence{0};
     auto temporary = path;

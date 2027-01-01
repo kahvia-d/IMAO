@@ -31,13 +31,20 @@ static void Capture(HWND hwnd, const std::filesystem::path& path) {
     SendMessageW(hwnd,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(image.dc),PRF_CLIENT);
     image.Save(path);
 }
-static void Click(HWND hwnd,int x,int y) {
+static void ClickPoint(HWND hwnd, POINT pt) {
+    auto pos = MAKELPARAM(pt.x, pt.y);
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, pos);
+    SendMessageW(hwnd, WM_LBUTTONUP, 0, pos);
+}
+static void ClickAction(guide::Window* card, guide::Action op) {
+    // 先刷新一次离屏绘制以填充最新按钮命中矩形
     RECT rect{};
-    GetClientRect(hwnd,&rect);
-    const double scale=rect.right/440.;
-    auto pos=MAKELPARAM(int(x*scale),int(y*scale));
-    SendMessageW(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,pos);
-    SendMessageW(hwnd,WM_LBUTTONUP,0,pos);
+    GetClientRect(card->hwnd, &rect);
+    guide::Canvas tmp(rect.right, rect.bottom);
+    SendMessageW(card->hwnd, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(tmp.dc), PRF_CLIENT);
+    auto center = card->ButtonCenter(op);
+    Check(center.has_value(), "guide button hit target missing");
+    ClickPoint(card->hwnd, *center);
 }
 int wmain(int argc, wchar_t** argv) try {
     Check(argc==3 || (argc==4 && std::wstring(argv[3])==L"--check-online"),"assets and scratch directory required");
@@ -98,10 +105,10 @@ int wmain(int argc, wchar_t** argv) try {
         Check(card->DisplayedName()==L"Premium Supply Chest" && card->DisplayedText()==L"Collect it directly.",
             "display translated official text");
         Capture(card->hwnd,out/"translated.bmp");
-        Click(card->hwnd,160,103); pump(50);
+        ClickAction(card, guide::Action::Translate); pump(50);
         Check(card->DisplayedName()==L"精密奇藏箱" && card->DisplayedText()==L"可直接采集",
             "one click restores the original text");
-        Click(card->hwnd,160,103); pump(50);
+        ClickAction(card, guide::Action::Translate); pump(50);
         Check(card->DisplayedText()==L"Collect it directly.","one click returns to English");
         response["data"]["content"]["description"]="攻略已更新";
         card=openEnglish();
@@ -112,16 +119,22 @@ int wmain(int argc, wchar_t** argv) try {
         guide::Content content(assets/"KuroMap",out/"local");
         auto free=content.Resolve(custom,false,{},[](const guide::Detail&){});
         Check(free.name==L"精密奇藏箱" && free.status==L"Custom point","custom point names remain verbatim");
-        guide::GameChoices choices({{"action","OpenAssistant"},{"profileId","local"}},71,{},GetActiveWindow);
-        Json route={{"accepted",true},{"data",{{"profileId","local"},{"active",{{"name","精密奇藏箱"}}},
-            {"navigationStatus","paused"},{"currentTarget",{{"name","精密奇藏箱"}}}}}};
-        Check(choices.BeginMenu(route) && choices.window.title==L"Route actions" &&
-            choices.window.notice.starts_with(L"精密奇藏箱") && choices.window.rows[1].meta==L"Premium Supply Chest",
-            "English route actions preserve custom names and localize official targets");
+        auto emptyAssistant = [](const Json&) {
+            return Json{{"accepted", true}, {"data", {
+                {"profileId", "local"}, {"contextGeneration", 1},
+                {"cursorAvailable", false}, {"cursorMessage", ""}, {"cursorRevision", 1},
+                {"cursorCandidates", Json::array()}, {"routeTarget", nullptr},
+                {"nearbyAvailable", false}, {"candidates", Json::array()}
+            }}};
+        };
+        guide::GameChoices choices({{"action","OpenAssistant"},{"profileId","local"},{"contextGeneration",1}},71,emptyAssistant,GetActiveWindow);
+        choices.Read();
+        Check(choices.window.title==L"Map assistant" && !choices.window.notice.empty(),
+            "English map assistant renders localized title and empty-state guidance");
         native.Suspend(true);
         DrawItemBase::Shutdown();
         DestroyWindow(owner);
-        std::cout<<"PASS English guide, original toggle, changed source, custom names and route menu"<<std::endl;
+        std::cout<<"PASS English guide, original toggle, changed source, custom names and map assistant"<<std::endl;
         return 0;
     }
     // With the network cancelled, a missing cache must still resolve the same local entry.
@@ -183,7 +196,7 @@ int wmain(int argc, wchar_t** argv) try {
         Check(viewer.HasPreview() && originals==1,"a decoded preview never eagerly loads the original");
         viewer.action=[&](guide::Action action) {
             if (action==guide::Action::Original) {
-                Check(!viewer.DisplayedPhoto(),"no blurry placeholder while waiting for the original");
+                Check(bool(viewer.DisplayedPhoto()),"enlargement keeps preview visible while waiting for the original");
                 ++originals;
                 viewer.ShowPhoto({});
             }
@@ -213,14 +226,29 @@ int wmain(int argc, wchar_t** argv) try {
     Check(IsWindowVisible(h),"temporary map loss leaves the guide readable");
     std::cout<<"private KiB before="<<warm<<" open="<<Memory()<<std::endl;
     Capture(h,out/"native.bmp");
-    Click(h,220,310);
+    // 验证攻略窗自由拖动持久化记忆与「复位默认位置」准星按钮
+    RECT defaultRect{};
+    Check(GetWindowRect(h, &defaultRect) != FALSE && !card->HasCustomPosition(), "guide starts at default left position");
+    Check(SetWindowPos(h, nullptr, defaultRect.left + 220, defaultRect.top + 80, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE, "simulate guide drag");
+    SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
+    Check(card->HasCustomPosition() && guide::PlacementStore::Load("guide").has_value(), "guide drag persists normalized offset");
+    SendMessageW(h, WM_CLOSE, 0, 0); pump(60);
+    h = open(); pump(350); card = window(h);
+    RECT reopenedRect{};
+    Check(GetWindowRect(h, &reopenedRect) != FALSE && std::abs(reopenedRect.left - (defaultRect.left + 220)) <= 4 && card->HasCustomPosition(),
+        "reopening guide restores remembered dragged position");
+    ClickAction(card, guide::Action::ResetPos); pump(40);
+    RECT resetRect{};
+    Check(GetWindowRect(h, &resetRect) != FALSE && std::abs(resetRect.left - defaultRect.left) <= 4 && !card->HasCustomPosition() &&
+        !guide::PlacementStore::Load("guide").has_value(), "reset crosshair returns guide to default left position");
+    ClickAction(card, guide::Action::Enlarge);
     pump(350);
     Check(card->expanded && DrawItemBase::VisibleGuideWindow().value("picture",false),"enlarge");
     std::cout<<"private KiB expanded="<<Memory()<<std::endl;
     Capture(h,out/"native-large.bmp");
     SendMessageW(h,WM_CLOSE,0,0); pump(60);
     Check(!card->expanded,"back to detail");
-    Click(h,272,502); pump(220);
+    ClickAction(card, guide::Action::Forward); pump(220);
     Check(card->page==1,"next page");
     Capture(h,out/"native-page2.bmp");
     auto delayed=DrawItemBase::VisibleGuideWindow();
@@ -235,11 +263,11 @@ int wmain(int argc, wchar_t** argv) try {
     Check(IsWindowVisible(h),"an unbound or late clear cannot close a reopened guide");
     native.Enqueue(delayed); pump(80);
     Check(updates==0 && IsWindow(h),"stale event");
-    Click(h,210,560); pump(120);
+    ClickAction(window(h), guide::Action::Complete); pump(120);
     Check(updates==1 && !IsWindow(h),"store completion and close");
     h=open();
     Check(window(h)->completed,"reopening reads the saved completion from the ledger");
-    Click(h,210,560); pump(120);
+    ClickAction(window(h), guide::Action::Complete); pump(120);
     Check(updates==2 && IsWindow(h) && !window(h)->completed,"undo completion");
     auto explicitClear=DrawItemBase::VisibleGuideWindow();
     explicitClear["type"]="markerSelectionCleared";
@@ -366,7 +394,7 @@ int wmain(int argc, wchar_t** argv) try {
     Check(choices->rows[0].label==L"精密奇藏箱" && choices->rows[1].label==L"风鸣遗迹 · 补给",
         "ignore stale catalog localName while preserving a real free point");
     Check(choices->rows[0].meta.find(L"505856")!=std::wstring::npos,"six digit suffix");
-    Check(choices->supplement.find(L"开图前")!=std::wstring::npos,"explain independent nearby list");
+    Check(choices->notice.empty() && choices->supplement.empty(),"streamlined assistant omits boilerplate lecture when points are found");
     auto layout=[&](bool ps) {
         Check(map.Enqueue({{"type","servicePadLayout"},{"playStation",ps}}),"dispatch layout");
         tick(32);
@@ -387,26 +415,45 @@ int wmain(int argc, wchar_t** argv) try {
     Check(resolves==2 && detailWindow!=menu && detailWindow!=game && window(detailWindow)->assistant,"assistant into gallery");
     Check(window(detailWindow)->padLabels.playStation,"detail inherits controller layout");
     Capture(detailWindow,out/"detail-ps.bmp");
-    map.Enqueue(input("OpenRouteMenu")); tick(45);
-    Check(GetActiveWindow()==detailWindow && window(detailWindow)->detail.status==L"当前没有活动路线。",
-        "no route leaves assistant detail open");
     layout(false);
     Check(!window(detailWindow)->padLabels.playStation && !choices->padLabels.playStation,"live controller change");
     map.Enqueue(input("Back")); tick(65);
     Check(GetActiveWindow()==menu && !IsWindow(detailWindow),"back to list");
-    RECT menuArea{};
-    GetClientRect(menu,&menuArea);
-    auto clickButton=[&](int x) {
-        auto scale=menuArea.right/430.;
-        auto pos=MAKELPARAM(int(x*scale),menuArea.bottom-int(80*scale));
-        SendMessageW(menu,WM_LBUTTONDOWN,MK_LBUTTON,pos);
-        SendMessageW(menu,WM_LBUTTONUP,0,pos);
+    auto clickAux=[&](int id) {
+        RECT menuArea{};
+        GetClientRect(menu,&menuArea);
+        guide::Canvas tmp(menuArea.right, menuArea.bottom);
+        SendMessageW(menu,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(tmp.dc),PRF_CLIENT);
+        auto pt = choices->AuxButtonCenter(id);
+        Check(pt.has_value(), "assistant aux button missing");
+        ClickPoint(menu, *pt);
         tick(45);
     };
-    clickButton(192);
-    Check(GetActiveWindow()==menu && choices->notice==L"当前没有活动路线。","mouse route operation");
+    // 验证助手窗口自由拖动持久化记忆与「复位默认位置」准星按钮
+    RECT assistantDef{};
+    Check(GetWindowRect(menu, &assistantDef) != FALSE && !choices->HasCustomPosition(), "assistant starts at default position");
+    Check(SetWindowPos(menu, nullptr, assistantDef.left + 160, assistantDef.top + 40, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE, "simulate assistant drag");
+    SendMessageW(menu, WM_EXITSIZEMOVE, 0, 0);
+    Check(choices->HasCustomPosition() && guide::PlacementStore::Load("assistant").has_value(), "assistant drag saves independently");
+    clickAux(-5);
+    RECT assistantReset{};
+    Check(GetWindowRect(menu, &assistantReset) != FALSE && std::abs(assistantReset.left - assistantDef.left) <= 4 &&
+        !choices->HasCustomPosition() && !guide::PlacementStore::Load("assistant").has_value(), "assistant reset crosshair restores default");
+    Check(!choices->AuxButtonCenter(-4).has_value(), "retired route menu aux button is removed from assistant");
     map.Enqueue(input("Back")); tick(45);
     Check(GetActiveWindow()==game && !IsWindow(menu),"back to game");
+    // 验证手柄断连/禁用通知（serviceCancelPad）能够立刻关闭活动点位助手并归还焦点（P1-10）
+    map.Enqueue(show); tick(60);
+    Check(GetActiveWindow() != game, "assistant reopened before disconnect");
+    map.Enqueue(Json{{"type", "serviceCancelPad"}}); tick(60);
+    Check(GetActiveWindow() == game && DrawItemBase::VisibleGuideWindow().empty(),
+        "serviceCancelPad closes pad assistant and returns focus to game");
+    // 验证多候选窗前台再次按 F8 能关闭候选窗而非失效卡死（P1-05）
+    map.Enqueue(show); tick(60);
+    Check(GetActiveWindow() != game, "assistant open before F8 toggle");
+    map.Enqueue(Json{{"type", "markerGuideShortcut"}, {"profileId", DrawItemBase::MarkerProfile()}}); tick(60);
+    Check(GetActiveWindow() == game && DrawItemBase::VisibleGuideWindow().empty(),
+        "pressing F8 while list/assistant is open closes it cleanly");
     map.Enqueue(show); tick(45);
     context["contextGeneration"]=13; tick(50);
     Check(GetActiveWindow()==game && DrawItemBase::VisibleGuideWindow().empty(),"map change dismisses assistant");
@@ -424,9 +471,60 @@ int wmain(int argc, wchar_t** argv) try {
     Check(chooser!=game && DrawItemBase::VisibleGuideWindow().value("hwnd",uint64_t{})==reinterpret_cast<uintptr_t>(chooser),
         "register multi-point chooser");
     Capture(chooser,out/"chooser.bmp");
+    // 验证 PlacementStore 在负坐标多屏、极小工作区及损坏位置文件下的安全钳位与防覆盖保护
+    {
+        const RECT negativeBase{-1920, -1080, 0, 0};
+        const RECT workArea{0, 0, 1920, 1040};
+        auto clamped = guide::PlacementStore::Resolve({0.5, 0.5}, negativeBase, workArea, 440, 520);
+        Check(clamped.x >= workArea.left && clamped.x + 440 <= workArea.right &&
+            clamped.y >= workArea.top && clamped.y + 520 <= workArea.bottom,
+            "off-monitor saved placement clamps strictly inside work area");
+        const RECT tinyWork{0, 0, 300, 200};
+        auto tiny = guide::PlacementStore::Resolve({1.0, 1.0}, tinyWork, tinyWork, 440, 520);
+        Check(tiny.x == tinyWork.left && tiny.y == tinyWork.top,
+            "oversized window anchors safely to top-left of tiny work area");
+        // 已有位置文件损坏时拒绝覆写，避免误清空其余窗口位置
+        const auto storePath = guide::PlacementStore::FilePath();
+        guide::WriteFileAtomic(storePath, "{corrupt-json");
+        Check(!guide::PlacementStore::Save("guide", 0.3, 0.4), "corrupt placement file refuses overwrite");
+        std::error_code ec;
+        std::filesystem::remove(storePath, ec);
+    }
+    // 验证候选窗首次绘制前注入 WM_MOUSEMOVE 不触发空指针崩溃（P1-02）
+    {
+        guide::ChoiceWindow unrendered;
+        RECT bounds{20, 20, 1300, 740};
+        unrendered.rows = {{L"测试点位", L"收集物", "pick", true, false, ""}};
+        unrendered.Place(bounds);
+        SendMessageW(unrendered.hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(120, 120));
+        Check(!unrendered.failed, "choice window handles mouse move before first paint safely");
+    }
     auto picker=reinterpret_cast<guide::ChoiceWindow*>(GetWindowLongPtrW(chooser,GWLP_USERDATA));
     Check(picker->rows.size()==2 && picker->rows[0].label.find(L"精密奇藏箱")!=std::wstring::npos &&
         picker->rows[1].label.find(L"声匣")!=std::wstring::npos,"catalog names in multi-point chooser");
+    // 验证多点选择窗独立自由拖动持久化与「复位默认位置」准星按钮
+    RECT chooserDef{};
+    Check(GetWindowRect(chooser, &chooserDef) != FALSE && !picker->HasCustomPosition(), "chooser starts at default position");
+    Check(SetWindowPos(chooser, nullptr, chooserDef.left + 140, chooserDef.top + 36, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE,
+        "simulate chooser drag");
+    SendMessageW(chooser, WM_EXITSIZEMOVE, 0, 0);
+    Check(picker->HasCustomPosition() && guide::PlacementStore::Load("chooser").has_value() &&
+        !guide::PlacementStore::Load("assistant").has_value() && !guide::PlacementStore::Load("guide").has_value(),
+        "chooser drag persists independently without polluting guide/assistant");
+    {
+        RECT area{};
+        GetClientRect(chooser, &area);
+        guide::Canvas tmp(area.right, area.bottom);
+        SendMessageW(chooser, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(tmp.dc), PRF_CLIENT);
+        auto resetPt = picker->AuxButtonCenter(-5);
+        Check(resetPt.has_value(), "chooser reset crosshair button present after drag");
+        ClickPoint(chooser, *resetPt);
+        tick(40);
+    }
+    RECT chooserReset{};
+    Check(GetWindowRect(chooser, &chooserReset) != FALSE && std::abs(chooserReset.left - chooserDef.left) <= 4 &&
+        !picker->HasCustomPosition() && !guide::PlacementStore::Load("chooser").has_value(),
+        "chooser reset crosshair restores default position");
     SendMessageW(chooser,WM_KEYDOWN,VK_RETURN,0);
     tick(120);
     Check(!IsWindow(chooser) && GetActiveWindow()!=game && !window(GetActiveWindow())->assistant && queries==choicesBefore,
@@ -435,38 +533,6 @@ int wmain(int argc, wchar_t** argv) try {
     tick(50);
     Check(WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT && GetActiveWindow()==game,"chooser returns without wake");
     // Exercise the same list-to-card transition with a controller after local resolution.
-    {
-        guide::GameChoices routeList(show,731,ring,GetActiveWindow);
-        routeList.Read();
-        auto& view=routeList.window;
-        RECT bounds{};
-        GetWindowRect(game,&bounds);
-        view.Place(bounds);
-        view.Select(1);
-        const Json state={{"accepted",true},{"data",{{"profileId",context.at("profileId")},
-            {"active",{{"name","沿岸巡游 A"}}},{"navigationStatus","waitingForLocation"},
-            {"currentTarget",{{"name","精密奇藏箱"}}}}}};
-        Check(routeList.BeginMenu(state) && view.notice==L"沿岸巡游 A\n等待同场景有效定位" && view.routeMenu,
-            "route details and back control");
-        Capture(view.hwnd,out/"route-menu.bmp");
-        routeList.Act("check");
-        Check(view.rows[0].action=="Back" && view.notice.find(L"不修改点位完成记录")!=std::wstring::npos,
-            "skip confirms with safe default");
-        Capture(view.hwnd,out/"skip-confirm.bmp");
-        routeList.Act("Back");
-        Check(routeList.InMenu() && view.rows.size()==3,"cancel skip keeps menu");
-        routeList.Act("Back");
-        Check(!routeList.InMenu() && view.selected==1,"route menu keeps previous selection");
-        auto standalone=show;
-        standalone["action"]="GuideRouteMenu";
-        guide::GameChoices direct(standalone,732,{},GetActiveWindow);
-        auto gameplay=context; gameplay["bigMap"]=false;
-        Check(direct.Current(gameplay) && direct.BeginMenu(state),"standalone menu outside big map");
-        direct.Act("check"); direct.Act("Back");
-        Check(!direct.returnToDetail,"cancel skip first");
-        direct.Act("Back");
-        Check(direct.returnToDetail,"standalone route returns without a ring lookup");
-    }
     auto viaPad=published;
     viaPad["gamepad"]=true;
     viaPad["intent"]="guide";
@@ -481,9 +547,68 @@ int wmain(int argc, wchar_t** argv) try {
     Check(GetActiveWindow()==game && !window(shown)->assistant && IsWindowVisible(shown),"pad detail starts passive");
     map.Enqueue(input("ToggleGuideFocus")); tick(50);
     Check(GetActiveWindow()==shown,"left stick focuses a passive guide");
-    map.Enqueue(input("OpenRouteMenu")); tick(50);
-    Check(GetActiveWindow()==shown && window(shown)->detail.status==L"当前没有活动路线。",
-        "short Y acknowledges unavailable route on standalone card");
+    // 验证长按动作透传（P1-12）：Hold 携带 Complete 与 SkipGuideStop 各自写入正确 padHoldAction
+    {
+        auto hold = input("Hold");
+        hold["progress"] = 0.55;
+        hold["holdAction"] = "Complete";
+        map.Enqueue(hold); tick(30);
+        Check(window(shown)->padHoldAction == "Complete" && window(shown)->padProgress > 0.5,
+            "Hold IPC preserves Complete holdAction independently of skip eligibility");
+        hold["progress"] = 0.0;
+        hold["holdAction"] = "";
+        map.Enqueue(hold); tick(30);
+        Check(window(shown)->padHoldAction.empty() && window(shown)->padProgress == 0.0,
+            "Zero Hold clears padHoldAction");
+    }
+    // 验证「长按 100% 瞬间提交 + 松键即关窗还焦点」与「撤销完成立即生效不关窗」双闭环
+    {
+        Check(!window(shown)->completed && !window(shown)->padCommitted, "standalone pad guide starts uncompleted");
+        auto commitSession = context; map.AppendPadContext(commitSession);
+        Check(!commitSession.at("nativeGuide").value("completed", true), "pad context exposes completed=false before hold commit");
+        map.Enqueue(input("Complete")); tick(50);
+        Check(IsWindow(shown) && GetActiveWindow() == shown &&
+            window(shown)->completed && window(shown)->padCommitted,
+            "100% Complete commits immediately and turns button into emerald confirmed state awaiting release");
+        Capture(shown, out / "detail-committed.bmp");
+        auto afterCommit = context; map.AppendPadContext(afterCommit);
+        Check(afterCommit.at("nativeGuide").value("completed", false), "pad context updates completed=true immediately on commit");
+        // 等待松键期间后续 Hold 归零帧不得清除已提交翡翠绿确认态
+        auto zeroHold = input("Hold");
+        zeroHold["progress"] = 0.0;
+        zeroHold["holdAction"] = "";
+        map.Enqueue(zeroHold); tick(30);
+        Check(IsWindow(shown) && window(shown)->padCommitted, "zero Hold while awaiting release keeps committed visual state");
+        // 松开 A 键后收到 FinishCommittedHold，立即安全关窗并归还焦点给游戏
+        delayedGame = nullptr;
+        map.Enqueue(input("FinishCommittedHold")); tick(60);
+        Check(!IsWindow(shown) && GetActiveWindow() == game,
+            "FinishCommittedHold closes committed guide cleanly and returns focus to game");
+
+        // 重新发布已完成的候选点位并打开攻略窗，验证长按 A 撤销完成立即生效且不进入关窗等待态
+        auto donePoint = point;
+        donePoint["completed"] = true;
+        Json publishedDone;
+        relay.Switch([&](const Json& event) { if (event.at("type") == "markerCandidates") publishedDone = event; });
+        DrawItemBase::PublishMarkerCandidates(DrawItemBase::MarkerProfile(), "MengshuTianluo", Json::array({donePoint, another}));
+        auto viaPadDone = publishedDone;
+        viaPadDone["gamepad"] = true;
+        viaPadDone["intent"] = "guide";
+        viaPadDone["gameHwnd"] = gameId;
+        Check(map.Enqueue(viaPadDone), "reopen completed guide for undo verification"); tick(75);
+        delayedGame = game;
+        map.Enqueue(input("Accept")); tick(140);
+        shown = reinterpret_cast<HWND>(DrawItemBase::VisibleGuideWindow().value("hwnd", uint64_t{}));
+        Check(IsWindow(shown) && window(shown)->completed, "reopened guide reflects committed completed=true");
+        map.Enqueue(input("ToggleGuideFocus")); tick(50);
+        Check(GetActiveWindow() == shown, "focus reopened completed guide");
+        map.Enqueue(input("Complete")); tick(50);
+        Check(IsWindow(shown) && GetActiveWindow() == shown &&
+            !window(shown)->completed && !window(shown)->padCommitted,
+            "undo Complete flips immediately to uncompleted without padCommitted or closing window");
+        // 更新 viaPad 为最新 chooserGeneration 快照，供后续拒绝还焦点用例复用
+        viaPad = viaPadDone;
+    }
     rejectReturn=true;
     map.Enqueue(input("Back")); tick(600);
     Check(GetActiveWindow()==shown && IsWindowVisible(shown),"denied return keeps interactive card");
@@ -521,7 +646,10 @@ int wmain(int argc, wchar_t** argv) try {
     snapshot.Begin(77,gameId,GetCurrentProcessId());
     auto observation=snapshot.ReadNearby(DrawItemBase::MarkerProfile());
     observation.sceneName="MengshuTianluo";
-    for (const auto& candidate:{point,another}) {
+    // 三个附近点位用于验证跳过已禁用项且方向键绝不落到底部香槟金 CompleteAll 按钮（全收仅经长按 X 或鼠标点击）。
+    auto third = point;
+    third["pointId"] = "1409980210964264999";
+    for (const auto& candidate:{point,another,third}) {
         ItemDatas item;
         item.nameId=candidate.at("nameId");
         item.itemId=candidate.at("pointId");
@@ -530,29 +658,52 @@ int wmain(int argc, wchar_t** argv) try {
     }
     for (auto intent:{NearbySelection::Intent::Guide,NearbySelection::Intent::Complete}) {
         auto event=DrawItemBase::PublishNearbyCandidates(observation,intent,true,false);
-        Check(event.at("total")==2 && event.at("candidates")[0].at("localName")=="","catalog wire labels");
+        Check(event.at("total")==3 && event.at("candidates")[0].at("localName")=="","catalog wire labels");
         Check(map.Enqueue(event),"nearby multi-select");
         tick(65);
         auto dialog=GetActiveWindow();
         Check(dialog!=game && IsWindow(dialog),"nearby list foreground");
         auto list=reinterpret_cast<guide::ChoiceWindow*>(GetWindowLongPtrW(dialog,GWLP_USERDATA));
         const bool complete=intent==NearbySelection::Intent::Complete;
-        Check(list && list->rows.size()==(complete?3:2) && list->rows[0].label.find(L"精密奇藏箱")!=std::wstring::npos &&
+        Check(list && list->rows.size()==(complete?4:3) && list->rows[0].label.find(L"精密奇藏箱")!=std::wstring::npos &&
             list->rows[1].label.find(L"声匣")!=std::wstring::npos,"native nearby names");
         if (complete) Check(list->rows.back().action=="CompleteAll","batch completion entry");
         if (complete) {
             list->rows[1].enabled=false;
             list->Input("Down");
-            Check(list->selected==2,"pad skips disabled choices");
+            Check(list->selected==2,"pad skips disabled choices within marker list");
+            list->Input("Down");
+            Check(list->selected==2,"P0-04: pad Down never slips onto bottom CompleteAll CTA");
             list->Input("Up");
             Check(list->selected==0,"pad skips disabled choices on return");
             list->rows[1].enabled=true;
+            // 验证鼠标移入清除焦点板（杜绝悬停反转）；鼠标滚轮不重亮焦点板；隐藏焦点态首次按 A 仅恢复焦点不盲提交（P1-03）。
+            list->Input("Down");
+            Check(list->selected == 1 && list->focusVisible, "pre-condition: focus on row 1");
+            SendMessageW(dialog, WM_MOUSEMOVE, 0, MAKELPARAM(40, 120));
+            Check(!list->focusVisible, "P1-21: mouse move clears pad focus plate in ChoiceWindow");
+            SendMessageW(dialog, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+            Check(!list->focusVisible, "P1-03: WM_MOUSEWHEEL keeps pad focus plate hidden");
+            list->Input("Accept");
+            Check(list->focusVisible && list->Take().empty(),
+                "P1-03: first Accept while focus plate is hidden restores explicit focus without blindly executing stale row");
+            // 鼠标点击底部香槟金 CompleteAll CTA 仍允许一键收集（与手柄长按 X 并行）。
+            RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+            RECT dlgRc{};
+            GetClientRect(dialog, &dlgRc);
+            const double dlgScale = (dlgRc.right - dlgRc.left) / 436.0;
+            const int caX = (dlgRc.left + dlgRc.right) / 2;
+            const int caY = dlgRc.bottom - int(std::lround(73.0 * dlgScale));
+            SendMessageW(dialog, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(caX, caY));
+            SendMessageW(dialog, WM_LBUTTONUP, 0, MAKELPARAM(caX, caY));
+            Check(list->Take() == "CompleteAll", "mouse click on bottom gold CTA still triggers CompleteAll");
+            list->Input("Up");
         }
         Capture(dialog,out/(complete?"collect.bmp":"nearby.bmp"));
         map.Enqueue(input("Back")); tick(60);
         Check(GetActiveWindow()==game && WaitForSingleObject(requests.wake.get(),0)==WAIT_TIMEOUT,"dismiss without desktop");
     }
-    for (int n=2;n<103;++n) {
+    for (int n=3;n<103;++n) {
         auto candidate=observation.candidates.front();
         candidate.item.itemId=std::to_string(n);
         observation.candidates.push_back(candidate);
@@ -568,6 +719,40 @@ int wmain(int argc, wchar_t** argv) try {
     Check(GetActiveWindow()==dialog && longList->rows.size()==103 && longList->selected==100 &&
         longList->summary.find(L"103 / 103")!=std::wstring::npos,"load remaining points without losing focus");
     map.Enqueue(input("Back")); tick(50);
+
+    // P1-B：真实可滚动的长收集候选窗（> 8 行，maxTop > 0）滚轮滚走第 0 行后，焦点板失效且 Accept 绝不完成屏外第 0 行。
+    {
+        auto longCollectEvent = DrawItemBase::PublishNearbyCandidates(observation, NearbySelection::Intent::Complete, true, false);
+        Check(map.Enqueue(longCollectEvent), "long collect multi-select"); tick(60);
+        auto colDlg = GetActiveWindow();
+        auto colWin = reinterpret_cast<guide::ChoiceWindow*>(GetWindowLongPtrW(colDlg, GWLP_USERDATA));
+        Check(colDlg != game && colWin && colWin->rows.size() > 12 && colWin->selected == 0 && colWin->focusVisible,
+            "P1-B pre-condition: long collect list opens with visible focus on row 0");
+        SendMessageW(colDlg, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+        SendMessageW(colDlg, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+        Check(!colWin->focusVisible && colWin->selected == 0,
+            "P1-B: real WM_MOUSEWHEEL scrolls row 0 offscreen and invalidates focus plate");
+        colWin->Input("Accept");
+        Check(colWin->Take().empty() && colWin->focusVisible && colWin->selected > 0,
+            "P1-B: Accept after real wheel scroll never completes offscreen row 0 and snaps focus into viewport");
+        // 验证长收集列表向下滚后，通过鼠标点选完成点位时保留原滚动位置 ScrollTop 不跳回顶部。
+        SendMessageW(colDlg, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+        SendMessageW(colDlg, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+        const int beforeClickTop = colWin->ScrollTop();
+        Check(beforeClickTop >= 4 && !colWin->focusVisible,
+            "pre-condition: scrolled down in long collect list with mouse");
+        RECT dlgRc{};
+        GetClientRect(colDlg, &dlgRc);
+        const double dlgScale = (dlgRc.right - dlgRc.left) / 436.0;
+        const int rowClickX = (dlgRc.left + dlgRc.right) / 2;
+        const int rowClickY = int(std::lround((46 + 8 + 32 + 30) * dlgScale));
+        SendMessageW(colDlg, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(rowClickX, rowClickY));
+        SendMessageW(colDlg, WM_LBUTTONUP, 0, MAKELPARAM(rowClickX, rowClickY));
+        tick(80);
+        Check(colWin->ScrollTop() == beforeClickTop && !colWin->focusVisible,
+            "completing marker by mouse in scrolled collect list preserves ScrollTop without jumping");
+        map.Enqueue(input("Back")); tick(50);
+    }
     snapshot.End(77);
     DestroyWindow(game);
     std::cout<<"PASS native map assistant, ring retry, stale selection, focus return and no wake"<<std::endl;

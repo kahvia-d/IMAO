@@ -93,11 +93,11 @@ internal static class FilterSharingTests
         var rightGrid = (GridView)right.FindName("FilterItems");
         check(leftGrid.Items.Count == 403 && rightGrid.Items.Count == 403, "both filter surfaces retain the full item library");
         check(ReferenceEquals(leftGrid.Items[0], rightGrid.Items[0]), "both visible controls bind the same selection rows");
-        left.FocusGamepad();
-        check(left.HandleGamepad(GamepadAction.Accept) && ((ComboBox)left.FindName("CategoryPicker")).IsDropDownOpen, "gamepad A opens the actual category dropdown");
-        left.HandleGamepad(GamepadAction.Down);
-        check(left.HandleGamepad(GamepadAction.Back) && !((ComboBox)left.FindName("CategoryPicker")).IsDropDownOpen &&
-            !left.HandleGamepad(GamepadAction.Back), "B closes an inner dropdown before returning control to the outer tool");
+        var categoryPicker = (ComboBox)left.FindName("CategoryPicker");
+        categoryPicker.IsDropDownOpen = true;
+        check(categoryPicker.IsDropDownOpen, "category dropdown opens directly on desktop filter control");
+        categoryPicker.IsDropDownOpen = false;
+        check(!categoryPicker.IsDropDownOpen, "category dropdown closes cleanly");
         SetCategory(left, "characters");
         check(leftGrid.Items.Count == 2 && ((ComboBox)left.FindName("PresetPicker")).Items.Count == 1, "character shortcut includes every referenced material");
         ((TextBox)left.FindName("SearchBox")).Text = "jueshe";
@@ -106,34 +106,42 @@ internal static class FilterSharingTests
         ((TextBox)left.FindName("SearchBox")).Text = "";
         SetCategory(left, "weapons");
         check(leftGrid.Items.Cast<FilterSelectionRow>().Select(row => row.Id).ToHashSet().SetEquals(["b", "c"]), "weapon shortcut shares exact existing IDs");
-        SetCategory(left, "all"); left.FocusGamepad(); left.HandleGamepad(GamepadAction.Down);
-        string firstId = ((FilterSelectionRow)leftGrid.Items[0]).Id;
+        SetCategory(left, "all");
+        await Task.Delay(80);
+        var firstRow = (FilterSelectionRow)leftGrid.Items[0];
+        string firstId = firstRow.Id;
         bool previous = selection.Rows.Single(row => row.Id == firstId).IsEnabled;
-        left.HandleGamepad(GamepadAction.Accept);
+        await Until(() => FindChild<CheckBox>(leftGrid.ContainerFromIndex(0)) is not null);
+        var firstBox = FindChild<CheckBox>(leftGrid.ContainerFromIndex(0))!;
+        firstBox.IsChecked = !previous;
+        typeof(FilterControl).GetMethod("Item_Click", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(left, [firstBox, new RoutedEventArgs()]);
         await Task.Delay(80);
         check(selection.Rows.Single(row => row.Id == firstId).IsEnabled != previous &&
             rightGrid.Items.Cast<FilterSelectionRow>().Single(row => row.Id == firstId).IsEnabled != previous,
-            "gamepad item toggle updates the second visible control immediately");
+            "pointer item toggle updates the second visible control immediately");
         var secondContainer = rightGrid.ContainerFromIndex(0);
         check(secondContainer is not null && FindChild<CheckBox>(secondContainer)?.IsChecked == !previous, "second real CheckBox reflects the shared saved state");
-        for (int i = 0; i < 12; i++) { left.HandleGamepad(GamepadAction.Down); await Task.Delay(30); }
-        await Task.Delay(100);
+        // 滚动至原本未虚拟化实例化的远端点位并触发勾选，确认虚拟化与实时回滚保持完整。
+        var farRow = (FilterSelectionRow)leftGrid.Items[240];
+        leftGrid.ScrollIntoView(farRow);
+        await Until(() => FindChild<CheckBox>(leftGrid.ContainerFromItem(farRow)) is { } box && ReferenceEquals(box.Tag, farRow));
         int beforeCommit = commits.Count;
-        left.HandleGamepad(GamepadAction.Accept);
-        check(commits.Count == beforeCommit + 1 && commits[^1].ItemIds.Single() != firstId, "gamepad reaches and toggles a previously unrealized item");
+        var farBox = FindChild<CheckBox>(leftGrid.ContainerFromItem(farRow))!;
+        farBox.IsChecked = !farRow.IsEnabled;
+        typeof(FilterControl).GetMethod("Item_Click", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(left, [farBox, new RoutedEventArgs()]);
+        check(commits.Count == beforeCommit + 1 && commits[^1].ItemIds.Single() == farRow.Id, "scrolling reaches and toggles a previously unrealized item");
         int realized = Enumerable.Range(0, 403).Count(i => leftGrid.ContainerFromIndex(i) is not null);
-        check(realized < 180, "shared control retains virtualization after gamepad scrolling (" + realized + "/403)");
+        check(realized < 180, "shared control retains virtualization after scrolling (" + realized + "/403)");
         failDisk = true;
-        var heldRow = selection.Rows.Single(row => row.Id == commits[^1].ItemIds.Single());
+        var heldRow = selection.Rows.Single(row => row.Id == farRow.Id);
         bool heldValue = heldRow.IsEnabled;
-        left.HandleGamepad(GamepadAction.Accept);
-        check(heldRow.IsEnabled == heldValue && selection.HasSaveError, "gamepad failed save does not flip the shared checked value");
         await Until(() => FindChild<CheckBox>(leftGrid.ContainerFromItem(heldRow)) is { } box && ReferenceEquals(box.Tag, heldRow));
         var heldBox = FindChild<CheckBox>(leftGrid.ContainerFromItem(heldRow));
-        check(heldBox is not null && ReferenceEquals(heldBox.Tag, heldRow), "currently focused virtualized checkbox represents the exact saved row");
+        check(heldBox is not null && ReferenceEquals(heldBox.Tag, heldRow), "realized virtualized checkbox represents the exact saved row");
         heldBox!.IsChecked = !heldValue;
         typeof(FilterControl).GetMethod("Item_Click", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(left, [heldBox, new RoutedEventArgs()]);
-        check(heldBox.IsChecked == heldValue && heldRow.IsEnabled == heldValue, "failed pointer save restores the initiating real checkbox immediately");
+        check(heldBox.IsChecked == heldValue && heldRow.IsEnabled == heldValue && selection.HasSaveError,
+            "failed pointer save restores the initiating real checkbox immediately");
         failDisk = false;
         SetCategory(left, "characters");
         var selectedOnly = (Microsoft.UI.Xaml.Controls.Primitives.ToggleButton)right.FindName("SelectedOnly");

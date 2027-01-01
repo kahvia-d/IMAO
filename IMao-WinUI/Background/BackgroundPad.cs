@@ -12,11 +12,17 @@ internal sealed class BackgroundPad
     private readonly ExplorationChordLatch toggle = new();
     private readonly GuideFocusToggleLatch focus = new();
     private readonly GuideWorldChordLatch chord = new();
-    private GamepadAction? held;
+    // 长按完成/跳过已在 600ms 瞬间提交落盘；此处仅追踪仍被按住的 A/Y 键位，
+    // 一旦该键松开（不要求摇杆静止，允许边推摇杆跑路）立刻发送 FinishCommittedHold 关闭窗口并干净归还游戏焦点。
+    private GamepadButtons pendingHoldCloseButton;
+    private GamepadAction? pendingHoldCloseAction;
+    private long pendingHoldCloseAt;
     private ulong guideToken, guideForeground;
     private int guideDevice = -1;
     private long lastGuideSample;
     internal double Progress { get; private set; }
+    // 透传当前正在充能的具体动作（Complete / SkipGuideStop / CompleteAll），避免攻略窗把长按 A 错画到跳过条上。
+    internal GamepadAction? HoldAction { get; private set; }
     private GamepadInputContext cached;
     private JsonElement previous;
     private ulong window;
@@ -25,6 +31,7 @@ internal sealed class BackgroundPad
     {
         bool fired = toggle.Observe(sample.Connected ? sample.Buttons : GamepadButtons.None);
         Progress = 0;
+        HoldAction = null;
         if (sample.Connected && context.ValueKind == JsonValueKind.Object &&
             context.TryGetProperty("nativeGuide", out var guide))
         {
@@ -45,7 +52,8 @@ internal sealed class BackgroundPad
                 guideForeground = foreground;
                 focus.Prime(sample.Buttons);
                 chord.Reset();
-                held = null;
+                pendingHoldCloseButton = GamepadButtons.None;
+                pendingHoldCloseAction = null;
                 input.Reset();
             }
             lastGuideSample = now;
@@ -53,13 +61,24 @@ internal sealed class BackgroundPad
             bool assistant = guide.TryGetProperty("assistant", out var fromMap) && fromMap.GetBoolean();
             if (list || assistant)
             {
-                if (!own) { held = null; guideToken = 0; input.Reset(); return (fired, null); }
+                if (!own)
+                {
+                    pendingHoldCloseButton = GamepadButtons.None;
+                    pendingHoldCloseAction = null;
+                    guideToken = 0;
+                    input.Reset();
+                    return (fired, null);
+                }
                 if (list)
                 {
-                    var page = guide.GetProperty("menu").GetBoolean() ? GamepadInputMode.Menu : GamepadInputMode.List;
-                    var request = input.Update(sample, new(page, $"list:{id}",
-                        CanCollectAll: guide.GetProperty("collect").GetBoolean()), now);
+                    bool collect = guide.GetProperty("collect").GetBoolean();
+                    // 收集候选窗 A 连续完成不关窗允许按下即生效；顶层 B 退回游戏与打开攻略切窗 A 保持弹起防穿透。
+                    GamepadButtons immediate = collect ? GamepadButtons.A : GamepadButtons.None;
+                    var request = input.Update(sample, new(GamepadInputMode.List, $"list:{id}",
+                        CanCollectAll: collect,
+                        ImmediateButtons: immediate), now);
                     Progress = request.HoldProgress;
+                    HoldAction = request.HoldAction;
                     return (fired, request.Action);
                 }
             }
@@ -67,38 +86,67 @@ internal sealed class BackgroundPad
             {
                 chord.Reset();
                 input.Reset();
-                held = null;
+                pendingHoldCloseButton = GamepadButtons.None;
+                pendingHoldCloseAction = null;
                 return (fired, GamepadAction.ToggleGuideFocus);
             }
             if (!assistant && chord.Observe(sample) is { } world)
             {
                 input.Reset();
-                held = null;
+                pendingHoldCloseButton = GamepadButtons.None;
+                pendingHoldCloseAction = null;
                 return (fired, world == GamepadAction.ToggleGuide ? GamepadAction.CloseGuide : world);
             }
             if (!own) return (fired, null);
-            if (held is { } pending)
+            if (pendingHoldCloseButton != GamepadButtons.None)
             {
-                if (sample.Neutral)
+                // 已完成提交的长按操作不再因推摇杆或晃动而作废：仅等对应 A/Y 键松开（或 2 秒兜底）即触发干净关窗还焦点。
+                if ((sample.Buttons & pendingHoldCloseButton) == 0 || now - pendingHoldCloseAt >= 2000)
                 {
-                    held = null;
-                    return (fired, pending);
+                    pendingHoldCloseButton = GamepadButtons.None;
+                    pendingHoldCloseAction = null;
+                    Progress = 0;
+                    HoldAction = null;
+                    return (fired, GamepadAction.FinishCommittedHold);
                 }
-                if (sample.Buttons != (pending == GamepadAction.Complete ? GamepadButtons.A : GamepadButtons.Y) ||
-                    !sample.AxesNeutral) held = null;
-                Progress = held == null ? 0 : 1;
+                Progress = 1;
+                HoldAction = pendingHoldCloseAction;
                 return (fired, null);
             }
-            var mode = guide.GetProperty("picture").GetBoolean() ? GamepadInputMode.Image : GamepadInputMode.Detail;
-            var result = input.Update(sample, new(mode, id.ToString(), CanComplete: true,
-                CanSkip: guide.GetProperty("canSkip").GetBoolean()), now);
-            Progress = result.HoldProgress;
-            // Do not return focus to the game with A or Y still pressed.
-            if (result.Action is GamepadAction.Complete or GamepadAction.SkipGuideStop)
+            bool isPicture = guide.GetProperty("picture").GetBoolean();
+            bool canSkip = guide.GetProperty("canSkip").GetBoolean();
+            bool isCompleted = guide.TryGetProperty("completed", out var comp) && comp.GetBoolean();
+            var mode = isPicture ? GamepadInputMode.Image : GamepadInputMode.Detail;
+            // 独立攻略窗（非助手）需保留 LB 弹起触发，以与 LB+B / LB+X 世界和弦消歧；
+            // RB 下一张、X 放大图、大图内 B 退回详情、以及助手攻略内 LB/B 均可按下即生效。
+            GamepadButtons guideImmediate = GamepadButtons.RB;
+            if (isPicture)
             {
-                held = result.Action;
+                guideImmediate |= GamepadButtons.B;
+                if (assistant) guideImmediate |= GamepadButtons.LB;
+            }
+            else
+            {
+                guideImmediate |= GamepadButtons.X;
+                if (assistant) guideImmediate |= GamepadButtons.LB | GamepadButtons.B;
+            }
+            var result = input.Update(sample, new(mode, id.ToString(), CanComplete: true,
+                CanSkip: canSkip, ImmediateButtons: guideImmediate), now);
+            Progress = result.HoldProgress;
+            HoldAction = result.HoldAction;
+            // 600ms 蓄满瞬间立即发射业务提交动作：
+            // - 撤销完成（isCompleted == true）本身不关窗不还焦点，直接生效无需等松键；
+            // - 标记完成（!isCompleted）与跳过目标立即提交落盘并显示绿色已完成态，同时锁存待松键位防残余 A/Y 漏进游戏。
+            if (result.Action == GamepadAction.SkipGuideStop ||
+                (result.Action == GamepadAction.Complete && !isCompleted))
+            {
+                pendingHoldCloseButton = result.Action == GamepadAction.Complete ? GamepadButtons.A : GamepadButtons.Y;
+                pendingHoldCloseAction = result.Action;
+                pendingHoldCloseAt = now;
+                Progress = 1;
+                HoldAction = result.Action;
                 input.Reset();
-                return (fired, null);
+                return (fired, result.Action);
             }
             return (fired, result.Action);
         }

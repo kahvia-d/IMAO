@@ -145,6 +145,11 @@ public:
         if(std::filesystem::is_regular_file(Path(profile,id,true)))return DeleteIn(profile,id,true,cleanup);
         return DeleteIn(profile,id,false,cleanup);
     }
+    // 按校验过的具体目录（Auto / Hand）精确删除文件，杜绝跨目录同 ID 时删错路线。
+    bool DeleteExact(const std::string& profile,const std::string& id,bool handDrawn,
+        const std::function<void()>& cleanup = {}) const {
+        return DeleteIn(profile,id,handDrawn,cleanup);
+    }
     void RecoverDeletions(const std::string& profile,const std::function<void(const std::string&)>& cleanup) const {
         for(const bool handDrawn:{false,true}) {
             const auto folder=Root(profile,handDrawn);if(!std::filesystem::exists(folder))continue;

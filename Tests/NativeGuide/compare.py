@@ -119,13 +119,16 @@ def main():
     args.add_argument("--output", default="pairs")
     args.add_argument("--first-only", action="store_true",
                       help="Keep the first two-page guide, strip pictures from all other selections")
+    args.add_argument("--winui-exe", type=Path, default=None,
+                      help="Optional legacy WinUI guide executable for side-by-side comparison")
     opts = args.parse_args()
     lab = opts.lab.resolve()
     folder = lab / "fixture"
     out = lab / opts.output
     out.mkdir(parents=True, exist_ok=False)
-    executables = {"native": lab / "build/Release/NativeGuide.exe",
-                   "winui": Path(__file__).resolve().parents[2] / "out/guide-window-runtime/GuideWindowRuntime.exe"}
+    executables = {"native": lab / "build/Release/NativeGuide.exe"}
+    if opts.winui_exe is not None:
+        executables["winui"] = opts.winui_exe.resolve()
     manifest = folder / "guides.json"
     data = json.loads(manifest.read_bytes())
     if len(data) != 100 or not data[0]["Pictures"] or opts.pairs < 1:
@@ -148,7 +151,8 @@ def main():
     (out / "digests.json").write_text(json.dumps(digests, indent=2))
     results = []
     for pair in range(1, opts.pairs+1):
-        for name in (["native", "winui"] if pair % 2 else ["winui", "native"]):
+        order = (["native", "winui"] if pair % 2 else ["winui", "native"]) if "winui" in executables else ["native"]
+        for name in order:
             result = run(executables[name], name, pair, folder, out, data)
             results.append(result)
             print(pair, name, result["launch_to_first_ms"], result["peak_working"], flush=True)

@@ -22,6 +22,7 @@ param(
 )
 
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'CaptureReference.ps1')
 $ErrorActionPreference = 'Stop'
 
 if (-not $SourceRoot) { $SourceRoot = Split-Path -Parent $PSScriptRoot }
@@ -175,7 +176,7 @@ if (Test-Path -LiteralPath $anchorRoot) {
             State = [int]$observation.state
             X = $x
             Y = $y
-            Capture = [string]$observation.capture
+            Capture = ConvertTo-CaptureReference $observation.capture
             ReferenceImage = $referenceImage
             ReferencePresent = $referencePresent
             Source = [string]$file.Name

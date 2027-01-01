@@ -525,6 +525,40 @@ static void CheckAnchor() {
     }
 }
 
+static void CheckChestAnchorRange() {
+    ItemDatas chest;
+    chest.itemId="1584691667194953728";
+    chest.nameId="qzx_01";
+    chest.layer.stateId=8;
+    chest.layer.countryId=5;
+    const Coordinate catalogue{12665.79,-5769.77};
+    const auto height=LookupMarkerElevation(chest,catalogue,1);
+    const auto site=LookupAnchorPosition(chest.itemId,height);
+    Check(height.match==Q::Near && site && std::abs(site->x-12669.45)<.00001 &&
+          std::abs(site->y+5771.85)<.00001 && site->z==382,
+          "unique chest at 4.21 m must use the entity XYZ");
+    const auto now=NavigationHeight::Clock::now();
+    const NavigationHeight::Fix player{170,now,12846,-5673};
+    const CameraView camera{46,0,74};
+    const auto projected=ProjectWorldAnchor(2560,1440,-61.76,camera,chest.itemId,height,player,now);
+    const auto expected=ProjectOffset(2560,1440,12669.45-player.x,-5771.85-player.y,-61.76,camera,382-player.z);
+    Check(projected && expected && std::abs(projected->x-expected->x)<.001 &&
+          std::abs(projected->y-expected->y)<.001 && projected->distance==expected->distance,
+          "chest projection and distance use the entity position");
+    chest.nameId="qzx_02";
+    Check(!LookupAnchorPosition(chest.itemId,LookupMarkerElevation(chest,catalogue,1)),
+          "a change of chest quality invalidates the match");
+
+    ItemDatas tide;
+    tide.itemId="1252374567508955136";
+    tide.nameId="cx_01";
+    tide.layer.stateId=8;
+    tide.layer.countryId=1;
+    const auto other=LookupMarkerElevation(tide,{-226.6005,1652.2778},1);
+    Check(other.match==Q::Approximate && !LookupAnchorPosition(tide.itemId,other),
+          "the extended chest radius does not apply to tidal heritages");
+}
+
 static void CheckSpatialXYZ() {
     using namespace std::chrono_literals;
     const auto t=PitchEstimate::Clock::now();
@@ -751,6 +785,7 @@ int main(int argc,char** argv) try {
     CheckIndependentReadout();
 #endif
     CheckSpatialXYZ();
+    CheckChestAnchorRange();
     if (argc>=4 && std::string(argv[1])=="--anchor")
         for(int i=3;i<argc;++i) PreviewAnchor(argv[2],argv[i],i-3);
     if (argc==3 && std::string(argv[1])=="--catalog") Catalog(argv[2]);

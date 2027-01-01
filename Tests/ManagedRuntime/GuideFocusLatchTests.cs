@@ -4,9 +4,8 @@ using IMao_WinUI.Models;
 /// LS（左摇杆按下）在手柄开出的攻略窗口与游戏之间切换聚焦。这里钉住边沿语义：
 /// 按住不放只算一次、松开再按才算下一次、开窗瞬间已经按着 LS 不算一次。
 ///
-/// 真实窗口 + 真实输入服务下的完整切换（前台真的换手、被动模式真的不吃按键）见
-/// `Tests/GuideWindowRuntime` 的 `--test-route-controller`：
-/// "standalone gamepad guide keeps the game focused and LS toggles focus"。
+/// 真实窗口 + 原生常驻攻略下的完整切换（前台真的换手、被动模式真的不吃按键）见
+/// `Tests/NativeGuide/HostProbe.cpp` 的 `ToggleGuideFocus` 回归验证。
 /// </summary>
 internal static class GuideFocusLatchTests
 {

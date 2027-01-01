@@ -4,6 +4,7 @@
 // revisions mixed those up and silently drew every marker as if no floor were known.
 
 #include "Runtime/LayeredMapState.h"
+#include "Runtime/RouteLayerPolicy.h"
 #include "Runtime/LayerTransition.h"
 #include "Feature/LocalFloorEvidence.h"
 #include "Feature/Match/LayerMatchReuse.h"
@@ -38,6 +39,61 @@ ItemDatas Marker(int kuroStateId, const std::string& mapId, const std::string& l
     item.layer.floorId = mapId;
     item.layer.level = level;
     return item;
+}
+
+void VerifyLayeredRouteMarkers() {
+    using LayeredMap::MarkerRole;
+    LayeredMap::Snapshot floor;
+    floor.active=true; floor.sceneId=1; floor.kuroStateId=8;
+    floor.layerId=78; floor.floorId="-3/78"; floor.level=-3;
+    auto surface=Marker(8,"",""), later=Marker(8,"12","-1/12");
+    auto done=surface, skipped=surface, unrelated=surface;
+    later.itemId="later"; done.itemId="done"; skipped.itemId="skipped"; unrelated.itemId="outside";
+    RoutePlanningView view;
+    view.profileId="local"; view.navigationStatus="navigating"; view.navigating=true;
+    auto& plan=view.active.emplace();
+    plan.id="active"; plan.profileId="local"; plan.sceneId=1;
+    plan.stops={done,surface,skipped,later};
+    view.completed.insert(AutoRoute::Key(done)); plan.skipped.insert(AutoRoute::Key(skipped));
+    AutoRoute::DrawVisibility visibility;
+    visibility.profileId="local"; visibility.activeId=plan.id; visibility.navigating=true;
+    const auto display=[&](bool mini=false, int scene=1, const std::string& profile="local"){
+        return AutoRoute::RouteMarkerDisplay(floor,view,visibility,scene,profile,mini);
+    };
+    for(bool mini : {false,true}) {
+        const auto markers=display(mini);
+        Require(markers.RoleFor(surface)==MarkerRole::Normal && markers.RoleFor(later)==MarkerRole::Normal,
+            "both maps keep the next and later remaining route stops across layers");
+        Require(markers.RoleFor(done)==MarkerRole::Hidden && markers.RoleFor(skipped)==MarkerRole::Hidden &&
+            markers.RoleFor(unrelated)==MarkerRole::Hidden,"completed, skipped and unrelated points get no exception");
+        Require(markers.RoleFor(Marker(8,"78","-2/78"))==MarkerRole::Above,
+            "a route exception must not remove other-floor directions");
+    }
+    Require(!LayeredMap::CanComplete(LayeredMap::RoleFor(surface,floor)) &&
+        !LayeredMap::CanComplete(LayeredMap::RoleFor(Marker(8,"78","-2/78"),floor)) &&
+        LayeredMap::CanComplete(LayeredMap::RoleFor(Marker(8,"78","-3/78"),floor)),
+        "rendering an overlapping route point must not allow cross-floor completion");
+    Require(display(false,2).RoleFor(surface)==MarkerRole::Hidden &&
+        display(false,1,"other").RoleFor(surface)==MarkerRole::Hidden,"isolate route markers by scene and profile");
+    visibility.hideActiveOnMap=true;
+    Require(display().RoleFor(surface)==MarkerRole::Hidden,"hand drawing hides the saved route");
+    visibility.hideActiveOnMap=false;
+    view.navigationStatus="waitingForLocation"; view.navigating=visibility.navigating=false;
+    Require(display().RoleFor(surface)==MarkerRole::Normal && display(true).RoleFor(surface)==MarkerRole::Hidden,
+        "opening the world map keeps a running route while localization waits");
+    view.navigationStatus="paused";
+    Require(display().RoleFor(surface)==MarkerRole::Hidden,"paused routes do not override the layer");
+    const auto here=Marker(8,"78","-3/78");
+    floor.openToSurface=true;
+    const auto scope=AutoRoute::BulkScopeFor(floor,1);
+    Require(display().RoleFor(unrelated)==MarkerRole::Normal && scope.Includes(here) &&
+        !scope.Includes(surface) && !scope.Includes(later) && !scope.Includes(Marker(8,"78","-2/78")) &&
+        !scope.Includes(Marker(9,"78","-3/78")) && !scope.Includes(Marker(8,"78","-1000000/78")),
+        "open maps still display surface markers but select only the player's floor");
+    Require(AutoRoute::BulkScopeFor(floor,2).Includes(surface),"a different scene retains surface selection");
+    floor.uncertain=true;
+    Require(AutoRoute::BulkScopeFor(floor,1).Includes(surface) && !AutoRoute::BulkScopeFor(floor,1).Includes(here),
+        "a provisional floor does not switch bulk selection");
 }
 
 // The grid packing the floors below share: one bit per cell, four cells per hex nibble.
@@ -837,6 +893,7 @@ int main() {
         Require(LayeredMap::RoleFor(Marker(8, "", "")) == MarkerRole::Normal,
             "an unknown floor must leave surface markers alone");
 
+        VerifyLayeredRouteMarkers();
         // Standing on 叩天关·中层: layered map 1, floor "-2/1".
         LayeredMap::SetForTest(State(1, "-2/1", -2));
         Require(LayeredMap::RoleFor(Marker(8, "", "")) == MarkerRole::Hidden,

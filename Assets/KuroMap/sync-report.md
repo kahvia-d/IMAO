@@ -1,13 +1,13 @@
 # Kuro Map sync report
 
 - Resource version: 3538E23D9AF44531BB17D2486E8DF487
-- Generated (UTC): 2026-12-22T03:23:31.6869227Z
-- Icons: 602 PNG files with ASCII names
-- Runtime filter item IDs: 561
+- Generated (UTC): 2027-01-01T07:44:46.0587630Z
+- Icons: 606 PNG files with ASCII names
+- Runtime filter item IDs: 565
 
 | state | runtime scene | item types | points | status |
 | --- | --- | ---: | ---: | --- |
-| 8 | World | 485 | 22001 | Integrated |
+| 8 | World | 489 | 22179 | Integrated |
 | 900 | Tethys | 40 | 415 | Integrated |
 | 905 | Fabricatorium | 35 | 236 | Integrated |
 | 903 | Avinoleum | 31 | 462 | Integrated |

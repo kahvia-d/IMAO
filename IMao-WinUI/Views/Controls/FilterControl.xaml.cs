@@ -12,19 +12,13 @@ public sealed partial class FilterControl : UserControl
     private readonly FilterSelectionService selection;
     private readonly Dictionary<string, FilterSelectionRow> rows;
     private List<FilterSelectionRow> visibleRows = new();
-    private bool ready, subscribed, compactMode, gamepadActive, gamepadInGrid;
-    private int toolIndex, pointIndex, focusRevision;
-    private string? focusedPointId;
-    private Control? focusedTool;
-    private Action? pendingPointFocus;
-    private bool catalogNoticeOpen;
+    private bool ready, subscribed, compactMode;
     public FilterSelectionService Selection => selection;
     public Button? AdditionalFilterButton
     {
         get => AdditionalToolHost.Content as Button;
         set { AdditionalToolHost.Content = value; AdditionalToolHost.Visibility = value is null ? Visibility.Collapsed : Visibility.Visible; }
     }
-    public Action? InvokeAdditionalFilterButton { get; set; }
     public string Attribution
     {
         set { AttributionText.Text = value; AttributionText.Visibility = string.IsNullOrEmpty(value) ? Visibility.Collapsed : Visibility.Visible; }
@@ -38,7 +32,27 @@ public sealed partial class FilterControl : UserControl
     public bool CompactMode
     {
         get => compactMode;
-        set { compactMode = value; if (ready) UpdateCompactLayout(ActualHeight); }
+        set
+        {
+            compactMode = value;
+            if (ready) UpdateCompactLayout(ActualHeight);
+            if (!value) return;
+            SearchBox.CornerRadius = CategoryPicker.CornerRadius = PresetPicker.CornerRadius = new CornerRadius(6);
+            static SolidColorBrush Brush(uint rgb) =>
+                new(Windows.UI.Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+            foreach (var button in new[] { SelectResults, ClearResults, CatalogNotice, RetrySync, EnemyEntry, EnemyClose })
+            {
+                button.CornerRadius = new CornerRadius(4);
+                button.Background = Brush(0x181B21);
+                button.Foreground = Brush(0xF1F0EB);
+                button.BorderBrush = Brush(0x343944);
+                button.BorderThickness = new Thickness(1);
+            }
+            // 关闭网格项入场过渡动画，避免筛选切换闪烁。
+            FilterItems.ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection();
+            SelectedOnly.Resources["ToggleButtonBackgroundCheckedPointerOver"] = Brush(0xEFE0B8);
+            SelectedOnly.Resources["ToggleButtonBackgroundCheckedPressed"] = Brush(0xC6AB6C);
+        }
     }
     public FilterControl() : this(App.GetService<FilterSelectionService>()) { }
     public FilterControl(FilterSelectionService service)
@@ -46,9 +60,6 @@ public sealed partial class FilterControl : UserControl
         selection = service;
         rows = selection.Rows.ToDictionary(row => row.Id, StringComparer.Ordinal);
         InitializeComponent();
-        FilterItems.LayoutUpdated += (_, _) => pendingPointFocus?.Invoke();
-        CatalogNotice.Flyout.Opened += (_, _) => catalogNoticeOpen = true;
-        CatalogNotice.Flyout.Closed += (_, _) => catalogNoticeOpen = false;
         FilterDescription.Text = L("按库街区分类查找点位，也可按角色、武器选择养成材料。勾选后自动保存。",
             "Browse categories or choose materials by character and weapon. Changes are saved automatically.");
         SearchBox.PlaceholderText = selection.ItemSearch;
@@ -84,7 +95,6 @@ public sealed partial class FilterControl : UserControl
         if (subscribed) { selection.Changed -= Selection_Changed; subscribed = false; }
         CategoryPicker.IsDropDownOpen = PresetPicker.IsDropDownOpen = false;
         CatalogNotice.Flyout.Hide();
-        gamepadActive = false; pendingPointFocus = null; ++focusRevision;
         // WinUI may deliver an old Unloaded after the same control has been reparented
         // and Loaded again. Reconcile once after that event batch without retaining an
         // off-screen cached page's subscription.
@@ -134,13 +144,6 @@ public sealed partial class FilterControl : UserControl
         if (!next.SequenceEqual(visibleRows))
         {
             visibleRows = next; FilterItems.ItemsSource = visibleRows;
-            if (gamepadInGrid && focusedPointId is not null)
-            {
-                int retained = visibleRows.FindIndex(row => row.Id == focusedPointId);
-                // Removing the focused item never silently arms its successor for an A release.
-                if (retained < 0) { gamepadInGrid = false; focusedPointId = null; toolIndex = 1; ++focusRevision; }
-                else pointIndex = retained;
-            }
         }
         EmptyMessage.Visibility = visibleRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SelectionSummary.Text = selection.Summary(visibleRows.Count);
@@ -150,7 +153,6 @@ public sealed partial class FilterControl : UserControl
         SyncStatus.Foreground = (Brush)Application.Current.Resources[selection.HasSaveError ? "IMaoDangerBrush" : selection.IsSyncPending ? "IMaoWarningBrush" : "IMaoSecondaryTextBrush"];
         RetrySync.Visibility = selection.IsSyncPending && !selection.IsSynchronizing ? Visibility.Visible : Visibility.Collapsed;
         if (enemyDraft != null) PreviewEnemyFilter();
-        if (gamepadActive) UpdateGamepadHint();
     }
     private void RefreshPresets(bool reset)
     {
@@ -185,132 +187,4 @@ public sealed partial class FilterControl : UserControl
             new Microsoft.UI.Xaml.Data.Binding { Source = row, Path = new PropertyPath(nameof(FilterSelectionRow.IsEnabled)),
                 Mode = Microsoft.UI.Xaml.Data.BindingMode.OneWay });
     }
-
-    public void FocusGamepad()
-    {
-        if (!IsLoaded) return;
-        if (EditingEnemy) { gamepadActive = true; FocusEnemy(enemyFocus); RefreshEnemyBadges(); return; }
-        gamepadActive = true; gamepadInGrid = false; focusedPointId = null;
-        toolIndex = Math.Max(0, Tools().IndexOf(CategoryPicker));
-        FocusTool(); UpdateGamepadHint();
-    }
-    public bool HandleGamepad(GamepadAction action)
-    {
-        if (!IsLoaded || !IsEnabled) return false;
-        if (enemyDraft != null) return HandleEnemyGamepad(action);
-        if (action == GamepadAction.Back)
-        {
-            if (catalogNoticeOpen) { CatalogNotice.Flyout.Hide(); return true; }
-            if (CategoryPicker.IsDropDownOpen) { CategoryPicker.IsDropDownOpen = false; CategoryPicker.Focus(FocusState.Keyboard); return true; }
-            if (PresetPicker.IsDropDownOpen) { PresetPicker.IsDropDownOpen = false; PresetPicker.Focus(FocusState.Keyboard); return true; }
-            return false;
-        }
-        if (action is not (GamepadAction.Up or GamepadAction.Down or GamepadAction.Left or GamepadAction.Right or GamepadAction.Accept)) return false;
-        if (!gamepadActive) FocusGamepad();
-        var popup = CategoryPicker.IsDropDownOpen ? CategoryPicker : PresetPicker.IsDropDownOpen ? PresetPicker : null;
-        if (popup is not null)
-        {
-            if (action == GamepadAction.Accept) { popup.IsDropDownOpen = false; popup.Focus(FocusState.Keyboard); }
-            else if (popup.Items.Count > 0) popup.SelectedIndex = Math.Clamp(popup.SelectedIndex + (action is GamepadAction.Up or GamepadAction.Left ? -1 : 1), 0, popup.Items.Count - 1);
-            UpdateGamepadHint(); return true;
-        }
-        if (gamepadInGrid)
-        {
-            if (visibleRows.Count == 0) { gamepadInGrid = false; FocusTool(); return true; }
-            if (action == GamepadAction.Accept)
-            {
-                var target = visibleRows.FirstOrDefault(row => row.Id == focusedPointId);
-                if (target is not null) selection.SetEnabled([target.Id], !target.IsEnabled);
-            }
-            else
-            {
-                int columns = Math.Max(1, (int)(FilterItems.ActualWidth / 232));
-                int delta = action switch { GamepadAction.Left => -1, GamepadAction.Right => 1, GamepadAction.Up => -columns, _ => columns };
-                if (pointIndex + delta < 0) { gamepadInGrid = false; focusedPointId = null; FocusTool(); }
-                else { pointIndex = Math.Clamp(pointIndex + delta, 0, visibleRows.Count - 1); FocusPoint(); }
-            }
-        }
-        else if (action == GamepadAction.Down && visibleRows.Count > 0)
-        {
-            gamepadInGrid = true; pointIndex = 0; FocusPoint();
-        }
-        else if (action == GamepadAction.Accept)
-        {
-            var tools = Tools(); if (tools.Count == 0) return true;
-            // A disabled/disappearing action must not silently become its opposite action.
-            if (focusedTool is not null && !tools.Contains(focusedTool)) { toolIndex = Math.Max(0, tools.IndexOf(CategoryPicker)); FocusTool(); return true; }
-            if (focusedTool is not null) toolIndex = tools.IndexOf(focusedTool);
-            toolIndex = Math.Clamp(toolIndex, 0, tools.Count - 1);
-            var tool = tools[toolIndex];
-            if (tool is ComboBox combo) combo.IsDropDownOpen = true;
-            else if (ReferenceEquals(tool, EnemyEntry)) OpenEnemyPanel();
-            else if (ReferenceEquals(tool, SelectedOnly)) { SelectedOnly.IsChecked = SelectedOnly.IsChecked != true; RefreshResults(); }
-            else if (ReferenceEquals(tool, AdditionalFilterButton)) InvokeAdditionalFilterButton?.Invoke();
-            else if (ReferenceEquals(tool, SelectResults)) SelectResults_Click(tool, new());
-            else if (ReferenceEquals(tool, ClearResults)) ClearResults_Click(tool, new());
-            else if (ReferenceEquals(tool, RetrySync)) selection.RetrySynchronization();
-            else if (ReferenceEquals(tool, CatalogNotice)) CatalogNotice.Flyout?.ShowAt(CatalogNotice);
-            else tool.Focus(FocusState.Keyboard); // Search remains a normal TextBox with keyboard/IME input.
-        }
-        else
-        {
-            var tools = Tools();
-            toolIndex = Math.Clamp(toolIndex + (action is GamepadAction.Left or GamepadAction.Up ? -1 : 1), 0, Math.Max(0, tools.Count - 1));
-            FocusTool();
-        }
-        UpdateGamepadHint(); return true;
-    }
-    private List<Control> Tools() => new Control?[] { SearchBox, CategoryPicker, EnemyEntry, PresetPicker, SelectedOnly, AdditionalFilterButton, SelectResults, ClearResults, CatalogNotice, RetrySync }
-        .OfType<Control>()
-        .Where(control => control.Visibility == Visibility.Visible && control.IsEnabled).ToList();
-    private void FocusTool()
-    {
-        pendingPointFocus = null;
-        var tools = Tools(); if (tools.Count == 0) return;
-        toolIndex = Math.Clamp(toolIndex, 0, tools.Count - 1);
-        focusedTool = tools[toolIndex];
-        tools[toolIndex].StartBringIntoView(new() { AnimationDesired = false });
-        tools[toolIndex].Focus(FocusState.Keyboard);
-    }
-    private void FocusPoint()
-    {
-        if (visibleRows.Count == 0) return;
-        pointIndex = Math.Clamp(pointIndex, 0, visibleRows.Count - 1);
-        var row = visibleRows[pointIndex]; focusedPointId = row.Id;
-        int revision = ++focusRevision;
-        FilterItems.ScrollIntoView(row);
-        FilterItems.UpdateLayout();
-        pendingPointFocus = FocusRealized;
-        FocusRealized();
-        DispatcherQueue.TryEnqueue(FocusRealized);
-        void FocusRealized()
-        {
-            if (!IsLoaded || revision != focusRevision || !gamepadInGrid || focusedPointId != row.Id)
-            {
-                if (pendingPointFocus == FocusRealized) pendingPointFocus = null;
-                return;
-            }
-            // ContainerFromItem can already map the new item while a recycled template
-            // still contains the previous row. Wait for its actual bound row before focusing.
-            if (FilterItems.ContainerFromItem(row) is DependencyObject container && FindPointCheckBox(container, row) is { } box)
-            {
-                pendingPointFocus = null;
-                box.Focus(FocusState.Keyboard);
-            }
-        }
-    }
-    private static CheckBox? FindPointCheckBox(DependencyObject root, FilterSelectionRow row)
-    {
-        if (root is CheckBox box && ReferenceEquals(box.Tag, row)) return box;
-        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-            if (FindPointCheckBox(VisualTreeHelper.GetChild(root, i), row) is { } child) return child;
-        return null;
-    }
-    private void UpdateGamepadHint()
-    {
-        GamepadHint.Visibility = Visibility.Visible;
-        GamepadHint.Text = selection.GamepadHint(gamepadInGrid && focusedPointId is not null ? pointIndex : -1, visibleRows.Count);
-        GamepadHint.Text = FormatGamepadButtons(GamepadHint.Text);
-    }
-    internal Func<string, string> FormatGamepadButtons { get; set; } = text => text;
 }

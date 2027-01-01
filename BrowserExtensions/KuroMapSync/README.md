@@ -14,8 +14,7 @@
 3. 在 IMao 的本地点位记录本设置中绑定该账号，再预览并应用同步。
 
 Chrome 商店 ID 为 `elhbnijeefmmmempajadehknbckaopge`；Edge 商店和仓库解压加载版为 `ohmikfaeobbffhlhoocklplniobcfdbg`。当前桌面端同时允许二者，不需要手改白名单。
-
-手动加载和完整排查见[安装说明](../../Docs/KuroMapSyncInstall.md)。
+手动加载和常见问题见[玩家安装指南](https://kahvia-d.github.io/IMAO-Docs/sync/kuro/)。[记录本与同步](../../Docs/research/LocalAccounts_20260926.md)说明桌面端如何选择同步账号、预览和合并进度。
 
 ## 开发与手工安装
 

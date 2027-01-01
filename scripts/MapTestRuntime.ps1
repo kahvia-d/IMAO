@@ -22,3 +22,36 @@ function Get-MapTestProgramEntries {
         $entry
     }
 }
+
+# CoreHost checks each declared file, including in locally customized tile packages.
+# A binary refresh does not regenerate the bundled snapshot. Validate its layer files
+# before the first write, even when a source file is older or has the same size.
+function Get-MapTestLayerPlan([string]$SnapshotPath, [string]$PacksRoot, [string]$SharedPacksRoot) {
+    $plan = @{}
+    if (-not (Test-Path -LiteralPath $SnapshotPath -PathType Leaf)) { return $plan }
+    $snapshot = Get-Content -LiteralPath $SnapshotPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    function Test-LayerInventoryEntry($Path, $Entry) {
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+        return (Get-Item -LiteralPath $Path -Force).Length -eq $Entry.size -and
+            (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash -eq $Entry.sha256
+    }
+    foreach ($package in $snapshot.packages) {
+        if ($package.kind -ne 'tile' -or $package.PSObject.Properties.Name -notcontains 'files') { continue }
+        $region = ([string]$package.directory).Replace('\','/').TrimEnd('/').Split('/')[-1]
+        if (!$region -or $region -in '.', '..' -or $region.Contains(':')) { throw "Invalid snapshot region: $region" }
+        foreach ($entry in $package.files) {
+            $path = ([string]$entry.path).Replace('\','/')
+            if ($path -notlike 'layered-floors/*') { continue }
+            $key = "$region/$path"
+            if ($path -match '//|/\.\.?(/|$)|/$|:' -or $plan.ContainsKey($key)) { throw "Invalid snapshot file: $key" }
+            if (Test-LayerInventoryEntry (Join-Path $PacksRoot $key) $entry) {
+                $plan[$key] = 'Keep'
+            } elseif (Test-LayerInventoryEntry (Join-Path $SharedPacksRoot $key) $entry) {
+                $plan[$key] = 'Repair'
+            } else {
+                throw "Neither test nor source matches the bundled snapshot for $key. Supply a matching -LayerSourceRoot."
+            }
+        }
+    }
+    return $plan
+}

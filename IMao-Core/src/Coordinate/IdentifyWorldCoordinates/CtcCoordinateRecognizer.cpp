@@ -3,6 +3,7 @@
 #endif
 #include "CtcCoordinateRecognizer.h"
 #include "CtcLineDecoder.h"
+#include "CtcPrefixCheck.h"
 
 #include "../../Diagnostics/ReproCapture.h"
 #include "../HudLayout.h"
@@ -48,9 +49,10 @@ struct CtcWorkspace {
     cv::Mat bgr, padded, resized, lab, blurred, enhanced;
     std::array<cv::Mat,3> channels;
     cv::Ptr<cv::CLAHE> clahe;
+    CoordinateCtc::PrefixCheck prefixCheck;
 
     size_t ImageBytes() const {
-        size_t bytes = 0;
+        size_t bytes = prefixCheck.ImageBytes();
         for (const auto* mat : {&bgr, &padded, &resized, &lab, &blurred, &enhanced,
                                 &channels[0], &channels[1], &channels[2]})
             if (mat->u) bytes += mat->u->size;
@@ -127,6 +129,21 @@ struct CtcDecodeOutput {
     int x = 0, y = 0, z = 0;
     double minProb = 0.0;
     std::string text;
+    CoordinateCtc::Prefix prefix;
+    bool recovered = false;
+
+    bool Recover(double minCharProb) {
+        if (!prefix.length || prefix.minProb < minCharProb) return false;
+        const auto candidate = text.substr(0, prefix.length);
+        if (!ParseCtcCoord(candidate, x, y, z)) return false;
+        text.resize(prefix.length);
+        minProb = prefix.minProb;
+        recovered = true;
+        separateSuffix = true;
+        spacingValid = true;
+        valid = true;
+        return true;
+    }
 };
 } // namespace
 
@@ -351,6 +368,7 @@ CtcDecodeOutput RunCtcPass(StateT& s, const cv::Mat& bgr320, double minCharProb,
     res.minProb = line.minProb;
     res.spacingValid = line.spacingValid;
     res.separateSuffix = line.separateSuffix;
+    res.prefix = line.prefix;
     if (res.spacingValid && res.minProb >= minCharProb && ParseCtcCoord(res.text, res.x, res.y, res.z)) {
         res.valid = true;
     }
@@ -418,32 +436,44 @@ nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool cali
     auto out = RunCtcPass(*state_, workspace.Resize(roi, cv::INTER_LINEAR), minProb, cloudEnhanced_);
     if (timing) timing->firstPassMs = elapsed();
     const char* channel = "ctc-raw";
+    CoordinateCtc::PrefixEvidence evidence;
     if (!out.valid) {
         const auto& enhanced = workspace.Enhance(roi);
         if (timing) timing->enhancementMs = elapsed();
         auto labOut = RunCtcPass(*state_, enhanced, minProb, cloudEnhanced_);
-        if (timing) timing->retryMs = elapsed();
+        // Preserve normal reads from both passes. Only use a shorter
+        // prefix when both failed, preferring the unenhanced pass.
+        if (!labOut.valid && !out.Recover(minProb)) labOut.Recover(minProb);
         if (labOut.valid) {
             out = std::move(labOut);
             channel = "ctc-lab";
         }
+        if (out.recovered && crop.cols >= roi.cols) {
+            evidence = workspace.prefixCheck.Verify(roi, out.text, out.minProb);
+            if (evidence.signConflict) out.valid = false;
+        }
+        if (timing) timing->retryMs = elapsed();
     }
 
     if (state_->tracing) state_->Measure(true);
     if (timing) timing->memorySampleMs = elapsed();
     nlohmann::json selected = nullptr;
     bool mirrorBlocked = false;
+    const bool heightWithheld = out.recovered && !evidence.heightTrusted;
     if (out.valid) {
         if (PassCtcMirrorSignGuard(*state_, out.x, out.y)) {
+            const auto xy = std::to_string(out.x) + "," + std::to_string(out.y);
             selected = {
                 {"xy", {out.x, out.y}},
-                {"z", out.z},
                 {"xyScore", out.minProb},
-                {"zScore", out.minProb},
-                {"textXY", std::to_string(out.x) + "," + std::to_string(out.y)},
-                {"text", out.text},
+                {"textXY", xy},
+                {"text", heightWithheld ? xy : out.text},
                 {"engine", engine}
             };
+            if (!heightWithheld) {
+                selected["z"] = out.z;
+                selected["zScore"] = out.minProb;
+            }
         } else {
             mirrorBlocked = true;
         }
@@ -457,6 +487,15 @@ nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool cali
         {"minProb", out.minProb},
         {"spacingValid", out.spacingValid},
         {"separateSuffix", out.separateSuffix},
+        {"recoveredPrefix", out.recovered},
+        {"suffixGap", out.prefix.gap},
+        {"suffixThreshold", out.prefix.threshold},
+        {"heightWithheld", heightWithheld},
+        {"signConflict", evidence.signConflict},
+        {"minusScore", evidence.minus},
+        {"commaScore", evidence.comma},
+        {"nextDigitScore", evidence.nextDigit},
+        {"dateDigitScore", evidence.dateDigit},
         {"mirrorBlocked", mirrorBlocked},
         {"selected", selected}
     });

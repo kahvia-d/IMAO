@@ -3,6 +3,7 @@
 #include "../../Runtime/DirectionMode.h"
 #include "../../Runtime/SpatialAnchor.h"
 #include "../../Runtime/AnchorMotion.h"
+#include "../../Runtime/AnchorFollow.h"
 
 namespace DirectionHud {
 struct AnchorDrawTrace;
@@ -21,7 +22,6 @@ private:
     std::optional<cv::Point2d> lastAnchor;
     AnchorPositionGuard guard;
     AnchorMotion movement;
-    AnchorLead lead;
-    AnchorStabilizer horizontal;
+    AnchorFollow follow;
 };
 }

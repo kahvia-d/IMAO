@@ -20,7 +20,7 @@ void TestMinimapHudEvidence(Check check) {
     check(!gameplay.empty() && !map.empty(), "HUD evidence real gameplay and map captures load");
     if (!gameplay.empty() && !map.empty()) {
         for (const auto size : {cv::Size(1280, 720), cv::Size(1600, 900),
-                cv::Size(1920, 1080), cv::Size(2560, 1440)}) {
+                cv::Size(1920, 1080), cv::Size(2560, 1440), cv::Size(3840, 2160)}) {
             cv::Mat positive, negative;
             cv::resize(gameplay, positive, size);
             cv::resize(map, negative, size);
@@ -44,6 +44,14 @@ void TestMinimapHudEvidence(Check check) {
             cv::cvtColor(positive, bgra, cv::COLOR_BGR2BGRA);
             check(evidence.Observe(bgra, roi, false, true, false).visible,
                 "BGRA capture preserves task glyph evidence");
+            cv::Mat dimmed;
+            bgra.convertTo(dimmed, -1, 0.60);
+            check(evidence.Observe(dimmed, roi, false, true, false).visible,
+                "the same task glyph with reduced contrast must remain recognizable");
+            auto blank=dimmed.clone();
+            blank(roi).setTo(cv::Scalar(128,128,128,255));
+            check(!evidence.Observe(blank, roi, false, true, false).visible,
+                "low contrast background alone cannot keep the HUD visible");
             std::cout << "HUD glyph width=" << size.width << " foreground="
                 << fallback.foregroundRecall << " shape=" << fallback.shapeAgreement << '\n';
         }

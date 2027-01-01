@@ -67,7 +67,6 @@ private:
     std::shared_ptr<SimpleCapture> m_capture;
     winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice m_device;
     std::shared_ptr<DirtyRegionVisualizer> m_dirtyRegionVisualizer;
-    winrt::Windows::Graphics::DirectX::DirectXPixelFormat m_pixelFormat = winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized;
     winrt::Windows::System::DispatcherQueue m_mainThread{ nullptr };
     winrt::Windows::UI::Composition::Compositor m_compositor{ nullptr };
     winrt::Windows::UI::Composition::ContainerVisual m_root{ nullptr };
@@ -75,7 +74,7 @@ private:
     winrt::Windows::UI::Composition::CompositionSurfaceBrush m_brush{ nullptr };
     Mat captureResult;
 
-    void StartCaptureFromItem(winrt::GraphicsCaptureItem item);
+    void StartCaptureFromItem(winrt::GraphicsCaptureItem item, HWND hwnd);
     winrt::GraphicsCaptureItem TryStartCaptureFromWindowHandle(HWND hwnd);
     void CaptureInit(HWND hwnd);
 };

@@ -1,0 +1,12 @@
+{
+  "patch": "4.0.13",
+  "points": 27304,
+  "heights": 16014,
+  "anchors": 8140,
+  "inputSha256": "6e07d2dd648df90b4ca54f5bedce267cea7ac3b23f206472738bfe8b03c98040",
+  "rulesSha256": "0ee95d38c653773cb530261677648ea703ceabef0f40f8949470b0d1a0c3b4d7",
+  "tables": {
+    "MarkerElevation.inc": "44159ba2da8c29b97b51d89ab9a5b2cbea673a5ad93092d842d5056e4f55aceb",
+    "AnchorPositions.inc": "0d1ce2c6be655f387a6a3bdb8455b36c7050e1e6ed3b9408e879987a9ad39210"
+  }
+}

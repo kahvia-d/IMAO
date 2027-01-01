@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 #include "CaptureCallbackGate.h"
 #include "WgcFrameDelivery.h"
+#include "WgcHdr.h"
 #include "WgcReadoutWait.h"
 class SimpleCapture
 {
@@ -21,7 +22,7 @@ public:
         winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice const& device,
         std::shared_ptr<DirtyRegionVisualizer> const& dirtyRegionVisualizer,
         winrt::Windows::Graphics::Capture::GraphicsCaptureItem const& item,
-        winrt::Windows::Graphics::DirectX::DirectXPixelFormat pixelFormat,
+        HWND window,
         bool compositionSurface = true);
     ~SimpleCapture() { Close(); }
 
@@ -39,13 +40,6 @@ public:
     void DirtyRegionMode(winrt::Windows::Graphics::Capture::GraphicsCaptureDirtyRegionMode value) { CheckClosed(); m_session.DirtyRegionMode(value); }
     winrt::Windows::Graphics::Capture::GraphicsCaptureItem CaptureItem() { return m_item; }
     bool HasCompositionSurface() const { return m_swapChain != nullptr; }
-
-    void SetPixelFormat(winrt::Windows::Graphics::DirectX::DirectXPixelFormat pixelFormat)
-    {
-        CheckClosed();
-        auto newFormat = std::optional(pixelFormat);
-        m_pixelFormatUpdate.exchange(newFormat);
-    }
 
     bool VisualizeDirtyRegions() { CheckClosed(); return m_visualizeDirtyRegions.load(); }
     void VisualizeDirtyRegions(bool value);
@@ -148,7 +142,10 @@ private:
 
     void ResizeSwapChain();
     bool TryResizeSwapChain(winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame const& frame);
-    bool TryUpdatePixelFormat();
+    bool RefreshDisplayProfile();
+    void DisableHdr(const char* stage, HRESULT hr);
+    void RecreatePool();
+    void CopyForReadback(ID3D11Texture2D* source, ID3D11Texture2D* staging, bool partial);
     /// Asks the capture session for frames no faster than the fastest consumer here can use them.
     /// Never throws: a Windows build without the property must keep capturing, just unthrottled.
     void ApplyMinUpdateInterval();
@@ -215,9 +212,13 @@ private:
     std::uint64_t m_readbackCount = 0, m_windowReadbackCount = 0;
     winrt::com_ptr<ID3D11Device> m_d3dDevice{ nullptr };
     winrt::com_ptr<ID3D11DeviceContext> m_d3dContext{ nullptr };
-    winrt::Windows::Graphics::DirectX::DirectXPixelFormat m_pixelFormat;
-
-    std::atomic<std::optional<winrt::Windows::Graphics::DirectX::DirectXPixelFormat>> m_pixelFormatUpdate = std::nullopt;
+    winrt::Windows::Graphics::DirectX::DirectXPixelFormat m_pixelFormat{};
+    HWND m_window = nullptr;
+    WgcHdr::DisplayReader m_displayReader;
+    WgcHdr::Profile m_profile;
+    WgcHdr::Converter m_hdrConverter;
+    std::chrono::steady_clock::time_point m_nextDisplayCheck{};
+    bool m_recreatePending = false;
 
     std::atomic<bool> m_closed = false;
 

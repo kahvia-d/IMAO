@@ -14,7 +14,8 @@ void DrawRouteOnMinMap::DrawFreeMarkers(const std::vector<FreeRouteMarker>& mark
         if(marker.profileId!=DrawItemBase::MarkerProfile()||marker.point.layer.stateId!=scene->kuroStateId)continue;
         RouteDatas identity("",sceneId);identity.routePlanId=marker.routeId;identity.profileId=marker.profileId;
         identity.orderRevision=marker.orderRevision;if(!visibility.Allows(identity,true))continue;
-        if(LayeredMap::RoleFor(marker.point)==LayeredMap::MarkerRole::Hidden)continue;
+        // The minimap frame contains only remaining free stops of this navigation.
+        // Keep them across layers, just like the matching route segments.
         const auto position=motion.Apply(marker.point.screenCoordiante);
         const auto label=AutoRoute::FreePointLabel(marker.point.freeIcon,marker.order);
         DrawFreePointBadgeClipped(ImGui::GetBackgroundDrawList(),{static_cast<float>(position.x),static_cast<float>(position.y)},label,marker.current,center,clipRadius);

@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "generatedAtUtc": "2026-12-22T03:23:31.6869227Z",
+  "generatedAtUtc": "2027-01-01T07:44:46.0587630Z",
   "resourceVersion": "3538E23D9AF44531BB17D2486E8DF487",
   "source": {
     "api": "https://api.kurobbs.com",
@@ -27,9 +27,9 @@
       "runtime": "World",
       "supported": true,
       "reason": "",
-      "itemTypes": 485,
-      "points": 22001,
-      "sha256": "19a7bcb82ca2c4a3082b4a876fbf3ab04745d501c4375fa98da9a32e2b16ba06"
+      "itemTypes": 489,
+      "points": 22179,
+      "sha256": "7b658a50d92ad81b443d330be0edf48731a1d498be86b432fde9de8c01a0f759"
     },
     {
       "state": 900,
@@ -104,6 +104,6 @@
       "sha256": "fa7e8eabf92f3fbf36b4df750bfde5e3a1efa3f2934cd858a2ece75248de77d2"
     }
   ],
-  "iconCount": 602,
-  "runtimeFilterItemCount": 561
+  "iconCount": 606,
+  "runtimeFilterItemCount": 565
 }

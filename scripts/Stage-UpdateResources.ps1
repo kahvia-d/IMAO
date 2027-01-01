@@ -43,6 +43,9 @@ if (-not $Version) { $Version = [string]$versionXml.Project.PropertyGroup.IMaoVe
 if (-not $BaselineId) { $BaselineId = [string]$versionXml.Project.PropertyGroup.IMaoBaselineId }
 . (Join-Path $PSScriptRoot 'ResourceBuildProvenance.ps1')
 . (Join-Path $PSScriptRoot 'VisualIndexVocabulary.ps1')
+. (Join-Path $PSScriptRoot 'CaptureReference.ps1')
+Assert-PortableSceneCaptures (Join-Path $SourceRoot 'Assets/KuroMap')
+Assert-PortableSceneCaptures (Join-Path $Destination 'Assets/KuroMap')
 $sourceBefore = Get-ResourceBuildProvenance $SourceRoot $SourceCommit
 $SourceCommit = $sourceBefore.sourceCommit
 function Write-Json($Value, [string]$Path) {

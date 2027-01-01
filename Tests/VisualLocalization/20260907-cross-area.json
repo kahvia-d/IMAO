@@ -5,7 +5,7 @@
     "independentGroundTruth": false,
     "captureSession": "20260907-211625",
     "captureInterval": "2026-09-07 21:16:27 to 21:16:45 Asia/Shanghai",
-    "referenceSource": "Runtime big-map logs and same-image nearby geometric cross-check; Docs/MinimapRetrievalAudit_20260907.md",
+    "referenceSource": "Runtime big-map logs and same-image nearby geometric cross-check; Docs/research/MinimapRecoveryFix_20260907.md",
     "scope": "Incident recovery and coordinate consistency only. No independent ground-truth accuracy claim. No OCR or world hint is supplied to the no-hint global search."
   },
   "samples": [

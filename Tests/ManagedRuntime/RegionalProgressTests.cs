@@ -153,7 +153,8 @@ internal static class RegionalProgressTests
             var collectibles = catalog.RootElement.EnumerateArray().Single(c => c.GetProperty("name").GetString() == "收集物")
                 .GetProperty("children").EnumerateArray().Select(c => c.GetProperty("id").GetString()).ToHashSet();
 
-            using var state8 = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(repoMapRoot, "states", "state-8.json")));
+            byte[] worldBytes = File.ReadAllBytes(Path.Combine(repoMapRoot, "states", "state-8.json"));
+            using var state8 = JsonDocument.Parse(worldBytes);
             int jinzhouRadiant = 0;
             var mislabelledCheck = new Dictionary<string, string>(StringComparer.Ordinal);
             bool allSxLgnInLaguna = true;
@@ -197,7 +198,12 @@ internal static class RegionalProgressTests
                 }
             }
 
-            if (buffaloSnapshot)
+            // The two reviewed 4.0 snapshots share one catalog version.
+            if (buffaloSnapshot && Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(worldBytes)) ==
+                "7B658A50D92AD81B443D330BE0EDF48731A1D498BE86B432FDE9DE8C01A0F759")
+                check((buffaloPoints, buffaloCollectibles, buffaloExceptions, buffaloExceptionCollectibles) == (2931, 280, 19, 18),
+                    $"Buffalo refresh adds 178 points without changing collectibles or country exceptions ({buffaloPoints}/{buffaloCollectibles}/{buffaloExceptions}/{buffaloExceptionCollectibles})");
+            else if (buffaloSnapshot)
                 check((buffaloPoints, buffaloCollectibles, buffaloExceptions, buffaloExceptionCollectibles) == (2753, 280, 19, 18),
                     $"Buffalo points/collectibles and country exceptions match 4.0 ({buffaloPoints}/{buffaloCollectibles}/{buffaloExceptions}/{buffaloExceptionCollectibles})");
             check(jinzhouRadiant == 32, $"real state-8.json resolves exactly 32 Radiant Tidal Heritage chests in Jinzhou (got {jinzhouRadiant})");

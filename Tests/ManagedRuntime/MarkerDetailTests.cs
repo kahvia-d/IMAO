@@ -55,6 +55,20 @@ internal static class MarkerDetailTests
         var markers = await service.GetStateMarkersAsync(8);
         check(markers.Count == 2 && markers.All(marker => marker.Scene == "World" && marker.NameId == "sx_qq"),
             "marker catalog includes unselected points and converts official aliases for runtime use");
+        // Keep the raw-only compatibility checks above. Newly staged runtime files
+        // contain catalog labels even when a position group had an enemy tag name.
+        Directory.CreateDirectory(Path.Combine(map, "runtime"));
+        File.WriteAllText(Path.Combine(map, "runtime", "itemsData_World.json"), """
+            [{"id":"sx_qq","name":"目录名称","location":[
+              {"id":"1409977912641277952","stateId":8,"countryId":3,"description":"本地提示：在桥下","floorId":"16","level":"-2/16"}]}]
+            """);
+        using (var staged = new MarkerDetailService(map, cache, client))
+        {
+            var detail = await staged.GetLocalAsync(selection);
+            check(detail.Name == "目录名称" && detail.Description == local.Description && detail.TypeId == local.TypeId &&
+                  detail.PointId == local.PointId && detail.SourceUrl == local.SourceUrl,
+                "offline guide uses runtime catalog name without changing the official identity or description");
+        }
         var online = await service.GetOnlineAsync(selection, local);
         check(requestCorrect && online.Detail.Description == "在线图文攻略" && online.Detail.PictureUrls.SequenceEqual([pictureUrl]) &&
             online.Detail.GuideUrl == "https://www.kurobbs.com/mc/post/test",

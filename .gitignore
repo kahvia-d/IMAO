@@ -54,6 +54,8 @@ map-regions/layers/*/
 # Reference captures staged for a rebuild are copies of the user's game screenshots;
 # their source paths are recorded in map-regions/origins/ and the pack manifests.
 map-regions/references/
+# Legacy capture assistant output is local evidence, never a runtime asset.
+/Assets/KuroMap/captures/
 # Ultralytics writes its local settings beside the working directory when the coordinate
 # training scripts run; that is tool state, not repository content.
 Ultralytics/

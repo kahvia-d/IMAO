@@ -12,6 +12,7 @@ param(
 )
 
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'CaptureReference.ps1')
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -45,7 +46,7 @@ foreach ($sample in $samples) {
         GameY = Require-FiniteNumber $sample.game.y 'game.y'
         MapX = Require-FiniteNumber $sample.map.x 'map.x'
         MapY = Require-FiniteNumber $sample.map.y 'map.y'
-        Capture = [string]$sample.capture
+        Capture = ConvertTo-CaptureReference $sample.capture
     })
 }
 

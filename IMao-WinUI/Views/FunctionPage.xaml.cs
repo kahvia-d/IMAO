@@ -121,6 +121,13 @@ public sealed partial class FunctionPage : Page
               UiText.Format($"当前目标 {(state.CurrentTarget?.DisplayName ?? UiText.Get("无"))}。")
             : UiText.Get("当前没有在走的路线。开始指引在游戏内大地图的「路径自动规划」面板里做——这一页负责整理它们。");
 
+        var previousRows = Rows();
+        bool batch = BatchMode;
+        bool sameProfile = displayedRouteProfile == state.ProfileId;
+        // 勾选只保存在页面上。RenderCollections 会更新浏览的合集，先按旧视图取出勾选的 ID。
+        var checkedIds = batch && sameProfile && displayedCollectionBrowse == browseCollection
+            ? previousRows.Where(row => row.Selected).Select(row => row.Id).ToHashSet()
+            : null;
         RenderCollections(state);
 
         // The dot on the row that is currently applied is set here rather than derived: a row cannot see
@@ -132,18 +139,22 @@ public sealed partial class FunctionPage : Page
         var currentId = state.Active?.Id ?? state.CurrentRoute?.Id ?? "";
         var rows = state.SavedRoutes
             .Where(saved => browseCollection == AllCollections || saved.Collection == browseCollection)
-            .Select(saved => saved with { Current = currentId.Length > 0 && saved.Id == currentId, Batch = BatchMode })
+            .Select(saved => saved with
+            {
+                Current = currentId.Length > 0 && saved.Id == currentId,
+                Batch = batch,
+                Selected = checkedIds?.Contains(saved.Id) == true
+            })
             .ToArray();
         // Native snapshots deserialize fresh records and icon arrays even when only navigation
         // status changed. Rebinding identical rows after the composition animation restarts
         // their selection/template visuals and produces a visible flash.
-        var previousRows = Rows();
-        bool sameRows = !BatchMode && displayedRouteProfile == state.ProfileId && previousRows.Count == rows.Length &&
+        bool sameRows = sameProfile && previousRows.Count == rows.Length &&
             rows.Select((row, index) => previousRows[index] == (row with { Kinds = previousRows[index].Kinds }) &&
                 previousRows[index].Kinds.SequenceEqual(row.Kinds)).All(equal => equal);
         if (!sameRows)
         {
-            if (!BatchMode && displayedRouteProfile == state.ProfileId &&
+            if (sameProfile &&
                 AutoRouteSavedRoutes.ItemsSource is ObservableCollection<SavedAutomaticRoute> existing)
             {
                 var wanted = rows.Select(row => row.Id).ToHashSet();
@@ -165,7 +176,7 @@ public sealed partial class FunctionPage : Page
                 }
             }
             else AutoRouteSavedRoutes.ItemsSource = new ObservableCollection<SavedAutomaticRoute>(rows);
-            AutoRouteSavedRoutes.SelectedItem = displayedRouteProfile == state.ProfileId
+            AutoRouteSavedRoutes.SelectedItem = sameProfile
                 ? Rows().FirstOrDefault(row => row.Id == selectedId) : null;
         }
         displayedRouteProfile = state.ProfileId;
@@ -620,10 +631,12 @@ public sealed partial class FunctionPage : Page
     private void RouteBatchSelectAll_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
         // A second press clears: the button says 全选, and the state it is in says 清空.
-        var rows = Rows();
+        if (AutoRouteSavedRoutes.ItemsSource is not ObservableCollection<SavedAutomaticRoute> rows) return;
         var select = rows.Any(row => !row.Selected);
-        foreach (var row in rows) row.Selected = select;
-        RenderRouteState(renderedRouteState);
+        // Selected 不发送属性变更通知。替换需要变动的行，让双向绑定同步勾选框。
+        for (int i = 0; i < rows.Count; i++)
+            if (rows[i].Selected != select) rows[i] = rows[i] with { Selected = select };
+        UpdateBatchSummary();
     }
 
     private void RouteRowCheck_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e) =>

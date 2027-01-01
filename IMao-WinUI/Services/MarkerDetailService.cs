@@ -63,9 +63,7 @@ public sealed class MarkerDetailService : IDisposable
             .Value.WaitAsync(cancellationToken).ConfigureAwait(false);
         return index.Values.Select(detail => new MarkerSelection
         {
-            Scene = stateId switch { 8 => "World", 900 => "Tethys", 905 => "Fabricatorium", 903 => "Avinoleum",
-                906 => "Lahai", 902 => "LowerVault", 909 => "Darkplain", 910 => "TimeRiftRuins",
-                912 => "MengshuTianluo", _ => string.Empty },
+            Scene = RuntimeScene(stateId),
             NameId = detail.TypeId switch { "sx·qq" => "sx_qq", "sx·lgn" => "sx_lgn", _ => detail.TypeId },
             PointId = detail.PointId, StateId = stateId, CountryId = detail.CountryId,
             FloorId = detail.FloorId, Level = detail.Level
@@ -243,12 +241,21 @@ public sealed class MarkerDetailService : IDisposable
 
     private static string OfficialTypeId(string typeId) => typeId switch { "sx_qq" => "sx·qq", "sx_lgn" => "sx·lgn", _ => typeId };
 
+    private static string RuntimeScene(int stateId) => stateId switch { 8 => "World", 900 => "Tethys", 905 => "Fabricatorium", 903 => "Avinoleum",
+            906 => "Lahai", 902 => "LowerVault", 909 => "Darkplain", 910 => "TimeRiftRuins",
+            912 => "MengshuTianluo", _ => string.Empty };
+
     private IReadOnlyDictionary<string, MarkerDetail> LoadLocalState(int state)
     {
         var result = new Dictionary<string, MarkerDetail>(StringComparer.Ordinal);
         try
         {
-            using var input = File.OpenRead(Path.Combine(mapDirectory, "states", $"state-{state}.json"));
+            // Runtime groups have catalog names and retain the original point descriptions.
+            // Older bundles can have just the raw state file for an embedded scene.
+            string scene = RuntimeScene(state);
+            string runtime = Path.Combine(mapDirectory, "runtime", $"itemsData_{scene}.json");
+            using var input = File.OpenRead(scene.Length > 0 && File.Exists(runtime)
+                ? runtime : Path.Combine(mapDirectory, "states", $"state-{state}.json"));
             using var document = JsonDocument.Parse(input);
             foreach (var group in document.RootElement.EnumerateArray())
             {
@@ -258,7 +265,7 @@ public sealed class MarkerDetailService : IDisposable
                     var selection = new MarkerSelection
                     {
                         PointId = Text(point, "id"), StateId = state, CountryId = Integer(point, "countryId"),
-                        NameId = Text(group, "id"), FloorId = Text(point, "floorId"), Level = Text(point, "level")
+                        NameId = OfficialTypeId(Text(group, "id")), FloorId = Text(point, "floorId"), Level = Text(point, "level")
                     };
                     if (selection.PointId.Length == 0) continue;
                     result[selection.PointId] = new MarkerDetail

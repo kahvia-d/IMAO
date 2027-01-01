@@ -212,6 +212,19 @@ public sealed partial class CoreHostService : ObservableObject, IAsyncDisposable
         finally { lifecycleLock.Release(); }
     }
 
+    // 桌面主程序与轻量后台统一使用同一条通道向核心常驻 NativeGuide 发送攻略/助手/布局指令。
+    internal async Task SendGuideCommandAsync(string command, Dictionary<string, object?>? fields, CancellationToken ct)
+    {
+        await lifecycleLock.WaitAsync(ct);
+        try
+        {
+            if (active is not { } session || !IsConnected ||
+                !await SendLockedAsync(session, command, fields, ct))
+                throw new IOException(UiText.Get("原生攻略指令未完成"));
+        }
+        finally { lifecycleLock.Release(); }
+    }
+
     internal async Task<bool> EnterBackgroundAsync(object? services = null, bool routeLoan = false)
     {
         await lifecycleLock.WaitAsync();

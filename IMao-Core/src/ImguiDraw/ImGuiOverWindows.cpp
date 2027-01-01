@@ -24,6 +24,7 @@
 #include "../DLL_API.h"
 #include "../Diagnostics/Diagnostics.h"
 #include "../Runtime/ImageAnchoredOverlay.h"
+#include "../Runtime/MinimapPlacement.h"
 #include "../Runtime/OverlayVisibilityGap.h"
 #include "../Runtime/MinimapIconPlacement.h"
 #include "../Runtime/FramePacer.h"
@@ -413,10 +414,30 @@ int ImGuiOverWindows::start()
     //io.Fonts->AddFontFromFileTTF("../../misc/fonts/DroidSans.ttf", 16.0f);
     //io.Fonts->AddFontFromFileTTF("../../misc/fonts/Roboto-Medium.ttf", 16.0f);
     //io.Fonts->AddFontFromFileTTF("../../misc/fonts/Cousine-Regular.ttf", 15.0f);
-    std::string FontsPath = (ResourceSnapshotContext::BaselineRoot() / "Fonts" / "msyh.ttc").string();
-    ImFont* font = io.Fonts->AddFontFromFileTTF(FontsPath.c_str(), 15.0f, nullptr, io.Fonts->GetGlyphRangesChineseFull());
+    // Keep the installed Windows face where available. ImGui opens UTF-8 paths.
+    const auto fallback = ResourceSnapshotContext::BaselineRoot() / L"Fonts" / L"NotoSansSC-Regular.otf";
+    wchar_t windowsDir[MAX_PATH]{};
+    const UINT length = GetSystemWindowsDirectoryW(windowsDir, MAX_PATH);
+    std::filesystem::path systemFont;
+    if (length > 0 && length < MAX_PATH)
+        systemFont = std::filesystem::path(windowsDir) / L"Fonts" / L"msyh.ttc";
+
+    ImFont* font = nullptr;
+    std::string fontPath;
+    for (const auto& candidate : {systemFont, fallback}) {
+        std::error_code error;
+        if (candidate.empty() || !std::filesystem::is_regular_file(candidate, error)) continue;
+        const auto bytes = candidate.u8string();
+        fontPath.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        font = io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 15.0f, nullptr, io.Fonts->GetGlyphRangesChineseFull());
+        if (font) {
+            Diagnostics::Record("overlay-font", candidate == systemFont ? "system-yahei" : "bundled-noto-sc");
+            break;
+        }
+    }
     if (!font) {
-       font = io.Fonts->AddFontFromFileTTF("c:\\Windows\\Fonts\\msyh.ttc", 15.0f, nullptr, io.Fonts->GetGlyphRangesChineseFull());
+        Diagnostics::Record("overlay-font-unavailable", "no readable Chinese font");
+        return 1;
     }
     ImFontGlyphRangesBuilder uiGlyphs;
     uiGlyphs.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
@@ -429,11 +450,13 @@ int ImGuiOverWindows::start()
             uiGlyphs.AddText(category.value("name", std::string{}).c_str());
     ImVector<ImWchar> uiRanges; uiGlyphs.BuildRanges(&uiRanges);
     ImFontConfig uiConfig; uiConfig.OversampleH = uiConfig.OversampleV = 1;
-    const auto uiPath = std::filesystem::exists(FontsPath) ? FontsPath : "c:\\Windows\\Fonts\\msyh.ttc";
-    ImFont* uiFont = io.Fonts->AddFontFromFileTTF(uiPath.c_str(), 40.0f, &uiConfig, uiRanges.Data);
+    ImFont* uiFont = io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 40.0f, &uiConfig, uiRanges.Data);
+    if (!uiFont) {
+        Diagnostics::Record("overlay-font-unavailable", "high-resolution atlas font");
+        return 1;
+    }
     ShareLastFontSource(*io.Fonts, font, uiFont);
     RuntimeStatusBar::SetUiFont(uiFont);
-    //IM_ASSERT(font != nullptr);
 
     // NewFrame lazily builds the full Chinese font atlas and DX11 shaders.
     // Complete that cold work before installing synchronous system input hooks.
@@ -471,7 +494,9 @@ int ImGuiOverWindows::start()
     //DrawPiPWindows::Initi();
     // Main loop
     DrawMarkerInteraction::Initialize(h_window);
-    ImageAnchoredOverlay mapMotion(false), minimapMotion(true);
+    ImageAnchoredOverlay mapMotion(false);
+    MinimapPlacement minimapDisplay;
+    const auto& minimapMotion = minimapDisplay.Tracker();
     MinimapIconPlacement placement;
     FramePacer framePacer;
     auto motionReportAt = std::chrono::steady_clock::now();
@@ -479,15 +504,14 @@ int ImGuiOverWindows::start()
     std::uint64_t capturedFrames = 0, lastCapturedFrame = 0;
     std::uint64_t attachedFrames = 0, trackingMisses = 0, heldMinimapFrames = 0;
     std::uint64_t readoutProjectionFrames = 0;
+    std::uint64_t visualProjectionFrames = 0;
+    auto lastVisualProjectionReport = std::chrono::steady_clock::time_point{};
     auto lastReadoutProjectionReport = std::chrono::steady_clock::time_point{};
     std::uint64_t mapRequestedFrames = 0, mapAttachedFrames = 0, mapStaleFrames = 0,
         mapContextRejectedFrames = 0, mapVisibilityRejectedFrames = 0, mapAttachRejectedFrames = 0;
     std::uint64_t minimapRequestedFrames = 0, minimapAttachedFrames = 0, minimapHeldFrames = 0,
         minimapStaleFrames = 0, minimapContextRejectedFrames = 0,
         minimapVisibilityRejectedFrames = 0, minimapAttachRejectedFrames = 0;
-    // 最近一次**实测**的小地图屏幕变换：配准失败的那一帧复用它（最多 150 毫秒），
-    // 只影响叠加层的贴合，不参与任何位置计算。
-    OverlayScreenTransform lastMinimapMotion;
     DirectionHud::Indicator direction;
     cv::Size directionClient{};
     auto previousMode=DirectionHud::Mode::Off;
@@ -497,7 +521,6 @@ int ImGuiOverWindows::start()
     DirectionHud::AnchorPacing anchorPacing;
     std::chrono::steady_clock::time_point anchorTick{}, anchorCapture{}, anchorLastSeen{};
     bool captureLate=false;
-    std::chrono::steady_clock::time_point lastMinimapMotionAt{};
     OverlayVisibilityGap minimapVisibleGap;
     std::chrono::steady_clock::time_point minimapDropStarted{};
     std::uint64_t minimapDropFrames = 0;
@@ -878,6 +901,7 @@ int ImGuiOverWindows::start()
                     " attachedFps=" + std::to_string(attachedFrames / seconds) +
                     " heldMinimapFrames=" + std::to_string(heldMinimapFrames) +
                     " readoutProjectionFrames=" + std::to_string(readoutProjectionFrames) +
+                    " visualProjectionFrames=" + std::to_string(visualProjectionFrames) +
                     " trackingMisses=" + std::to_string(trackingMisses) +
                     " captureAgeMs=" + std::to_string(capture->frameId ? std::chrono::duration_cast<std::chrono::milliseconds>(
                         frameStart - capture->capturedAt).count() : -1) +
@@ -966,6 +990,7 @@ int ImGuiOverWindows::start()
                 motionReportAt = frameStart; renderedFrames = observedFrames = capturedFrames = 0;
                 attachedFrames = trackingMisses = 0; heldMinimapFrames = 0; skippedPresents = 0; heldPresents = 0; skippedOverlayFrames = 0;
                 readoutProjectionFrames = 0;
+                visualProjectionFrames = 0;
                 mapRequestedFrames = mapAttachedFrames = mapStaleFrames = mapContextRejectedFrames =
                     mapVisibilityRejectedFrames = mapAttachRejectedFrames = 0;
                 minimapRequestedFrames = minimapAttachedFrames = minimapHeldFrames = minimapStaleFrames =
@@ -1002,9 +1027,28 @@ int ImGuiOverWindows::start()
                 }
                 else if (frame->minimapVisible && visibility->AllowsMinimap(frame->frameId)) {
                     minimapEligible = true;
-                    OverlayScreenTransform motion;
                     const auto motionStarted = std::chrono::steady_clock::now();
-                    const bool attached = minimapMotion.Update(frame, *capture, motion);
+                    const auto display = minimapDisplay.Update(frame, *capture, visibility->visibleSinceFrame, motionStarted);
+                    const bool attached = display.Attached();
+                    const auto& motion = display.motion;
+                    if (display.Projected()) {
+                        ++visualProjectionFrames;
+                        if (motionStarted - lastVisualProjectionReport >= std::chrono::seconds(1)) {
+                            lastVisualProjectionReport = motionStarted;
+                            const auto& counts = minimapMotion.LastAnchorCounts();
+                            Diagnostics::Record("minimap-overlay-placement", std::string("method=surf-projection stage=") +
+                                minimapMotion.LastFailure() + " sourceFrame=" + std::to_string(frame->frameId) +
+                                " captureFrame=" + std::to_string(capture->frameId) +
+                                " fixFrame=" + std::to_string(frame->minimapVisual.fixFrameId) +
+                                " referenceFrame=" + std::to_string(frame->minimapVisual.referenceFrame) +
+                                " fixAgeMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    motionStarted - frame->minimapVisual.capturedAt).count()) +
+                                " markers=" + std::to_string(frame->minimapMarkers.markers.size()) +
+                                " anchorPixels=" + std::to_string(counts.pixels) +
+                                " anchorCorners=" + std::to_string(counts.corners) +
+                                " anchorPatches=" + std::to_string(counts.patches) + " displayOnly=1");
+                        }
+                    }
                     if (attached && minimapMotion.UsedReadoutProjection()) {
                         ++readoutProjectionFrames;
                         const auto at = std::chrono::steady_clock::now();
@@ -1026,17 +1070,9 @@ int ImGuiOverWindows::start()
                             " steadyMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch()).count()));
                     maxMotion = std::max(maxMotion, std::chrono::steady_clock::now() - motionStarted);
-                    // 配准失败那一帧原来整层不画（实测 70 次 / 2.6 分钟），标记和路线因此一闪一闪。
-                    // 这里只复用**上一次实测的屏幕变换**最多 150 毫秒——位置仍来自 App 侧的最新值
-                    // （含外推），所以不会像上次被撤掉的 hold 那样"标记跟着漂"。
                     const auto motionNow = std::chrono::steady_clock::now();
-                    // Readout placement has its own accepted-fix deadline. Never
-                    // turn a failed/stale proof into another 150ms of drawing.
-                    const bool mayHold = !frame->minimapReadout.active &&
-                        lastMinimapMotionAt != std::chrono::steady_clock::time_point{} &&
-                        motionNow - lastMinimapMotionAt <= std::chrono::milliseconds(150);
-                    if (attached || (!attached && mayHold)) {
-                        const auto& useMotion = attached ? motion : lastMinimapMotion;
+                    if (display.Visible()) {
+                        const auto& useMotion = display.motion;
                         DrawRouteOnMinMap::DrawRoute(frame->minimapRoutes, frame->playerScene, useMotion,
                             frame->minimapMarkers.center, frame->minimapMarkers.radius);
                         DrawItemOnMinMap::DrawItemsOnMinMap(GameRect, frame->minimapMarkers, useMotion, placement);
@@ -1045,16 +1081,14 @@ int ImGuiOverWindows::start()
                         if (navigating && attached)
                             anchorDrawn=direction.Draw(*frame, *capture, useMotion, anchorView,directionPlayer,directionMode,trace);
                         drewMinimap = true;
+                        // PresentedOverlayFrame is also used for hotkeys and route proximity.
+                        // Display-only positions never turn those inputs on.
+                        presented.minimapVisible = display.Interactive();
                         presented.motion = useMotion;
                         if (attached) {
                             ++minimapAttachedFrames;
                             ++attachedFrames;
-                            lastMinimapMotion = motion;
-                            // A coordinate transform is not a measured image fit
-                            // and cannot seed the SURF pixel-hold path on handoff.
-                            lastMinimapMotionAt = minimapMotion.UsedReadoutProjection() ?
-                                std::chrono::steady_clock::time_point{} : motionNow;
-                        } else { ++heldMinimapFrames; ++minimapHeldFrames; }
+                        } else if (!display.Projected()) { ++heldMinimapFrames; ++minimapHeldFrames; }
                     } else {
                         ++minimapAttachRejectedFrames;
                         ++trackingMisses;
@@ -1082,6 +1116,8 @@ int ImGuiOverWindows::start()
                                 " steadyMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(dropNow.time_since_epoch()).count()) +
                                 " misses=" + std::to_string(trackingMisses) +
                                 " reliable=" + std::to_string(frame->minimapMotion.reliable) +
+                                " visualProof=" + std::to_string(frame->minimapVisual.active) +
+                                " fixFrame=" + std::to_string(frame->positionFrameId) +
                                 " scene=" + std::to_string(frame->playerScene) +
                                 " ownFrame=" + std::to_string(frame->frameId >= capture->frameId) +
                                 " frameAgeMs=" + std::to_string(static_cast<long long>(
@@ -1106,7 +1142,8 @@ int ImGuiOverWindows::start()
             if (!mapEligible) mapMotion.Reset();
             if (minimapDropStarted != std::chrono::steady_clock::time_point{} && (drewMinimap || !minimapEligible)) {
                 Diagnostics::Record("minimap-overlay-gap-end", std::string("reason=") +
-                    (drewMinimap ? "attached" : "context-ineligible") + " frames=" + std::to_string(minimapDropFrames) +
+                    (drewMinimap ? (presented.minimapVisible ? "attached" : "surf-projection") : "context-ineligible") +
+                    " frames=" + std::to_string(minimapDropFrames) +
                     " durationMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - minimapDropStarted).count()));
                 minimapDropStarted = {}; minimapDropFrames = 0;
@@ -1125,7 +1162,7 @@ int ImGuiOverWindows::start()
                     " frames=" + std::to_string(minimapVisibleGap.Frames()) +
                     " eligible=" + std::to_string(minimapEligible) + " sourceFresh=" + std::to_string(sourceFresh) +
                     " authorized=" + std::to_string(frame->minimapMotion.reliable) +
-                    " fixFrame=" + std::to_string(frame->minimapReadout.fixFrameId) +
+                    " fixFrame=" + std::to_string(frame->positionFrameId) +
                     " steadyMs=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now().time_since_epoch()).count()));
             }
@@ -1136,9 +1173,8 @@ int ImGuiOverWindows::start()
             app.PollHandDrawnRoute();
             // A missing overlay frame cannot revoke the reader's candidate list.
             // Scene/profile changes and explicit invalidations clear it at source.
-            if (!minimapEligible) minimapMotion.Reset();
+            if (!minimapEligible) minimapDisplay.Reset();
             presented.mapVisible = drewMap;
-            presented.minimapVisible = drewMinimap;
             app.PublishPresentedOverlay(std::move(presented));
             // Two independent switches, each drawn on its own say-so: the bar wherever the window can
             // hold it (it draws nothing when the player has it off), the ball only while the minimap is

@@ -1,5 +1,6 @@
 #pragma once
 #include "RoutePlanningModel.h"
+#include "RouteViewportCandidates.h"
 #include "AutoReplanPolicy.h"
 #include <functional>
 #include <optional>
@@ -75,7 +76,8 @@ public:
     static RoutePlanningView View();
     static AutoRoute::DrawVisibility DrawingVisibility();
     static bool PlanningMode();
-    static void ObserveMap(int sceneId, const std::vector<ItemDatas>& visible, const std::vector<ItemDatas>* displayed = nullptr);
+    static void ObserveMap(int sceneId, const std::vector<ItemDatas>& visible,
+        const std::vector<ItemDatas>* displayed = nullptr, const AutoRoute::BulkScope& scope = {});
     static void MapUnavailable();
     static void MapClosed();
     static void SessionStopped();

@@ -64,10 +64,10 @@ namespace
     }
 }
 
-void CaptureSnapshot::StartCaptureFromItem(winrt::GraphicsCaptureItem item)
+void CaptureSnapshot::StartCaptureFromItem(winrt::GraphicsCaptureItem item, HWND hwnd)
 {
     RunCaptureStep("create-session", [&] {
-        m_capture = std::make_shared<SimpleCapture>(m_device, m_dirtyRegionVisualizer, item, m_pixelFormat,
+        m_capture = std::make_shared<SimpleCapture>(m_device, m_dirtyRegionVisualizer, item, hwnd,
             m_compositor != nullptr);
     });
     if (m_compositor) RunCaptureStep("create-surface", [&] {
@@ -85,7 +85,7 @@ winrt::GraphicsCaptureItem CaptureSnapshot::TryStartCaptureFromWindowHandle(HWND
     try
     {
         item = util::CreateCaptureItemForWindow(hwnd);
-        StartCaptureFromItem(item);
+        StartCaptureFromItem(item, hwnd);
     }
     catch (winrt::hresult_error const& error)
     {

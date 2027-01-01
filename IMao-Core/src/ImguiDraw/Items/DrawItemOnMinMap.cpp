@@ -3,7 +3,7 @@
 #include "DrawItemOnMinMap.h"
 #include "../../Runtime/LayeredMapState.h"
 #include "../../Runtime/RuntimeHotkeys.h"
-#include "../../Runtime/RoutePlanningService.h"
+#include "../../Runtime/RouteLayerPolicy.h"
 #include "DrawMarkerInteraction.h"
 #include "../../Runtime/MarkerLayout.h"
 #include "../../Runtime/MinimapIconPlacement.h"
@@ -144,6 +144,10 @@ void DrawItemOnMinMap::DrawItemsOnMinMap(const RECT& rect, const ItemMarkerFrame
     const float radius = frame.markerRadius > 0 ? static_cast<float>(frame.markerRadius)
         : OverlayUiScale::MarkerRadius(OverlayUiScale::Part::MinimapMarker);
     markerRenderStats.candidates += frame.markers.size();
+    const auto route = RoutePlanningService::View();
+    const AutoRoute::RouteMarkerDisplay routeMarkers(LayeredMap::Read(), route,
+        RoutePlanningService::DrawingVisibility(), Scene::SceneNameToId(frame.sceneName), frame.profileId, true);
+    std::vector<LayeredMap::MarkerRole> roles(frame.markers.size());
     std::vector<MarkerLayoutPoint> points;
     for (std::size_t index = 0; index < frame.markers.size(); ++index) {
         const auto& item = frame.markers[index];
@@ -154,9 +158,7 @@ void DrawItemOnMinMap::DrawItemsOnMinMap(const RECT& rect, const ItemMarkerFrame
         // that mutex is also held while a profile write goes to disk.
         if (item.layer.stopKind == StopKind::Free) continue;
         if (item.isSaved) { ++markerRenderStats.skippedCompleted; continue; }
-        // Standing on a floor of a layered map hides everything that is not part of it, and
-        // skipping here keeps hidden markers out of the layout (so they stay unclickable).
-        const auto role = LayeredMap::RoleFor(item);
+        const auto role = roles[index] = routeMarkers.RoleFor(item);
         if (role == LayeredMap::MarkerRole::Hidden) continue;
         const auto position = motion.Apply(item.screenCoordiante);
         if (frame.radius > 0.0 && std::hypot(position.x - frame.center.x, position.y - frame.center.y) > frame.radius) continue;
@@ -171,9 +173,8 @@ void DrawItemOnMinMap::DrawItemsOnMinMap(const RECT& rect, const ItemMarkerFrame
     markerRenderStats.layoutMs += ElapsedMs(layoutStarted);
     markerRenderStats.drawnIcons += groups.size();
     for (const auto& group : groups)
-        DrawMarkerInteraction::DrawIcon(frame.markers[group.anchor.sourceIndex],
+        DrawMarkerInteraction::DrawIcon(frame.markers[group.anchor.sourceIndex], roles[group.anchor.sourceIndex],
             ImVec2(static_cast<float>(group.anchor.x), static_cast<float>(group.anchor.y)), radius, false, false, group.members.size());
-    const auto route = RoutePlanningService::View();
     if (route.active && route.profileId == frame.profileId && route.currentTargetIndex >= 0) {
         const int key = RuntimeHotkeys::Snapshot().currentTargetGuideKey;
         const auto label = key > 0 ? RuntimeHotkeys::Label(key) + DisplayLanguage::Choose("  当前目标攻略", "  Target guide") : std::string(DisplayLanguage::Choose("大地图工具条：当前目标攻略", "World map toolbar · Target guide"));

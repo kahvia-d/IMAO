@@ -7,63 +7,49 @@ using System.Text.Json;
 
 namespace IMao_WinUI.Services;
 
+// 桌面端手柄输入服务：与轻量后台共用同一套 BackgroundPad 状态机与核心常驻 NativeGuide 协议，
+// 保证桌面模式与轻量托盘模式下所有局内浮窗、键帽布局与和弦语义完全一致。
 public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
 {
     private readonly CoreHostService core;
     private readonly MarkerGuideCoordinator guides;
-    private readonly RouteGamepadController toolbar;
     private readonly IMapToolsController? mapTools;
     private readonly Func<int, GamepadSample> readController;
     private readonly IGamepadDeviceSource devices;
     private readonly GamepadDeviceSelection selection = new();
+    private readonly BackgroundPad pad = new();
+    private readonly DispatcherQueueTimer timer;
+    private readonly CancellationTokenSource lifetime = new();
+    private CancellationTokenSource padSession = new();
+
     private string configuredId = "";
     private GamepadButtonLayout configuredLayout;
+    private JsonElement runtime;
+    private long runtimeAt, pollAt, searchAt;
+    private int selectedDevice = -1;
+    private bool querying, dispatching, disposed, enabled, configurationPending, toggling, wasConnected;
+    private int configuredDevice = -1;
+    private string message = UiText.Get("手柄适配已关闭");
+    private long configurationGeneration;
+    private double lastHold;
+    private GamepadAction? lastHoldAction;
+    private long lastTickAt, diagnosticAt, holdErrorAt;
+    private string lastDiagnosticState = "";
+    private GamepadButtons lastEntryButtons;
+
     public IReadOnlyList<GamepadDeviceInfo> GetDevices() => devices.GetDevices();
     public GamepadButtonLayout ButtonLayout => configuredLayout == GamepadButtonLayout.Auto
         ? selection.Device?.Layout ?? GamepadButtonLayout.Xbox : configuredLayout;
     public string FormatButtons(string text) => GamepadLabels.Format(text, ButtonLayout);
-    private readonly GamepadInputInterpreter input = new();
-    private readonly DispatcherQueueTimer timer;
-    private readonly CancellationTokenSource lifetime = new();
-    private JsonElement runtime;
-    private long runtimeAt, pollAt, searchAt;
-    private int selectedDevice = -1;
-    private bool querying, dispatching, disposed, enabled, configurationPending, toggling;
-    private readonly ExplorationChordLatch explorationChord = new();
-    // 手柄开出的攻略窗口与游戏之间用 LS 切换聚焦。这个闩锁同样在状态机之外：默认聚焦在游戏时
-    // 那段手柄输入根本不走状态机，而切换也不该被"请先松开按键"之类的等待挡住。
-    private readonly GuideFocusToggleLatch guideFocusToggle = new();
-    // 攻略开着时在原始样本上认两条世界和弦（LB+B 完成、LB+X 开关攻略），不走状态机。
-    private readonly GuideWorldChordLatch guideChord = new();
-    private bool guideFocusOwned;
-    private int configuredDevice = -1;
-    private string message = UiText.Get("手柄适配已关闭");
-    private string sessionProfile = "";
-    private ulong sessionHwnd;
-    private string sessionScene = "";
-    private long configurationGeneration;
-    private double lastHold;
-    // 手柄的两条长按语义（A 完成 / Y 跳过）共用一条进度通道，必须记住是哪一条，
-    // 否则跳过进度会画到完成条上。
-    private GamepadAction? lastHoldAction;
-    private long lastTickAt, diagnosticAt;
-    private string lastDiagnosticState = "";
-    private GamepadButtons lastEntryButtons;
 
     public event PropertyChangedEventHandler? PropertyChanged;
     public string StatusMessage => message;
-    /// <summary>
-    /// 当前使用的 XInput 设备号（-1 = 还没选中设备）。协调器在"等手柄回到中位再交还前台"
-    /// 时用它去读同一只手柄，避免各读一只手柄（见 MarkerGuideCoordinator.DeferGamepadFocusHandoff）。
-    /// </summary>
     internal int SelectedDevice => selectedDevice;
     internal string SelectedId => selection.Device?.Id ?? configuredId;
-    internal bool NeedsShell => configurationPending || dispatching || toggling || toolbar.HasHost;
+    internal bool NeedsShell => configurationPending || dispatching || toggling;
     internal void PauseInput() => timer.Stop();
     internal void ResumeInput() { if (enabled && !disposed) timer.Start(); }
 
-    // Opening XAML may take longer than a map transition. Never apply a queued
-    // shoulder button to another map, ledger or window.
     internal async Task ResumeMapActionAsync(JsonElement request)
     {
         if (disposed || !enabled || dispatching || !core.IsConnected) return;
@@ -104,19 +90,13 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
     internal GamepadInputService(CoreHostService core, MarkerGuideCoordinator guides,
         IGamepadDeviceSource devices, IMapToolsController? mapTools)
     {
-        this.core = core; this.guides = guides;
+        this.core = core;
+        this.guides = guides;
         this.mapTools = mapTools;
-        toolbar = new RouteGamepadController(core);
-        toolbar.StatusChanged += SetMessage;
-        toolbar.Ended += input.Reset;
-        guides.AcquireGamepadHandoff = source => mapTools?.AcquireHandoff(source) ?? toolbar.AcquireHandoff(source);
-        if (mapTools is not null) { mapTools.StatusChanged += SetMessage; mapTools.Ended += input.Reset; }
+        if (mapTools is not null) mapTools.StatusChanged += SetMessage;
         this.devices = devices ?? throw new ArgumentNullException(nameof(devices));
-        this.readController = devices.Read;
-        // 协调器用同一个读取器判断"手柄是不是已经全部松开"，再决定什么时候把前台交还游戏。
-        guides.ReadGamepadSample = index => this.readController(index);
+        readController = devices.Read;
         guides.FormatGamepadButtons = FormatButtons;
-        guides.GamepadDevice = selectedDevice < 0 ? 0 : selectedDevice;
         timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         timer.Interval = TimeSpan.FromMilliseconds(16);
         timer.Tick += OnTick;
@@ -131,14 +111,22 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
         value.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() ?? "" : "";
     private static ulong Number(JsonElement value, string key) => value.ValueKind == JsonValueKind.Object &&
         value.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetUInt64(out var n) ? n : 0;
+    private static bool HasNativeGuide(JsonElement value, out JsonElement guide)
+    {
+        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("nativeGuide", out guide) &&
+            guide.ValueKind == JsonValueKind.Object) return true;
+        guide = default;
+        return false;
+    }
+
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
 
     private void SetMessage(string value)
     {
         value = FormatButtons(value);
         if (message == value) return;
-        message = value; PropertyChanged?.Invoke(this, new(nameof(StatusMessage)));
+        message = value;
+        PropertyChanged?.Invoke(this, new(nameof(StatusMessage)));
     }
 
     private void OnCoreChanged(object? sender, PropertyChangedEventArgs e)
@@ -146,9 +134,7 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
         if (e.PropertyName == nameof(CoreHostService.Configuration)) ApplyConfiguration();
         if (e.PropertyName == nameof(CoreHostService.IsConnected) && !core.IsConnected)
         {
-            input.Reset(); runtime = default; runtimeAt = 0;
-            toolbar.Stop(UiText.Get("核心连接已断开"), restoreGame: true);
-            guides.SuspendGamepad(UiText.Get("核心连接已断开"));
+            runtime = default; runtimeAt = 0; lastHold = 0;
         }
     }
 
@@ -162,10 +148,12 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
         configuredId = c.GamepadDeviceId; configuredLayout = c.GamepadButtonLayout;
         selection.Configure(configuredId, configuredDevice);
         configurationGeneration++;
-        selectedDevice = -1; searchAt = 0; runtime = default; runtimeAt = pollAt = 0;
-        input.Reset(); toolbar.Stop(UiText.Get("手柄配置已更改"), restoreGame: true); guides.SuspendGamepad(UiText.Get("手柄配置已更改"));
+        selectedDevice = -1; searchAt = 0; runtime = default; runtimeAt = pollAt = 0; lastHold = 0; lastHoldAction = null;
+        ResetPadSession(notifyCore: !enabled || wasConnected);
+        wasConnected = false;
         mapTools?.Feed(new(false, selectedDevice, GamepadButtons.None), Now);
-        core.ReportGamepadDiagnostic("configuration", $"enabled={enabled} pending={configurationPending} device={configuredDevice} map=LB:tools,RB:assistant world=LB+B:complete,LB+X:guide");
+        _ = guides.SyncPadLayoutAsync(ButtonLayout == GamepadButtonLayout.PlayStation);
+        core.ReportGamepadDiagnostic("configuration", $"enabled={enabled} pending={configurationPending} device={configuredDevice}");
         lastDiagnosticState = ""; diagnosticAt = lastTickAt = 0;
         if (enabled) { timer.Start(); SetMessage(UiText.Get("正在检测 Xbox / PlayStation 手柄…")); }
         else { timer.Stop(); SetMessage(UiText.Get("手柄适配已关闭")); }
@@ -182,13 +170,35 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
         if (selectedDevice < 0 && now < searchAt) return new(false, -1, GamepadButtons.None);
         searchAt = now + 1500;
         var sample = selection.Read(devices);
-        if (selectedDevice != selection.Handle) { selectedDevice = selection.Handle; input.Reset(); }
+        if (selectedDevice != selection.Handle)
+        {
+            selectedDevice = selection.Handle;
+            ResetPadSession(notifyCore: selectedDevice < 0 && wasConnected);
+            _ = guides.SyncPadLayoutAsync(ButtonLayout == GamepadButtonLayout.PlayStation);
+        }
         return sample;
     }
 
-    /// <summary>
-    /// LB+Start 触发的启停。与首页「开始探索 / 停止探索」按钮共用 CoreHostService.ToggleExplorationAsync。
-    /// </summary>
+    // 断连、禁用或切换手柄设备时取消在途手柄会话请求，并通知常驻 NativeGuide 收起手柄开启的助手与充能进度。
+    private void ResetPadSession(bool notifyCore)
+    {
+        var previous = padSession;
+        padSession = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        try { previous.Cancel(); } catch { }
+        previous.Dispose();
+        lastHold = 0;
+        lastHoldAction = null;
+        if (notifyCore && !disposed && core.IsConnected)
+            _ = NotifyCancelPadAsync();
+    }
+
+    private async Task NotifyCancelPadAsync()
+    {
+        try { await core.SendGuideCommandAsync("serviceCancelPad", new(), lifetime.Token); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException)
+        { core.ReportGamepadDiagnostic("native-guide-cancel-pad", ex.Message); }
+    }
+
     private async Task ToggleExplorationFromGamepadAsync()
     {
         toggling = true;
@@ -212,19 +222,9 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
             long tickGap = lastTickAt == 0 ? 0 : now - lastTickAt;
             lastTickAt = now;
             var sample = Sample(now);
-            // 设备号可能在这一刻才被选中；协调器等手柄回中位时读的是同一个号。
-            guides.GamepadDevice = selectedDevice < 0 ? 0 : selectedDevice;
-            guides.PollGamepadReturn();
-            // 启停和弦（LB+Start）**在状态机之外**先处理：核心停止时没有游戏上下文，
-            // 状态机不工作，而那一刻恰恰需要用手柄把工具重新打开（这就是"只能停不能开"的原因）。
-            if (explorationChord.Observe(sample.Buttons))
-            {
-                core.ReportGamepadDiagnostic("input-toggle-chord",
-                    $"buttons={sample.Buttons} connected={sample.Connected} available={Flag(runtime, "available")} " +
-                    $"generation={Number(runtime, "contextGeneration")} foreground={GetForegroundWindow()}");
-                if (!toggling) _ = ToggleExplorationFromGamepadAsync();
-            }
-            var entryButtons = toolbar.HasHost ? sample.Buttons : sample.Buttons & (GamepadButtons.LB | GamepadButtons.RB);
+            ulong foreground = unchecked((ulong)GetForegroundWindow().ToInt64());
+
+            var entryButtons = sample.Buttons & (GamepadButtons.LB | GamepadButtons.RB);
             bool entryChanged = entryButtons != lastEntryButtons;
             lastEntryButtons = entryButtons;
             void Diagnose(string state)
@@ -232,17 +232,23 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
                 if (state == lastDiagnosticState && !entryChanged && now < diagnosticAt) return;
                 lastDiagnosticState = state; diagnosticAt = now + 5000;
                 core.ReportGamepadDiagnostic("input-state", $"state={state} device={selectedDevice} connected={sample.Connected} " +
-                    $"buttons={sample.Buttons} lt={sample.LeftTrigger} rt={sample.RightTrigger} " +
-                    $"lx={sample.LeftX} ly={sample.LeftY} rx={sample.RightX} ry={sample.RightY} " +
-                    $"axesNeutral={sample.AxesNeutral} tickGapMs={tickGap} contextAgeMs={(runtimeAt == 0 ? -1 : now - runtimeAt)} " +
+                    $"buttons={sample.Buttons} tickGapMs={tickGap} contextAgeMs={(runtimeAt == 0 ? -1 : now - runtimeAt)} " +
                     $"generation={Number(runtime, "contextGeneration")} available={Flag(runtime, "available")} " +
-                    $"bigMap={Flag(runtime, "bigMap")} gameHwnd={Number(runtime, "gameHwnd")} foreground={GetForegroundWindow()}");
+                    $"bigMap={Flag(runtime, "bigMap")} gameHwnd={Number(runtime, "gameHwnd")} foreground={foreground}");
             }
+
+            // 同步当前识别到的 PS/Xbox 键位给常驻 NativeGuide
+            _ = guides.SyncPadLayoutAsync(ButtonLayout == GamepadButtonLayout.PlayStation);
+
             if (!sample.Connected)
             {
                 Diagnose("disconnected");
-                input.Reset(); guides.SuspendGamepad(UiText.Get("手柄连接已断开"));
-                toolbar.Stop(UiText.Get("手柄连接已断开"), restoreGame: true);
+                if (wasConnected)
+                {
+                    wasConnected = false;
+                    ResetPadSession(notifyCore: true);
+                }
+                pad.Observe(sample, default, foreground, now);
                 mapTools?.Feed(sample, now);
                 SetMessage((selectedDevice < 0 ? UiText.Get("未检测到所选 Xbox / PlayStation 手柄") :
                     selection.WaitingForNeutral && readController(selectedDevice).Connected ? UiText.Get("请先松开按键、扳机并回正摇杆") :
@@ -250,134 +256,139 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
                     (devices.Diagnostic.Length == 0 ? "" : " · " + devices.Diagnostic));
                 return;
             }
-            if (core.IsConnected && !toolbar.IsOpen && now >= pollAt && !querying)
-            {
-                pollAt = now + 300; _ = RefreshRuntimeAsync();
-            }
-            if (!core.IsConnected || core.Status.CoreState is not ("running" or "recovering"))
-            {
-                Diagnose("core-" + core.Status.CoreState);
-                input.Reset(); guides.SuspendGamepad(UiText.Get("请先启动游戏叠加"));
-                toolbar.Stop(UiText.Get("游戏叠加已停止"), restoreGame: true);
-                SetMessage(UiText.Format($"手柄 {selectedDevice + 1} 已连接 · 请先启动游戏叠加"));
-                return;
-            }
+            wasConnected = true;
 
-            if (toolbar.HasHost)
+            bool nativeOpen = HasNativeGuide(runtime, out var nativeGuide);
+            if (core.IsConnected && now >= pollAt && !querying)
             {
-                Diagnose(toolbar.IsReturning ? "route-returning" : toolbar.ReturnFailed ? "route-return-failed" : "route-toolbar");
-                input.Reset(); toolbar.Tick(sample, now);
-                // A leased source HWND stays alive while the guide activates, but
-                // cannot intercept guide input after the coordinator confirms it.
-                if (toolbar.BlocksGuideInput) return;
+                // 攻略/候选窗打开时高频刷新上下文（50ms），空闲态低频轮询（250ms）。
+                pollAt = now + (nativeOpen ? 50 : 250);
+                _ = RefreshRuntimeAsync();
             }
 
             if (mapTools is { IsOpen: true })
             {
                 Diagnose(mapTools.IsReturning ? "tools-returning" : mapTools.ReturnFailed ? "tools-return-failed" : "map-tools");
-                input.Reset(); mapTools.Feed(sample, now);
-                if (mapTools.BlocksGuideInput) return;
+                mapTools.Feed(sample, now);
+                if (mapTools.BlocksGuideInput)
+                {
+                    // 工具台打开期间屏蔽普通大地图/攻略操作，但保持全局 LB+Start 启停和弦有效。
+                    var (toggleInTools, _) = pad.Observe(sample, default, foreground, now);
+                    if (toggleInTools && !toggling) _ = ToggleExplorationFromGamepadAsync();
+                    return;
+                }
             }
 
-            GamepadInputContext context;
-            string gate;
-            if (guides.IsGamepadSessionOpen || guides.IsStandaloneGamepadGuideOpen || guides.IsGamepadReturnPending)
+            // 复用共享 BackgroundPad 状态机观察 LB+Start 启停和弦、NativeGuide 攻略/助手/候选输入与大地图/大世界快捷键。
+            bool coreRunning = core.IsConnected && core.Status.CoreState is "running" or "recovering";
+            bool fresh = coreRunning && runtimeAt != 0 && now - runtimeAt < 1200;
+            var effectiveContext = fresh ? runtime : default;
+            var (toggleFired, action) = pad.Observe(sample, effectiveContext, foreground, now);
+            if (toggleFired && !toggling) _ = ToggleExplorationFromGamepadAsync();
+
+            if (!coreRunning)
             {
-                context = guides.GetGamepadInputContext();
-                gate = "assistant-" + context.Mode;
-                if (context.Mode == GamepadInputMode.Disabled && !dispatching && !guides.IsStandaloneGamepadGuideOpening && !guides.IsGamepadReturnPending)
+                Diagnose("core-" + core.Status.CoreState);
+                SetMessage(UiText.Format($"手柄 {selectedDevice + 1} 已连接 · 请先启动游戏叠加"));
+                return;
+            }
+
+            // FinishCommittedHold 属于紧跟 Complete/SkipGuideStop 之后的松键关窗指令：绝不能因上一条提交尚在 dispatching 被静默丢弃。
+            if (action == GamepadAction.FinishCommittedHold && fresh && HasNativeGuide(effectiveContext, out nativeGuide))
+            {
+                _ = SendNativeGuideActionImmediateAsync(effectiveContext.Clone(), nativeGuide.Clone(), "FinishCommittedHold", padSession.Token);
+                return;
+            }
+
+            if (dispatching) { Diagnose("dispatching"); return; }
+
+            if (fresh && HasNativeGuide(effectiveContext, out nativeGuide))
+            {
+                if (Math.Abs(lastHold - pad.Progress) > 0.02 || (lastHold > 0 && pad.Progress == 0) || lastHoldAction != pad.HoldAction)
                 {
-                    guides.SuspendGamepad(UiText.Get("手柄面板已失去焦点")); input.Reset();
-                    Diagnose("assistant-unfocused");
-                    SetMessage(UiText.Get("面板已暂停，重新打开大地图后进入")); return;
+                    lastHold = pad.Progress;
+                    lastHoldAction = pad.HoldAction;
+                    _ = SendNativeGuideHoldAsync(effectiveContext.Clone(), nativeGuide.Clone(), lastHold, lastHoldAction, padSession.Token);
                 }
+                bool isList = Flag(nativeGuide, "list");
+                SetMessage(isList
+                    ? UiText.Get("点位选择 · A 确认 / B 返回游戏 / 长按 X 一键收集")
+                    : UiText.Get("攻略窗口 · LS 切换聚焦 / LB·RB 翻图 / X 放大图片 / 长按 A 完成 / LB+X 收起"));
+                Diagnose(isList ? "native-list" : "native-guide");
             }
             else
             {
-                bool fresh = runtimeAt != 0 && now - runtimeAt < 1200;
+                lastHold = 0;
+                lastHoldAction = null;
                 ulong hwnd = Number(runtime, "gameHwnd");
-                bool gameFocused = hwnd != 0 && unchecked((ulong)GetForegroundWindow().ToInt64()) == hwnd;
-                bool map = fresh && Flag(runtime, "available") && Flag(runtime, "bigMap") && gameFocused;
-                bool gameplay = fresh && Flag(runtime, "available") && Flag(runtime, "gameplay") && gameFocused;
-                gate = !fresh ? "context-stale" : !Flag(runtime, "available") ? "context-unavailable" :
-                    !Flag(runtime, "bigMap") ? "not-map" : !gameFocused ? "game-unfocused" : "map-ready";
-                context = map ? new(GamepadInputMode.Map, $"{Number(runtime, "contextGeneration")}:{Text(runtime, "profileId")}") : gameplay ? new(GamepadInputMode.Gameplay,
-                        $"{Number(runtime, "contextGeneration")}:{Text(runtime, "profileId")}", CanComplete: true) : default;
-                if (gameplay) gate = "gameplay-ready";
-                if (!map && !gameplay) SetMessage(UiText.Format($"手柄 {selectedDevice + 1} 已连接 · ") + (gate switch
+                bool gameFocused = hwnd != 0 && foreground == hwnd;
+                if (fresh && Flag(runtime, "available") && Flag(runtime, "bigMap") && gameFocused)
                 {
-                    "context-stale" => UiText.Get("等待核心返回最新地图状态"),
-                    "context-unavailable" => Text(runtime, "message"),
-                    "game-unfocused" => UiText.Get("请切回游戏后操作"),
-                    _ => UiText.Get("等待大地图或大世界画面")
-                }));
+                    Diagnose("map-ready");
+                    SetMessage(UiText.Format($"{selection.Device?.Name ?? UiText.Get("手柄")} 已连接 · LB 地图工具台 / RB 点位助手"));
+                }
+                else if (fresh && Flag(runtime, "available") && Flag(runtime, "gameplay") && gameFocused)
+                {
+                    Diagnose("gameplay-ready");
+                    SetMessage(UiText.Get("大世界 · LB＋B 完成附近点位 / LB＋X 附近或当前路线目标攻略"));
+                }
+                else
+                {
+                    Diagnose(!fresh ? "context-stale" : !gameFocused ? "game-unfocused" : "waiting");
+                    SetMessage(UiText.Format($"手柄 {selectedDevice + 1} 已连接 · ") +
+                        (!fresh ? UiText.Get("等待核心返回最新地图状态") : !gameFocused ? UiText.Get("请切回游戏后操作") : UiText.Get("等待大地图或大世界画面")));
+                }
             }
-            // LS：手柄开出的攻略窗口 ↔ 游戏 切换聚焦。攻略一打开就重新取一次基线，
-            // 避免"玩家握着摇杆按出攻略"在开窗瞬间白送一次切换。
-            //
-            // 这一段必须在 `if (dispatching)` **之前**：LS 闩锁是纯物理边沿检测，只看"这一刻按下没有"。
-            // 聚焦切换本身是异步派遣（几十毫秒），派遣期间如果整个跳过这段，松开 LS 的那一帧就没人看见，
-            // 闩锁会停在"还按着"，玩家下一次按下 LS 被当成同一次按住而失效（实机表现：连按两次 LS
-            // 只有一次生效）。所以这里只负责**记录边沿**，真正发号仍然等派遣空闲。
-            if (guides.IsStandaloneGamepadGuideOpen != guideFocusOwned)
-            {
-                guideFocusOwned = guides.IsStandaloneGamepadGuideOpen;
-                guideFocusToggle.Prime(sample.Buttons);
-                guideChord.Reset();
-            }
-            var focusFired = guideFocusOwned && guideFocusToggle.Observe(sample.Buttons);
-            if (dispatching) { Diagnose("dispatching"); input.Reset(); return; }
-            if (focusFired && !guides.IsGamepadReturnPending)
-            {
-                core.ReportGamepadDiagnostic("guide-focus-toggle",
-                    $"buttons={sample.Buttons} foreground={GetForegroundWindow()} guideForeground={guides.IsStandaloneGuideForeground}");
-                _ = DispatchAsync(GamepadAction.ToggleGuideFocus);
-                return;
-            }
-            // 攻略开着时的两条世界和弦：LB+B 完成附近点位、LB+X 收起这份攻略。
-            // 它们不依赖聚焦状态：攻略窗口自己在前台时原生收不到，手柄归游戏时攻略又不解释手柄。
-            // 攻略开着，所以 LB+X 一定是"收起"，直接走托管层，不绕原生那条依赖世界观测的路。
-            if (guideFocusOwned && !guides.IsGamepadReturnPending && guideChord.Observe(sample) is { } chord)
-            {
-                var dispatched = chord == GamepadAction.ToggleGuide ? GamepadAction.CloseGuide : chord;
-                core.ReportGamepadDiagnostic("guide-world-chord",
-                    $"chord={chord} dispatch={dispatched} buttons={sample.Buttons} mode={context.Mode} " +
-                    $"foreground={GetForegroundWindow()}");
-                _ = DispatchAsync(dispatched);
-                return;
-            }
-            // 攻略窗口开着但聚焦在游戏上：这段输入留给游戏，我们只留 LS（切换聚焦）与上面两条和弦。
-            // 单独按 LB 什么都不做——大地图上的"打开工具台"只在大地图生效，不会弹在攻略上面。
-            if (context.Mode == GamepadInputMode.GuidePassive)
-            {
-                input.Reset();
-                Diagnose(gate + "/guide-passive");
-                SetMessage(UiText.Get("攻略已打开 · LS / B 退出聚焦回到游戏 · LB+X 收起攻略 · LB+B 完成附近点位"));
-                return;
-            }
-            var update = input.Update(sample, context, now);
-            Diagnose(gate + (update.WaitingForRelease ? "/release-required" : "/ready"));
-            if (Math.Abs(lastHold - update.HoldProgress) > .015 || (lastHold != 0 && update.HoldProgress == 0))
-            { lastHold = update.HoldProgress; lastHoldAction = update.HoldAction; guides.SetGamepadHoldProgress(lastHold, lastHoldAction); }
-            if (guides.IsStandaloneGamepadGuideOpen)
-                SetMessage(update.WaitingForRelease ? UiText.Get("请先松开按键、扳机并回正摇杆") :
-                    UiText.Get("攻略窗口 · LS / B 退出聚焦回到游戏 / LB+X 收起攻略 / LB·RB 翻图 / X 放大图片 / 长按 A 完成 / 长按 Y 跳过"));
-            else if (guides.IsGamepadSessionOpen)
-                SetMessage(update.WaitingForRelease ? UiText.Get("请先松开按键、扳机并回正摇杆") : "点位助手 · A 确认 / B 返回 / X 放大图片 / 长按 A 完成当前点");
-            else if (context.Mode == GamepadInputMode.Map)
-                SetMessage(update.WaitingForRelease ? UiText.Get("请先松开按键、扳机并回正摇杆") :
-                    UiText.Format($"{selection.Device?.Name ?? UiText.Get("手柄")} 已连接 · LB 地图工具台 / RB 点位助手"));
-            else if (context.Mode == GamepadInputMode.Gameplay)
-                SetMessage(update.WaitingForRelease ? UiText.Get("请先松开按键和扳机") :
-                    UiText.Get("大世界 · LB＋B 完成附近点位 / LB＋X 附近或当前路线目标攻略"));
-            if (update.Action is { } action) _ = DispatchAsync(action);
+
+            if (action is { } fired) _ = DispatchAsync(fired);
         }
         catch (Exception e)
         {
-            input.Reset(); guides.SuspendGamepad(UiText.Get("手柄输入已暂停"));
-            toolbar.Stop(UiText.Get("手柄输入已暂停"), restoreGame: true);
             core.ReportGamepadDiagnostic("input-error", e.ToString());
             SetMessage(UiText.Get("手柄输入已暂停：") + e.Message);
+        }
+    }
+
+    private async Task SendNativeGuideActionImmediateAsync(JsonElement ctx, JsonElement nativeGuide, string actionName, CancellationToken ct)
+    {
+        try
+        {
+            await core.SendGuideCommandAsync("serviceGuide", new()
+            {
+                ["token"] = Number(nativeGuide, "token"),
+                ["gameHwnd"] = Number(ctx, "gameHwnd"),
+                ["profileId"] = Text(ctx, "profileId"),
+                ["action"] = actionName
+            }, ct);
+            pollAt = 0;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { core.ReportGamepadDiagnostic("native-guide-finish-failed", ex.Message); }
+    }
+
+    private async Task SendNativeGuideHoldAsync(JsonElement ctx, JsonElement nativeGuide, double progress, GamepadAction? holdAction, CancellationToken ct)
+    {
+        try
+        {
+            await core.SendGuideCommandAsync("serviceGuide", new()
+            {
+                ["token"] = Number(nativeGuide, "token"),
+                ["gameHwnd"] = Number(ctx, "gameHwnd"),
+                ["profileId"] = Text(ctx, "profileId"),
+                ["action"] = "Hold",
+                ["progress"] = progress,
+                ["holdAction"] = holdAction?.ToString() ?? ""
+            }, ct);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            long now = Now;
+            if (now >= holdErrorAt)
+            {
+                holdErrorAt = now + 3000;
+                core.ReportGamepadDiagnostic("native-guide-hold-failed", ex.Message);
+            }
         }
     }
 
@@ -390,14 +401,8 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
             if (!core.IsConnected || disposed || !enabled) return;
             var result = await core.ExecuteMarkerAsync("markerGetGamepadContext", new { }, lifetime.Token);
             if (disposed || !enabled || configurationVersion != configurationGeneration) return;
-            runtime = result.Clone(); runtimeAt = Now;
-            if (guides.IsGamepadSessionOpen && !dispatching &&
-                (Text(runtime, "profileId") != sessionProfile || Flag(runtime, "gameplay") ||
-                 (Text(runtime, "sceneName").Length > 0 && sessionScene.Length > 0 && Text(runtime, "sceneName") != sessionScene) ||
-                 Number(runtime, "gameHwnd") != sessionHwnd || !IsWindow(unchecked((IntPtr)(long)sessionHwnd))))
-            {
-                guides.SuspendGamepad(UiText.Get("地图或点位档案已变化，请重新进入")); input.Reset();
-            }
+            runtime = result.Clone();
+            runtimeAt = Now;
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or OperationCanceledException)
         {
@@ -410,44 +415,70 @@ public sealed class GamepadInputService : INotifyPropertyChanged, IDisposable
     private async Task DispatchAsync(GamepadAction action)
     {
         dispatching = true;
+        var sessionToken = padSession.Token;
         core.ReportGamepadDiagnostic("action", action.ToString());
         try
         {
             if (action == GamepadAction.OpenToolbar)
             {
                 if (mapTools is not null) await mapTools.OpenAsync(runtime.Clone());
-                else await toolbar.BeginAsync(runtime.Clone(), selectedDevice);
             }
             else if (action is GamepadAction.CompleteCurrent or GamepadAction.ToggleGuide)
             {
                 await core.ExecuteMarkerAsync("markerGamepadWorldAction", new
                 {
-                    profileId = Text(runtime, "profileId"), contextGeneration = Number(runtime, "contextGeneration"),
+                    profileId = Text(runtime, "profileId"),
+                    contextGeneration = Number(runtime, "contextGeneration"),
                     gameHwnd = Number(runtime, "gameHwnd"),
                     action = action == GamepadAction.CompleteCurrent ? "completeCurrent" : "toggleGuide"
-                }, lifetime.Token);
+                }, sessionToken);
             }
             else if (action == GamepadAction.OpenAssistant)
             {
-                sessionProfile = Text(runtime, "profileId"); sessionHwnd = Number(runtime, "gameHwnd");
-                sessionScene = Text(runtime, "sceneName");
-                await guides.OpenGamepadAsync(runtime.Clone());
-                core.ReportGamepadDiagnostic("entry-result", $"opened={guides.IsGamepadSessionOpen} foreground={GetForegroundWindow()}");
+                await core.SendGuideCommandAsync("serviceOpen", new()
+                {
+                    ["action"] = "OpenAssistant",
+                    ["profileId"] = Text(runtime, "profileId"),
+                    ["contextGeneration"] = Number(runtime, "contextGeneration"),
+                    ["gameHwnd"] = Number(runtime, "gameHwnd")
+                }, sessionToken);
             }
-            else await guides.HandleGamepadAsync(action);
+            else if (HasNativeGuide(runtime, out var nativeGuide))
+            {
+                await core.SendGuideCommandAsync("serviceGuide", new()
+                {
+                    ["token"] = Number(nativeGuide, "token"),
+                    ["gameHwnd"] = Number(runtime, "gameHwnd"),
+                    ["profileId"] = Text(runtime, "profileId"),
+                    ["action"] = action.ToString()
+                }, sessionToken);
+                // 操作完成后主动拉取最新攻略上下文，减少下一帧响应延迟
+                pollAt = 0;
+            }
+        }
+        catch (OperationCanceledException) when (sessionToken.IsCancellationRequested && !lifetime.IsCancellationRequested)
+        {
+            // 手柄断连或切设备主动取消了本次在途操作，不向玩家弹出虚假失败报错。
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or ArgumentException or OperationCanceledException)
-        { SetMessage(UiText.Get("手柄操作未完成：") + e.Message); core.ReportUserError(UiText.Get("手柄操作未完成：") + e.Message); }
+        {
+            SetMessage(UiText.Get("手柄操作未完成：") + e.Message);
+            core.ReportUserError(UiText.Get("手柄操作未完成：") + e.Message);
+        }
         finally { dispatching = false; }
     }
 
     public void Dispose()
     {
         if (disposed) return;
-        disposed = true; timer.Stop(); timer.Tick -= OnTick; core.PropertyChanged -= OnCoreChanged;
-        lifetime.Cancel(); lifetime.Dispose(); guides.AcquireGamepadHandoff = null;
-        if (mapTools is not null) { mapTools.StatusChanged -= SetMessage; mapTools.Ended -= input.Reset; }
-        toolbar.Dispose(); input.Reset(); guides.SuspendGamepad(UiText.Get("手柄输入已停止"));
+        disposed = true;
+        timer.Stop();
+        timer.Tick -= OnTick;
+        core.PropertyChanged -= OnCoreChanged;
+        lifetime.Cancel();
+        padSession.Dispose();
+        lifetime.Dispose();
+        if (mapTools is not null) mapTools.StatusChanged -= SetMessage;
         guides.FormatGamepadButtons = text => text;
         devices.Dispose();
     }

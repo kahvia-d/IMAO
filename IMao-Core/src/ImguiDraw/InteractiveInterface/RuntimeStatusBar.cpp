@@ -14,20 +14,28 @@
 #include <string>
 
 namespace {
+// 黑曜石遥测三态色板：正常青玉 / 恢复香槟金 / 异常朱红
+constexpr ImU32 kStatusOk = IM_COL32(0x7E, 0xD4, 0xC0, 255);
+constexpr ImU32 kStatusWarn = IM_COL32(0xDE, 0xC4, 0x86, 255);
+constexpr ImU32 kStatusErr = IM_COL32(0xE8, 0x76, 0x78, 255);
+constexpr ImU32 kBgObsidian = IM_COL32(0x13, 0x15, 0x19, 244);
+constexpr ImU32 kBgInnerDial = IM_COL32(0x1D, 0x22, 0x2B, 245);
+constexpr ImU32 kBorderOuter = IM_COL32(0x3D, 0x41, 0x4A, 228);
+constexpr ImU32 kInkPrimary = IM_COL32(0xF1, 0xF0, 0xEB, 255);
+constexpr ImU32 kInkSecondary = IM_COL32(0xA4, 0xA8, 0xB2, 255);
+
 struct StatusLayout {
-    // The status model can be shown at all (the core runs and the game window is the display context).
-    // Kept apart from `visible` so the bar and the ball are independent choices: the ball does not
-    // disappear because the player turned the bar off, and the bar's rectangle is known even while it
-    // is hidden, which is what lets the small window be sized to hold it when it is wanted.
+    // 将可用性与可见性分开：状态栏与状态球是独立开关，关闭状态栏不影响状态球显示。
     bool available = false;
     bool visible = false;
     float scale = 1, secondLineHeight = 0;
     OverlayPanel::Rect bounds;
     std::string first, second;
-    ImU32 color = IM_COL32(99, 216, 232, 255);
+    ImU32 color = kStatusOk;
 };
 StatusLayout layout;
 ImFont* uiFont = nullptr;
+
 const char* GameStateText(const std::string& state) {
     if (state == "gameplay") return DisplayLanguage::Choose("小地图", "Minimap");
     if (state == "bigMap") return DisplayLanguage::Choose("大地图", "World map");
@@ -35,6 +43,7 @@ const char* GameStateText(const std::string& state) {
     if (state == "leavingBigMap") return DisplayLanguage::Choose("正在返回游戏", "Returning to game");
     return DisplayLanguage::Choose("等待游戏界面", "Waiting for game");
 }
+
 std::string LocalizationText(const std::string& state) {
     if (state == "tracking") return DisplayLanguage::Choose("小地图追踪中", "Tracking");
     if (state == "mapTracking") return DisplayLanguage::Choose("大地图定位完成", "Map located");
@@ -42,6 +51,15 @@ std::string LocalizationText(const std::string& state) {
     if (state == "stale") return DisplayLanguage::Choose("等待更新定位", "Awaiting update");
     if (state == "recovering") return DisplayLanguage::Choose("正在恢复定位", "Recovering");
     return DisplayLanguage::Choose("等待定位", "Locating");
+}
+
+void DrawDiamond(ImDrawList* draw, ImVec2 center, float half, ImU32 color) {
+    draw->AddQuadFilled(
+        ImVec2(center.x, center.y - half),
+        ImVec2(center.x + half, center.y),
+        ImVec2(center.x, center.y + half),
+        ImVec2(center.x - half, center.y),
+        color);
 }
 }
 
@@ -53,16 +71,12 @@ float RuntimeStatusBar::ToolbarTop() { return layout.visible ? layout.bounds.bot
 void RuntimeStatusBar::Prepare(HWND gameWindow, bool bigMap) {
     layout = {};
     RECT client{}; if (!GameCaptureTarget::Client(gameWindow, client)) return;
-    layout.scale = static_cast<float>(OverlayUiScale::Effective(bigMap ? OverlayUiScale::Part::MapStatus : OverlayUiScale::Part::MinimapStatus, static_cast<float>(GetDpiForWindow(gameWindow)),
+    layout.scale = static_cast<float>(OverlayUiScale::Effective(bigMap ? OverlayUiScale::Part::MapStatus : OverlayUiScale::Part::MinimapStatus,
+        static_cast<float>(GetDpiForWindow(gameWindow)),
         static_cast<float>(client.right), static_cast<float>(client.bottom)));
     layout.scale = std::min({layout.scale, client.right / 500.0f, client.bottom / 250.0f});
     const auto status = RuntimeStatus::Snapshot();
-    // Only display authorization includes the controller host; writes still require the game.
     layout.available = status.coreState == "running" && DrawItemBase::IsMarkerDisplayContext(gameWindow);
-    // Which switch owns this frame's bar comes from the caller - the same flag that sized the window -
-    // rather than from the state the bar is describing. The two detectors disagree around transitions,
-    // and a bar that a switch asked for but the window cannot reach is invisible: the player would see
-    // a switch that does nothing.
     layout.visible = layout.available && (bigMap ? status.mapStatusBarEnabled : status.statusBarEnabled);
     if (!layout.available) return;
     const auto s = layout.scale;
@@ -73,44 +87,47 @@ void RuntimeStatusBar::Prepare(HWND gameWindow, bool bigMap) {
     else if (status.gameState == "gameplay") layout.second += " · " + std::to_string(status.minimapMarkers) + DisplayLanguage::Choose(" 个标记", " markers");
     if (status.frameMilliseconds > 0) layout.second += " · " + std::to_string(status.frameMilliseconds) + " ms";
     if (status.localization == "stale") layout.second += DisplayLanguage::Choose(" · 定位暂留", " · Last position");
-    if (status.localization == "faulted") layout.color = IM_COL32(245, 118, 123, 255);
+    if (status.localization == "faulted") layout.color = kStatusErr;
     else if (status.localization == "recovering" || status.localization == "stale" || status.localization == "mapLocating")
-        layout.color = IM_COL32(233, 191, 113, 255);
-    // Something the player can do about the state being shown.  It is the only line the bar
-    // carries that is an instruction rather than a reading, so it is drawn last and in the
-    // attention colour: a frozen marker with no explanation reads as a broken tool.
+        layout.color = kStatusWarn;
     if (!status.hint.empty()) {
         layout.second += " · " + status.hint;
-        layout.color = IM_COL32(233, 191, 113, 255);
+        layout.color = kStatusWarn;
     }
     const auto returning = RouteGamepadBridge::Shared().ReturnDisplay(gameWindow, DrawItemBase::MarkerProfile());
     if (returning.visible) {
-        layout.first = returning.failed ? DisplayLanguage::Choose("IMao  ·  未能返回游戏", "IMao  ·  Could not return") : DisplayLanguage::Choose("IMao  ·  正在返回游戏", "IMao  ·  Returning to game");
+        layout.first = returning.failed ? DisplayLanguage::Choose("IMao  ·  未能返回游戏", "IMao  ·  Could not return")
+            : DisplayLanguage::Choose("IMao  ·  正在返回游戏", "IMao  ·  Returning to game");
         layout.second = returning.Message();
-        layout.color = IM_COL32(233, 191, 113, 255);
+        layout.color = kStatusWarn;
     }
-    layout.secondLineHeight = UiFont()->CalcTextSizeA(14 * s, FLT_MAX, width - 32 * s, layout.second.c_str()).y;
+    // 测量与绘制统一采用同一折行宽度，避免临界文案多算一行造成底边下移。
+    const float wrapWidth = std::max(1.0f, width - 32.0f * s);
+    layout.secondLineHeight = UiFont()->CalcTextSizeA(14 * s, FLT_MAX, wrapWidth, layout.second.c_str()).y;
+    // 严格保留原有顶部居中坐标，确保玩家开关大地图时状态栏不产生位置跳动。
     const float top = 18 * s;
     layout.bounds = {(client.right - width) / 2, top, (client.right + width) / 2, top + 43 * s + layout.secondLineHeight};
 }
 
 void RuntimeStatusBar::Draw(HWND) {
     if (!layout.visible) return;
-    const auto& box = layout.bounds; const float s = layout.scale;
+    const auto& box = layout.bounds;
+    const float s = layout.scale;
+    const float radius = 4.0f * s;
     auto* draw = ImGui::GetForegroundDrawList();
-    draw->AddRectFilled(ImVec2(box.left, box.top + 3 * s), ImVec2(box.right, box.bottom + 3 * s), IM_COL32(0, 0, 0, 70), 12 * s);
-    draw->AddRectFilled(ImVec2(box.left, box.top), ImVec2(box.right, box.bottom), IM_COL32(16, 21, 29, 242), 12 * s);
-    draw->AddRect(ImVec2(box.left, box.top), ImVec2(box.right, box.bottom), IM_COL32(61, 80, 98, 200), 12 * s);
-    draw->AddCircleFilled(ImVec2(box.left + 18 * s, box.top + 22 * s), 3 * s, layout.color);
-    draw->AddText(UiFont(), 17 * s, ImVec2(box.left + 30 * s, box.top + 11 * s), IM_COL32(233, 242, 248, 255), layout.first.c_str());
-    draw->AddText(UiFont(), 14 * s, ImVec2(box.left + 16 * s, box.top + 35 * s), IM_COL32(160, 178, 195, 255),
+    // 黑曜石 4px 微倒角遥测条 + 左侧 3px 状态色标 + 菱形刻度 ◆
+    draw->AddRectFilled(ImVec2(box.left, box.top + 3 * s), ImVec2(box.right, box.bottom + 3 * s), IM_COL32(0, 0, 0, 88), radius);
+    draw->AddRectFilled(ImVec2(box.left, box.top), ImVec2(box.right, box.bottom), kBgObsidian, radius);
+    draw->AddRect(ImVec2(box.left, box.top), ImVec2(box.right, box.bottom), kBorderOuter, radius, 0, 1.0f);
+    draw->AddRectFilled(ImVec2(box.left + 1.0f, box.top + 3 * s), ImVec2(box.left + 4.0f * s, box.bottom - 3 * s), layout.color, 1.0f);
+    DrawDiamond(draw, ImVec2(box.left + 17 * s, box.top + 20 * s), 3.6f * s, layout.color);
+    draw->AddText(UiFont(), 17 * s, ImVec2(box.left + 28 * s, box.top + 10 * s), kInkPrimary, layout.first.c_str());
+    draw->AddText(UiFont(), 14 * s, ImVec2(box.left + 17 * s, box.top + 34 * s), kInkSecondary,
         layout.second.c_str(), nullptr, box.Width() - 32 * s);
 }
 
 RECT RuntimeStatusBar::ReservedBounds() {
     RECT rect{};
-    // Zero while the status cannot be shown at all: a window never grows to hold a bar that this frame
-    // has no status to fill.
     if (!layout.available) return rect;
     rect.left = static_cast<LONG>(layout.bounds.left);
     rect.top = static_cast<LONG>(layout.bounds.top);
@@ -120,17 +137,15 @@ RECT RuntimeStatusBar::ReservedBounds() {
 }
 
 bool RuntimeStatusBar::DrawCompact(float centerX, float centerY, float radius) {
-    // The ball is its own setting, so it is drawn whenever there is a status to report - not only when
-    // the bar is enabled.
     if (!layout.available || radius <= 0.0f) return false;
     auto* draw = ImGui::GetForegroundDrawList();
     const ImVec2 center(centerX, centerY);
-    const float thickness = radius * 0.14f > 1.0f ? radius * 0.14f : 1.0f;
-    // A dark disc under the colour keeps the state readable over bright terrain. The colour is the one
-    // the full bar would have used, so the two forms of the same status can never disagree.
-    draw->AddCircleFilled(ImVec2(center.x, center.y + radius * 0.14f), radius, IM_COL32(0, 0, 0, 90));
-    draw->AddCircleFilled(center, radius, IM_COL32(16, 21, 29, 235));
-    draw->AddCircleFilled(center, radius * 0.6f, layout.color);
-    draw->AddCircle(center, radius, IM_COL32(61, 80, 98, 210), 0, thickness);
+    const float thickness = std::max(1.0f, radius * 0.11f);
+    // 黑曜石双环表盘：外环细银边 + 黑曜石盘体 + 内凹微环 + 居中状态菱形微芯
+    draw->AddCircleFilled(ImVec2(center.x, center.y + radius * 0.12f), radius, IM_COL32(0, 0, 0, 96));
+    draw->AddCircleFilled(center, radius, kBgObsidian);
+    draw->AddCircleFilled(center, radius * 0.72f, kBgInnerDial);
+    DrawDiamond(draw, center, radius * 0.44f, layout.color);
+    draw->AddCircle(center, radius, kBorderOuter, 0, thickness);
     return true;
 }

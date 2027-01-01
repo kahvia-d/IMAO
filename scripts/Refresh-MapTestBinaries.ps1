@@ -12,10 +12,8 @@
 # This script copies only binaries, and only the ones that actually differ, so `Assets/` - including
 # the deliberately absent Assets/Updates/baseline-files.json of the no-base test tree - is left as it
 # is. Model/runtime payloads are materialized and hash-checked so diagnostic-directory cleanup
-# cannot disable OCR. Another exception is the layered-floor sidecar data (`<region>/layered-floors/`), which is
-# synced from the shared tree below: that data is edited in the repo while the run root holds a COPY,
-# so without the sync a pack fix lands in Assets and the tree under test keeps the broken version -
-# which is what happened to 隐海试验场's coordinate transform on 2026-09-26.
+# cannot disable OCR. Layer files listed in the test snapshot must match its
+# inventory. Other layer data is synced from the shared tree as before.
 #
 #   pwsh -File scripts\Refresh-MapTestBinaries.ps1              # copy, then report
 #   pwsh -File scripts\Refresh-MapTestBinaries.ps1 -DryRun      # report only
@@ -44,6 +42,7 @@ if (-not $BinaryRoot) { $BinaryRoot = Join-Path $SourceRoot 'x64/Release' }
 $BinaryRoot = [IO.Path]::GetFullPath($BinaryRoot)
 $packsRoot = Join-Path $RunRoot 'Assets/FeaturesDatas/KuroTilePacks'
 if (-not $LayerSourceRoot) { $LayerSourceRoot = $SourceRoot }
+$LayerSourceRoot = [IO.Path]::GetFullPath($LayerSourceRoot)
 $sharedPacksRoot = Join-Path $LayerSourceRoot 'Assets/FeaturesDatas/KuroTilePacks'
 if ($LayerSourceRoot -ne $SourceRoot -and -not (Test-Path -LiteralPath $sharedPacksRoot -PathType Container)) {
     throw "Missing staged layer source: $sharedPacksRoot"
@@ -86,6 +85,14 @@ if ($running.Count -gt 0 -and -not $DryRun) {
     throw ("the test tree is running (pid {0}); close it first, its binaries are locked" -f ($running.Id -join ', '))
 }
 
+. (Join-Path $PSScriptRoot 'MapTestRuntime.ps1')
+$runSnapshotPath = Join-Path $RunRoot 'Assets/Updates/bundled-snapshot.json'
+$layerPlan = Get-MapTestLayerPlan $runSnapshotPath $packsRoot $sharedPacksRoot
+if ($layerPlan.Count) {
+    $repairCount = @($layerPlan.Values | Where-Object { $_ -eq 'Repair' }).Count
+    Write-Host "Bundled layer inventory: checked=$($layerPlan.Count) keep=$($layerPlan.Count - $repairCount) repair=$repairCount"
+}
+
 # Only trees already configured for dense map confirmation carry MapTiles.
 . (Join-Path $PSScriptRoot 'MapTestWorldTiles.ps1')
 Sync-MapTestWorldTiles -SourceRoot $SourceRoot -RunRoot $RunRoot -DryRun:$DryRun
@@ -99,7 +106,6 @@ Sync-MapTestModels -ModelsRoot $modelSource -RunRoot $RunRoot -DryRun:$DryRun
 # 同步顶层程序二进制、resources.pri 以及 Styles/Views 下的编译期 XBF 界面二进制与 .kuro-bridge 子目录
 $copied = New-Object System.Collections.ArrayList
 $syncCandidates = New-Object System.Collections.Generic.List[System.IO.FileInfo]
-. (Join-Path $PSScriptRoot 'MapTestRuntime.ps1')
 foreach ($f in @(Get-MapTestProgramEntries -BinaryRoot $binaryRoot)) {
     if (-not $f.PSIsContainer) { $syncCandidates.Add($f) }
 }
@@ -196,21 +202,22 @@ if ($needsVocabulary) {
     }
 }
 
-# The layered-floor sidecars are DATA, not build output: they are edited in the shared Assets tree and
-# the run root holds a copy of it, so a file newer there means the tree under test is stale. Only the
-# regions already present in the run root are touched, and only under layered-floors/ - nothing here
-# can install a pack, and a region the run root deliberately does not have stays absent.
+# Only unlisted layer files use the original timestamp policy. The shared tree
+# can legitimately carry a different version of the same region's floor index.
 $synced = New-Object System.Collections.ArrayList
 foreach ($region in @(Get-ChildItem -LiteralPath $packsRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
     $sharedRegion = Join-Path $sharedPacksRoot $region.Name
-    if (-not (Test-Path -LiteralPath $sharedRegion)) { continue }
-    foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $sharedRegion 'layered-floors') -Recurse -File -ErrorAction SilentlyContinue)) {
+    $layerFolder = Join-Path $sharedRegion 'layered-floors'
+    if (-not (Test-Path -LiteralPath $layerFolder -PathType Container)) { continue }
+    foreach ($file in @(Get-ChildItem -LiteralPath $layerFolder -Recurse -File -ErrorAction Stop)) {
         $relative = $file.FullName.Substring($sharedRegion.Length).TrimStart('\', '/')
+        $action = $layerPlan[$region.Name + '/' + $relative.Replace('\','/')]
+        if ($action -eq 'Keep') { continue }
         $destination = Join-Path $region.FullName $relative
         $previousLength = 0
         if (Test-Path -LiteralPath $destination) {
             $existing = Get-Item -LiteralPath $destination -Force
-            if ($file.LastWriteTimeUtc -le $existing.LastWriteTimeUtc -and $file.Length -eq $existing.Length) { continue }
+            if ($action -ne 'Repair' -and $file.LastWriteTimeUtc -le $existing.LastWriteTimeUtc -and $file.Length -eq $existing.Length) { continue }
             $previousLength = $existing.Length
         }
         $parent = Split-Path -Parent $destination
@@ -223,7 +230,11 @@ foreach ($region in @(Get-ChildItem -LiteralPath $packsRoot -Directory -ErrorAct
             })
     }
 }
-if ($synced.Count -eq 0) { Write-Host 'Layered-floor sidecar data already matches the shared Assets tree.' }
+if (!$DryRun -and $layerPlan.Count) {
+    # Verify the installed files independently, with no fallback to the source.
+    Get-MapTestLayerPlan $runSnapshotPath $packsRoot $packsRoot | Out-Null
+}
+if ($synced.Count -eq 0) { Write-Host 'No layered-floor sidecar changes required.' }
 else {
     Write-Host ('{0} layered-floor data file(s) from the shared Assets tree:' -f $(if ($DryRun) { 'would sync' } else { 'synced' }), $synced.Count)
     $synced | Format-Table -AutoSize
@@ -308,7 +319,6 @@ else {
 # 2026-09-30: a staging run rewrote the shared Assets/Updates/bundled-snapshot.json through the
 # junction out/map-test/Assets/Updates, 梦枢天罗's pack fell out of the snapshot, and the client
 # localized nothing at all while looking perfectly healthy.
-$runSnapshotPath = Join-Path $RunRoot 'Assets/Updates/bundled-snapshot.json'
 $snapshotTileDirs = @()
 if (Test-Path -LiteralPath $runSnapshotPath) {
     $snapshot = Get-Content -LiteralPath $runSnapshotPath -Raw -Encoding UTF8 | ConvertFrom-Json

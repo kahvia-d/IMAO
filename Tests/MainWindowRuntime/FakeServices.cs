@@ -135,6 +135,7 @@ namespace IMao_WinUI.Services
         { MarkerCommands.Add((operation,arguments)); return Task.FromResult(EmptyJson()); }
         public Task<System.Text.Json.JsonElement> ExecuteConnectedMarkerAsync(string operation, object? arguments = null, CancellationToken cancellationToken = default) =>
             ExecuteMarkerAsync(operation, arguments, cancellationToken);
+        internal Task SendGuideCommandAsync(string command, Dictionary<string, object?>? fields = null, CancellationToken ct = default) => Task.CompletedTask;
         public Task<System.Text.Json.JsonElement> ImportLegacyPointsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(System.Text.Json.JsonSerializer.SerializeToElement(new { imported = 0, alreadyCompleted = 0, skipped = 0 }));
         private static System.Text.Json.JsonElement EmptyJson() => System.Text.Json.JsonSerializer.SerializeToElement(new { });

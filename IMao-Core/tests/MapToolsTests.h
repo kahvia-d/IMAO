@@ -36,6 +36,11 @@ template<class Expect> void TestMapTools(Expect expect) {
     bridge.SetDrawing(state.sessionId, true);
     state = bridge.Update(state.sessionId, "filter", "pan", 2, bounds, true, 0);
     expect(state.phase == "panel" && !state.drawing && bridge.Drain(state.sessionId).empty(), "filter page clears held draw and old snapshots");
+    // 验证黑曜石新增 nav / hand 页面在 IPC 协议中有效，且严格维持非 route 页禁止启用画布选点工具。
+    state = bridge.Update(state.sessionId, "nav", "box", 2, bounds, true, 0);
+    expect(state.page == "nav" && state.phase == "panel" && state.canvasTool == "pan", "nav page accepted and keeps canvas disarmed");
+    state = bridge.Update(state.sessionId, "hand", "lasso", 2, bounds, true, 0);
+    expect(state.page == "hand" && state.phase == "panel" && state.canvasTool == "pan", "hand page accepted and keeps canvas disarmed");
     state = bridge.Update(state.sessionId, "route", "lasso", 3, bounds, true, 0);
     bridge.PublishFrame(true, now); bridge.Validate(context, observed, now);
     bridge.SetDrawing(state.sessionId, true);
@@ -112,6 +117,39 @@ template<class Expect> void TestMapTools(Expect expect) {
         WS_POPUP, 80, 40, 2560, 1440, nullptr, nullptr, instance, nullptr);
     expect(fakeGame != nullptr, "geometry fixture game created");
     if (fakeGame) {
+        // Same size and bottom anchor as the 2560 x 1440 repro, on a secondary monitor.
+        HWND tools = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"IMao clipped tools",
+            WS_POPUP, -1947, 475, 1333, 933, nullptr, nullptr, instance, nullptr);
+        RECT host{};
+        expect(tools && GetWindowRect(tools, &host), "create real hidden tools host");
+        if (tools) {
+            auto clip = [&](HRGN region) {
+                const bool applied = region && SetWindowRgn(tools, region, FALSE) != 0;
+                if (region && !applied) DeleteObject(region);
+                expect(applied, "set tool window region");
+            };
+            const RECT home{host.left+267,host.top+633,host.left+1067,host.top+933};
+            const RECT filter{host.left,host.top+240,host.left+1333,host.top+933};
+            RECT visible{};
+            clip(CreateRectRgn(0,0,0,0));
+            expect(!OverlayWindowBounds::ToolPanel(tools,home,visible), "concealed tools cannot occlude markers");
+            clip(CreateRectRgn(267,633,1067,933));
+            expect(OverlayWindowBounds::ToolPanel(tools,home,visible) && EqualRect(&visible,&home) &&
+                !PtInRect(&visible,{host.left+600,host.top+390}) && !PtInRect(&visible,{host.left+50,host.top+750}) &&
+                PtInRect(&visible,{host.left+600,host.top+750}), "home hides only markers inside the small bottom panel");
+            expect(OverlayWindowBounds::ToolPanel(tools,filter,visible) && EqualRect(&visible,&home),
+                "a stale filter report cannot hide markers after returning home");
+            clip(CreateRectRgn(0,240,1333,933));
+            expect(OverlayWindowBounds::ToolPanel(tools,home,visible) && EqualRect(&visible,&filter),
+                "filter expands the exclusion to its real size before the next bounds message");
+            clip(CreateRoundRectRgn(638,877,695,934,56,56));
+            expect(OverlayWindowBounds::ToolPanel(tools,home,visible) && visible.left==host.left+638 &&
+                visible.top==host.top+877 && visible.bottom==host.bottom,
+                "animated clip is converted to physical screen coordinates and clamped to the host");
+            expect(SetWindowRgn(tools,nullptr,FALSE) && OverlayWindowBounds::ToolPanel(tools,host,visible) &&
+                EqualRect(&visible,&host), "an ordinary unshaped window still masks the entire panel");
+            DestroyWindow(tools);
+        }
         for (int restart = 0; restart < 5; ++restart) {
             HWND overlay = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"IMao geometry test overlay",
                 WS_POPUP, 100, 100, 1280, 800, nullptr, nullptr, instance, nullptr);

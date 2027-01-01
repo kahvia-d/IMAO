@@ -10,6 +10,9 @@
 // elapsed time, render cadence and localization coordinates never enter the fit.
 class ScreenMotionTracker {
 public:
+    // -1 denotes a check that was never reached in the last anchor attempt.
+    struct AnchorCounts { int pixels = -1, corners = -1, patches = -1; };
+    const AnchorCounts& LastAnchorCounts() const { return anchorCounts_; }
     void Reset();
     bool Anchor(const cv::Mat& image, bool minimap);
     bool Track(const cv::Mat& image, OverlayScreenTransform& imageTransform);
@@ -31,8 +34,9 @@ private:
     };
     struct Feature { std::array<Patch, kLevels> patch; };
 
-    bool Prepare(const cv::Mat& image, cv::Mat& gray, cv::Mat& mask, bool stored = false) const;
-    bool SetReference(const cv::Mat& gray, const cv::Mat& mask);
+    AnchorCounts anchorCounts_{};
+    bool Prepare(const cv::Mat& image, cv::Mat& gray, cv::Mat& mask, bool stored = false, AnchorCounts* counts = nullptr) const;
+    bool SetReference(const cv::Mat& gray, const cv::Mat& mask, AnchorCounts* counts = nullptr);
     static Patch MakePatch(const cv::Mat& image, const cv::Mat& gx, const cv::Mat& gy, const cv::Point2f& point);
     bool Align(const Feature& feature, const std::array<cv::Mat, kLevels>& current,
         double scale, const cv::Point2f& offset, cv::Point2f& target, bool coarse) const;

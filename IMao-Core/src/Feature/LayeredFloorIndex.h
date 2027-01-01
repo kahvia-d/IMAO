@@ -96,9 +96,8 @@ struct FloorEntry {
     /// The base plate is the same picture for every floor that shares a tile, and for a floor that
     /// owns its tile outright it is the surface's own art - so a descriptor taken from it can
     /// neither separate two co-located floors nor rule a floor out. Only the flags set here are
-    /// evidence about WHICH floor a frame belongs to. See Docs/LayeredMapFalsePositive_Hukou_20260926.md
-    /// for the field case that made this necessary: a frame captured on the surface above 寒雾深坑
-    /// reached 71% of that floor's descriptors, because they were the surface's own features.
+    /// evidence about WHICH floor a frame belongs to. See
+    /// Docs/architecture/LayeredMapOpenness_20260927.md for the overlapping surface case.
     ///
     /// Empty on an index built before this grid existed, and that is read as "every descriptor is
     /// the layer's own" - an old pack keeps exactly the behaviour it had, and the fix engages when
@@ -180,15 +179,9 @@ struct Classification {
     /// True when the floor the TOTAL vote named got its matches from art that floor draws itself,
     /// rather than from the surface base plate every co-located floor shares.
     ///
-    /// An absolute count cannot do this job. On a real 眠龙庭·上层 frame the correct floor scores 2-5
-    /// own matches, and a frame captured on the surface above 寒雾深坑 scores 0-5 for the floor it
-    /// names - the counts overlap. What does not overlap is their composition: out in the open the
-    /// winner's matches are almost all base plate (own/total 0.00-0.14), inside a cave they are the
-    /// floor's own drawing (0.24-0.90). The fraction is also scale-free, which matters because
-    /// 眠龙庭's minimap yields ~54 keypoints where others yield 200+.
-    ///
-    /// Measured 2026-09-26 on 702 synthetic surface positions inside a footprint and on the real
-    /// frames of two player sessions; see Docs/LayeredMapFalsePositive_Hukou_20260926.md section 10.
+    /// A raw count of own matches can overlap between a surface frame and a cave frame.
+    /// Compare the share of own art, since the number of detected features varies by scene.
+    /// See Docs/architecture/LayeredMapFeaturePackPlan.md for the input masks.
     bool ownDominant = false;
     /// `votes` ordered by `ownMatches` instead of `matches`, for callers that need the identity
     /// ranking (the equivalence group is built from this one). Empty when `votes` is empty.

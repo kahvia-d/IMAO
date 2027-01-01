@@ -27,7 +27,7 @@ namespace IMao_WinUI.Helpers;
 /// 的高度（TextBlock 不因为 Text="" 就变成 0 高），于是有类型的行里会多出一条空白行——游戏内那张
 /// 列表没有这个问题，正是因为它改成按需添加子元素（2026-10-01 玩家截图指出，实测 44px → 22px）。
 ///
-/// 两件事必须照 <see cref="IMao_WinUI.Views.MapToolsWindow"/> 的做法来：
+/// 两件事必须照 <see cref="IMao_WinUI.Services.GameToolsWindow"/> 的做法来：
 /// <list type="number">
 /// <item>按**路径**缓存。同一个类型在几十行里反复出现，每行都读一次盘会把列表拖慢。</item>
 /// <item>字节在这里读进来，**不交给图片自己去开文件**：这个程序以无包身份运行，图片加载器拿不到

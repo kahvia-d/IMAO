@@ -19,13 +19,16 @@ struct CapturedFrame {
 };
 
 // Session-only evidence for the already projected, north-up minimap layout.
-// Its clock belongs to an accepted readout, never to a newer screenshot.
-struct MinimapReadoutProjection {
+// Its clock belongs to an accepted fix, never to a newer screenshot.
+struct MinimapCoordinateProof {
     bool active = false;
     int scene = 0;
     std::uint64_t generation = 0, fixFrameId = 0;
     std::chrono::steady_clock::time_point capturedAt{};
     double terrainScale = 0.0;
+    // For a visual fix, the independent observation that supplied its map origin.
+    std::uint64_t referenceFrame = 0;
+    std::chrono::steady_clock::time_point referenceAt{};
 };
 
 struct OverlayFrame {
@@ -44,7 +47,8 @@ struct OverlayFrame {
     ItemMarkerFrame mapMarkers, minimapMarkers;
     std::vector<RouteDatas> mapRoutes, minimapRoutes;
     std::vector<FreeRouteMarker> minimapFreeMarkers;
-    MinimapReadoutProjection minimapReadout;
+    MinimapCoordinateProof minimapReadout;
+    MinimapCoordinateProof minimapVisual;
     // Empty for legacy full-size pixels; otherwise motionImage is tracking-size color.
     cv::Size motionSourceSize{};
     std::uint64_t positionFrameId = 0;

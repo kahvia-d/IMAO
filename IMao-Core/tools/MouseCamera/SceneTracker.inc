@@ -494,6 +494,7 @@ struct SceneTracker::Impl {
     Scene::Motion motion;
     SceneStats stats;
     HeadingTracker compass;
+    double lastSweep{};
     Time lastAttempt{};
     Time headingAt{};
     Time quietSince{};
@@ -626,6 +627,7 @@ void SceneTracker::Clear() {
     p.optics = {};
     p.filter = {};
     p.compass = {};
+    p.lastSweep = 0.;
     p.lastAttempt = {};
     p.headingAt = {};
     p.quietSince = {};
@@ -662,6 +664,7 @@ PanResult SceneTracker::Push(const cv::Mat& panel, const cv::Mat& wide, Time at,
         Clear();
         w.fixes.add(at, player, measured);
     }
+    const auto previousAt = w.last;
     w.last = at;
     Measurement m{};
     m.at = at;
@@ -753,6 +756,12 @@ PanResult SceneTracker::Push(const cv::Mat& panel, const cv::Mat& wide, Time at,
 
     PanResult r{};
     r.bearing = bearing;
+    if (r.bearing.at == at) {
+        r.bearing.ObserveFlow(previousAt, m.raw.turn, m.raw.count, m.raw.spread);
+        r.bearing.ObserveTilt(previousAt, m.raw.tilt, m.raw.count, m.raw.spread);
+        r.bearing.ObserveSweep(previousAt, m.raw.turn, m.raw.count, m.raw.spread, p.lastSweep);
+    }
+    p.lastSweep = AnchorHeading::Motion(previousAt, at, m.raw.turn, m.raw.count, m.raw.spread);
     r.view = p.filter.step(m, p.motion, p.stats, r.source);
     p.stats.key = m.key;
     p.stats.tilt = m.raw.tilt;

@@ -2,6 +2,7 @@
 #include "DrawItemBase.h"
 #include "../../Runtime/OverlayMotion.h"
 #include "../../Runtime/FrameState.h"
+#include "../../Runtime/LayeredMapState.h"
 
 class DrawMarkerInteraction {
 public:
@@ -23,7 +24,7 @@ public:
     /// map. It defaults on: the badge is the "this one is not on the surface" hint that the
     /// official map shows. Callers suppress it once the player is standing in that layer,
     /// where the marker is no longer a hint.
-    static void DrawIcon(const ItemDatas& item, ImVec2 position, float radius, bool highlighted,
+    static void DrawIcon(const ItemDatas& item, LayeredMap::MarkerRole layeredRole, ImVec2 position, float radius, bool highlighted,
         bool completed, std::size_t count = 1, bool layeredBadge = true, bool current = false);
     /// Installs or removes the system mouse hook according to whether the map is interactive.
     static void SyncMouseHook();

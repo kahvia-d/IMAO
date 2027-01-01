@@ -2,13 +2,9 @@
 #
 # Why this exists
 # ---------------
-# A layered map is either a place the player walks into from the surface, or a place the surface
-# map is not. Until 2026-09-27 the runtime assumed the second for every layered map, so standing on
-# any floor hid every marker that carries no floor of its own - which is correct inside a cave and
-# wrong in 星炬学院, an above-ground building whose 广场区 IS the surface: a player reported that
-# 终声残卷 never showed there while he was in the academy. See
-# Docs/research/ZscjLayerAttribute_20260927.md for the evidence, and Docs/architecture/LayeredMapOpenness_20260927.md for
-# the rule the two kinds now follow.
+# In an open building such as 星炬学院, a marker without a floor can still be on the
+# accessible surface. Enclosed areas use different visibility and completion rules.
+# See Docs/architecture/LayeredMapOpenness_20260927.md for both cases.
 #
 #   开放分层地图 (open):   本身不封闭、没有限定的出入口、地表本身也算一层。星炬学院是今天全游戏唯一一个。
 #   封闭分层地图 (enclosed): 洞穴 / 地下 / 建筑内部，地表不算一层，出入口有限或者只有一个。

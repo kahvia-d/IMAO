@@ -53,11 +53,25 @@ public static class GamepadWindowVisibility
         int exposed = 0, samples = 0;
         IntPtr covering = IntPtr.Zero;
         int width = client.Right - client.Left, height = client.Bottom - client.Top;
-        if (width > 0 && height > 0)
+        // A tool panel can expose a bottom-centred subregion of its fixed-size host.
+        // Probe only that area, still checking the real foreground owner at every sample.
+        var sample = new NativeRect { Left = origin.X, Top = origin.Y, Right = origin.X + width, Bottom = origin.Y + height };
+        int region = GetWindowRgnBox(window, out var clip);
+        if (region != 0) // ERROR means no custom region on a normal rectangular window.
+        {
+            sample.Left = Math.Max(sample.Left, bounds.Left + clip.Left);
+            sample.Top = Math.Max(sample.Top, bounds.Top + clip.Top);
+            sample.Right = Math.Min(sample.Right, bounds.Left + clip.Right);
+            sample.Bottom = Math.Min(sample.Bottom, bounds.Top + clip.Bottom);
+        }
+        if (region != 1 && sample.Right > sample.Left && sample.Bottom > sample.Top) // NULLREGION is fully concealed.
         {
             foreach (var offset in new[] { (0.5, 0.5), (0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75) })
             {
-                var point = new NativePoint { X = origin.X + (int)(width * offset.Item1), Y = origin.Y + (int)(height * offset.Item2) };
+                var point = new NativePoint {
+                    X = sample.Left + (int)((sample.Right - sample.Left) * offset.Item1),
+                    Y = sample.Top + (int)((sample.Bottom - sample.Top) * offset.Item2)
+                };
                 samples++;
                 if (!hasMonitor || point.X < monitor.Work.Left || point.X >= monitor.Work.Right ||
                     point.Y < monitor.Work.Top || point.Y >= monitor.Work.Bottom) continue;
@@ -83,6 +97,7 @@ public static class GamepadWindowVisibility
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern int GetWindowRgnBox(IntPtr window, out NativeRect rect);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetWindowRect(IntPtr window, out NativeRect rectangle);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetClientRect(IntPtr window, out NativeRect rectangle);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool ClientToScreen(IntPtr window, ref NativePoint point);
