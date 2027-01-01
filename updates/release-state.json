@@ -13,7 +13,10 @@
     "buildRunId": 53186155990,
     "releaseId": null,
     "previousChannelSequence": 64,
-    "sequence": 65
+    "sequence": 65,
+    "requestId": "3a539eb4e3fc99ea3dd0926e39a87ea1541e0f0e740508942424258aa8cde3d0",
+    "requestArtifactId": 18422070202,
+    "requestArtifactDigest": "3d40f5433dc5992e03a69dae706702278a04f754c4adbb08f3e189a9bc863aaf"
   },
   "completed": [
     {
