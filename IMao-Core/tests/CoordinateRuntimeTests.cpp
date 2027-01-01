@@ -2,6 +2,7 @@
 #include "Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.h"
 #include "Coordinate/IdentifyWorldCoordinates/CtcCoordinateRecognizer.h"
 #include "Coordinate/IdentifyWorldCoordinates/CtcLineDecoder.h"
+#include "Coordinate/IdentifyWorldCoordinates/CtcPrefixCheck.h"
 #include "Runtime/CapturePixels.h"
 #include "Runtime/RuntimeStatus.h"
 #ifdef IMAO_SPATIAL_PREVIEW
@@ -167,12 +168,62 @@ static void CheckCtcSpacing() {
     const auto repeated = runs.Finish();
     if (repeated.text != "11" || repeated.minProb != .95 || !repeated.spacingValid)
         throw std::runtime_error("greedy CTC run collapse or peak position changed");
+
+    const auto player = read("-1254,1816,227",{5,9,14,18,22,24,27,32,36,40,43,47,64,67});
+    if (player.spacingValid || player.text.substr(0,player.prefix.length) != "-1254,1816,2" ||
+        player.prefix.gap != 17 || player.prefix.threshold != 13 || player.prefix.minProb != .98)
+        throw std::runtime_error("date fragments tainted the coordinate prefix");
+    const auto video = read("2987,1241,202701",{7,11,16,19,22,25,30,34,38,40,44,58,62,65,73,76});
+    if (video.text.substr(0,video.prefix.length) != "2987,1241,2" || video.prefix.threshold != 12)
+        throw std::runtime_error("digit pitch must be measured within X and Y");
+    if (!read("2987,1241,27",{7,11,16,19,22,25,30,34,38,40,44,56}).prefix.length ||
+        read("-1254,1816,27",{5,9,14,18,22,24,27,32,36,40,43,47,59}).prefix.length ||
+        read("12,34,57",{7,11,14,17,21,24,28,44}).prefix.length ||
+        read("2987,1241,27",{9,11,16,19,22,25,30,34,38,40,44,58}).prefix.length ||
+        read("2987,1241,27",{7,11,17,19,22,25,30,34,38,40,44,58}).prefix.length ||
+        read("2987,1241,27",{7,11,16,19,22,25,30,34,38,40,42,56}).prefix.length ||
+        read("2987,1241,7",{7,11,16,19,22,25,30,34,38,40,55}).prefix.length ||
+        shortLine.prefix.length)
+        throw std::runtime_error("unsafe or redundant adaptive split");
+}
+
+static void CheckRecoveredPrefix() {
+    CoordinateCtc::PrefixCheck check;
+    const std::string text = "2987,1241,2";
+    cv::Mat strip(33,330,CV_8UC3,cv::Scalar::all(127));
+    const auto putDigit = [&](int center) {
+        cv::Mat digit;
+        CoordinateCtc::DigitTemplates()[8].convertTo(digit,CV_8U,40.,127.);
+        cv::Mat bgr;
+        cv::cvtColor(digit,bgr,cv::COLOR_GRAY2BGR);
+        bgr.copyTo(strip(cv::Rect(center-8,3,16,23)));
+    };
+    if (check.Verify(strip,text,.98).heightTrusted)
+        throw std::runtime_error("blank pixels confirmed a recovered height");
+    putDigit(220); // date starts here for this line, regardless of its first digit
+    if (!check.Verify(strip,text,.98).heightTrusted || check.Verify(strip,text,.89).heightTrusted ||
+        check.Verify(strip.colRange(0,220),text,.98).heightTrusted)
+        throw std::runtime_error("date evidence, confidence or image extent was ignored");
+    putDigit(200); // another coordinate digit would make this height incomplete
+    const auto truncated = check.Verify(strip,text,.98);
+    if (truncated.heightTrusted || truncated.signConflict)
+        throw std::runtime_error("a truncated height was accepted");
+    // A minus in place of the X/Y separator can fool the cloud recognizer
+    // into returning a plausible position in the opposite hemisphere.
+    cv::rectangle(strip,cv::Rect(90,16,10,2),cv::Scalar::all(230),cv::FILLED);
+    if (!check.Verify(strip,text,.98).signConflict || !check.Verify(strip,text,.78).signConflict)
+        throw std::runtime_error("minus at the first comma allowed a recovered position");
+    strip.setTo(cv::Scalar::all(127));
+    cv::rectangle(strip,cv::Rect(99,16,10,2),cv::Scalar::all(230),cv::FILLED);
+    if (check.Verify(strip,"2987,-1241,2",.98).signConflict)
+        throw std::runtime_error("a sign after the comma blocked a negative Y");
 }
 
 int main(int argc,char**argv) {
     auto require=[](bool b){if(!b)throw std::runtime_error("coordinate runtime invariant failed");};
     try {
         CheckCtcSpacing();
+        CheckRecoveredPrefix();
         CheckPackedCoordinatePixels();
         const bool fullFrame = argc == 4 && std::string_view(argv[3]) == "--snapshot";
         if(argc!=3 && !fullFrame)throw std::runtime_error("Usage: model-directory image.png [--snapshot]");
