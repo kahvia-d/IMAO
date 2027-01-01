@@ -8,7 +8,7 @@
     "version": "2027.1.2.1",
     "artifactId": 18421890034,
     "id": "c5cfafebc2dd4fdb97c726e96cd296a9",
-    "status": "awaiting-signature",
+    "status": "publishing",
     "sourceCommit": "509d8d4920029810bdccc510a9062520bd7dc4ad",
     "buildRunId": 53186155990,
     "releaseId": null,
@@ -16,7 +16,9 @@
     "sequence": 65,
     "requestId": "3a539eb4e3fc99ea3dd0926e39a87ea1541e0f0e740508942424258aa8cde3d0",
     "requestArtifactId": 18422070202,
-    "requestArtifactDigest": "3d40f5433dc5992e03a69dae706702278a04f754c4adbb08f3e189a9bc863aaf"
+    "requestArtifactDigest": "3d40f5433dc5992e03a69dae706702278a04f754c4adbb08f3e189a9bc863aaf",
+    "responseSha256": "38b4dc4e438a7f781db2f5f078baf03e5f9969aa04604314d2fef60b89262ca7",
+    "response": "{\r\n  \"formatVersion\": 1,\r\n  \"requestId\": \"3a539eb4e3fc99ea3dd0926e39a87ea1541e0f0e740508942424258aa8cde3d0\",\r\n  \"keyId\": \"wwmap-production-2026\",\r\n  \"catalogSha256\": \"f3ff87a9759f316e01e00164f2ee2100732d9091d12b79bf55262ba1f673aaef\",\r\n  \"approvalSha256\": \"cdd8e6f1fac0a43897db5bf1d56747494d31aefcc76d8b14f4817f211a6fe1c9\",\r\n  \"catalogSignature\": \"fjy6WTp7l\\u002BZcW5QDvBGEGN5\\u002BwPjjJcHiROHXYetAuAZp13oxbWQjYniED5n4i3fRPRISpw2DlRg1CMiUhpXi6g==\",\r\n  \"approvalSignature\": \"qXTFLH3afNzuYuGGRsYDUQErA6mj5WgyhxxEXXwQRHmPXsNNxgDWuE1rP21v0gED8Dwp66xxQrXKRfk3ql/wQg==\"\r\n}"
   },
   "completed": [
     {
