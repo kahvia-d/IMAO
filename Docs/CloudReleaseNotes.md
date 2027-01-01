@@ -1,31 +1,45 @@
-# 2026.12.26.1
-
-## 路线导航提示（实验性）
-
-沿路线探索时，游戏画面中的箭头会指向下一个目标。部分点位还会提示目标在上方还是下方，靠近时可显示相差多少米。场景锚点则会直接标出目标在画面中的大致位置。
-
-- 导航提示默认关闭，可在「设置 → 实验性功能 → 导航提示」中开启。关闭时，地图上的路线仍会正常显示。
-- 可选择「仅箭头」「仅锚点」「同时显示」或「混合显示」。「同时显示」会保留箭头，并在可用时显示锚点。「混合显示」优先显示锚点，锚点不可见时切换为箭头。
-- 锚点目前仅支持部分点位。遮挡、快速转动镜头或定位不准时，锚点可能偏移或短暂消失。
-- 本地 PC 客户端和浏览器版云鸣潮均可试用锚点。游戏画面的宽高比需在 16∶10 至 32∶9 之间，高度至少为 540 像素。云鸣潮画面延迟较高时，锚点可能跟不上镜头，可切换至「仅箭头」。
+# 2027.1.2.1
 
 ## 小地图与定位
 
-- 减少了角色静止时小地图图标的轻微抖动，改善了移动时图标更新的流畅度。
-- 修复了画面中的日期数字可能被误读为坐标的问题，减少了漏读负号或数字导致的定位偏差。
+- 修复了跨年后部分玩家的小地图标记反复消失、定位状态频繁变为「正在恢复定位」的问题。
+- 减少了角色移动或转向时小地图标记的闪烁，改善了开启 HDR 时的游戏画面识别。
+
+## 地图点位与导航提示
+
+- 布法罗山脉新增 **178 个点位**。新增 4 个筛选项，分别为怪客悬赏令、“海底谭”、蒺藜海胆和旧战之殇Ⅲ。
+- 实验性路线导航的场景锚点新增对 **501 个点位**的支持，包括 471 个奇藏箱和 25 个怪客悬赏令。移动或转动镜头时，锚点跟随目标更及时。
+- 修正了部分点位的名称和图标，补充了 25 条点位攻略的英文翻译。
+
+## 局内 UI 重构
+
+- 手柄模式是本次重构的重点，菜单布局、选中反馈和按键提示均采用全新设计。
+
+## 分层地图与路线
+
+- 跨楼层导航时，大地图和小地图会保留其他楼层尚未完成的路线点位。框选、套索和批量添加只选取当前楼层的点位。
+- 修复了刷怪采集模式下，角色从目标正上方或正下方经过时，另一楼层的点位可能被误标为已完成的问题。
+- 修复了探索时路线列表刷新可能清空批量选择的问题。
 
 ## English
 
-### Route navigation cues (experimental)
-
-While following a route, an arrow points toward the next target. For some markers, it also shows whether the target is above or below the player and, at close range, the height difference in meters. An anchor marks the target’s approximate position in the scene.
-
-- Navigation cues are off by default. They can be enabled under **Settings → Experiments → Navigation cues**. Map routes remain visible when cues are off.
-- The four modes are **Arrow only**, **Anchor only**, **Show both** and **Hybrid**. **Show both** keeps the arrow visible and adds an anchor when available. **Hybrid** shows the anchor first and switches to the arrow when the anchor is out of view or unavailable.
-- Anchors are available for some markers. They may drift or briefly disappear when the view is obstructed, the camera turns quickly or position tracking is inaccurate.
-- Experimental anchors are available on the PC client and during cloud play in a browser. The game view must be at least 540 pixels tall with an aspect ratio between 16:10 and 32:9. If streaming latency causes anchors to lag behind camera movements, **Arrow only** remains available.
-
 ### Minimap and position tracking
 
-- Reduced slight icon jitter on the minimap while standing still and improved the smoothness of icon movement while traveling.
-- Fixed an issue where digits from an on-screen date could be mistaken for coordinates. Missed minus signs or digits are now less likely to cause positioning errors.
+- Fixed an issue triggered by the change of year that caused position tracking to restart repeatedly and minimap markers to disappear for some players.
+- Reduced minimap marker flicker while moving or turning and improved recognition of the game view with HDR enabled.
+
+### Map markers and navigation cues
+
+- Added **178 markers** in Sierra Buffalo and four new filters for Bounties and Oddities, “Abyssal Horror”, Caltrop Urchin and Scars of the Old War III.
+- Experimental navigation cues now support on-screen anchors for **501 more markers**, including 471 Supply Chests and 25 Bounties and Oddities locations. Anchors follow their targets more closely as the character moves or the camera turns.
+- Corrected names and icons for some markers and added English translations for 25 marker guides.
+
+### In-game UI overhaul
+
+- The redesign focuses on controller play, with new menu layouts, selection highlights and button prompts.
+
+### Multi-floor maps and routes
+
+- During navigation, the world map and minimap keep unfinished route markers on other floors visible. Box selection, lasso selection and bulk add only affect the current floor.
+- Fixed an issue in farming mode where passing directly above or below a target could mark it as complete on another floor.
+- Fixed an issue where refreshing the route list during exploration could clear selections made for a batch action.
