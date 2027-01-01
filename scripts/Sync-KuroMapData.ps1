@@ -1,6 +1,8 @@
 # Point synchronization supplies runtime point data. New scenes remain release-gated until their
 # independently verified Kuro tile feature pack and game validation evidence are present.
 #
+# -Apply also rebuilds the native height and anchor tables from local game placements
+# before writing the incoming snapshot. -ElevationsOnly reuses the archive (offline).
 # This script writes Assets\KuroMap and directly integrated IMao-Core point lists. Two other steps remain, so a
 # points refresh that stops after -Apply leaves the program serving the old set (2026-10-02):
 #   * Assets\KuroMapIcons does not exist in the repository. Staging splits the icons out of KuroMap into a
@@ -16,6 +18,11 @@ param(
     [switch]$Check,
     [Parameter(Mandatory = $true, ParameterSetName = 'Apply')]
     [switch]$Apply,
+    [Parameter(Mandatory = $true, ParameterSetName = 'ElevationsOnly')]
+    [switch]$ElevationsOnly,
+    [Parameter(ParameterSetName = 'Apply')]
+    [Parameter(ParameterSetName = 'ElevationsOnly')]
+    [string]$GameClient = $env:IMAO_GAME_CLIENT,
     # Reuse only reviewed, byte-identical archived icons with unchanged upstream paths.
     [switch]$ReuseArchivedIcons
 )
@@ -44,8 +51,7 @@ $routes = [ordered]@{
     '910' = [ordered]@{ runtime = 'TimeRiftRuins'; supported = $false; reason = $stagedReason }
     '912' = [ordered]@{ runtime = 'MengshuTianluo'; supported = $false; reason = $stagedReason }
 }
-$middleDot = [char]0x00B7
-$idAliases = @{ ("sx${middleDot}qq") = 'sx_qq'; ("sx${middleDot}lgn") = 'sx_lgn' }
+. (Join-Path $PSScriptRoot 'KuroMapPointCatalog.ps1')
 
 function Assert-KuroUri([string]$Url, [string[]]$AllowedHosts) {
     $uri = [Uri]$Url
@@ -94,17 +100,6 @@ function Get-KuroStateSelection([string]$Destination) {
     return @($response.data.state | ForEach-Object { [string]$_.id })
 }
 
-function Normalize-ItemId([string]$Id) {
-    if ($idAliases.ContainsKey($Id)) { return $idAliases[$Id] }
-    return $Id
-}
-
-function Get-OptionalProperty([object]$Object, [string]$Name) {
-    $property = $Object.PSObject.Properties[$Name]
-    if ($null -eq $property) { return $null }
-    return $property.Value
-}
-
 function Write-Utf8Json([object]$Value, [string]$Path) {
     $parent = Split-Path -Parent $Path
     New-Item -ItemType Directory -Force -Path $parent | Out-Null
@@ -121,49 +116,6 @@ function Copy-ValidatedPng([string]$Source, [string]$Destination) {
     Copy-Item -LiteralPath $Source -Destination $Destination -Force
 }
 
-function Get-CatalogEntries([object]$Node, [string]$ParentName, [hashtable]$Entries) {
-    foreach ($entry in @($Node)) {
-        if ($null -eq $entry) { continue }
-        $name = [string](Get-OptionalProperty $entry 'name')
-        $id = [string](Get-OptionalProperty $entry 'id')
-        $tableName = [string](Get-OptionalProperty $entry 'tableName')
-        $category = if (-not [string]::IsNullOrWhiteSpace($tableName)) { $tableName } elseif ($ParentName) { $ParentName } else { 'Uncategorized' }
-        if (-not [string]::IsNullOrWhiteSpace($id) -and -not [string]::IsNullOrWhiteSpace($name) -and -not $Entries.ContainsKey((Normalize-ItemId $id))) {
-            $Entries[(Normalize-ItemId $id)] = [ordered]@{ name = $name; category = $category; icon = [string](Get-OptionalProperty $entry 'icon') }
-        }
-        $children = Get-OptionalProperty $entry 'children'
-        if ($null -ne $children) {
-            Get-CatalogEntries $children $name $Entries
-        }
-    }
-}
-
-function Convert-PositionsForRuntime([object[]]$Items, [string]$StateId) {
-    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    $result = [Collections.Generic.List[object]]::new()
-    foreach ($item in $Items) {
-        if ($null -eq $item -or [string]::IsNullOrWhiteSpace([string]$item.id) -or $null -eq $item.location) {
-            throw "State $StateId contains an item without id or location."
-        }
-        $copy = [ordered]@{}
-        foreach ($property in $item.PSObject.Properties) { $copy[$property.Name] = $property.Value }
-        $copy.id = Normalize-ItemId ([string]$item.id)
-        $locations = [Collections.Generic.List[object]]::new()
-        foreach ($location in @($item.location)) {
-            if ($null -eq $location -or [string]::IsNullOrWhiteSpace([string]$location.id)) { throw "State $StateId contains a point without id." }
-            if (-not $ids.Add([string]$location.id)) { throw "State $StateId contains duplicate point id $($location.id)." }
-            if ($location.x -isnot [ValueType] -or $location.y -isnot [ValueType]) { throw "State $StateId point $($location.id) has non-numeric coordinates." }
-            $locationCopy = [ordered]@{}
-            foreach ($property in $location.PSObject.Properties) { $locationCopy[$property.Name] = $property.Value }
-            if ($locationCopy.Contains('typeId')) { $locationCopy.typeId = Normalize-ItemId ([string]$locationCopy.typeId) }
-            $locations.Add([pscustomobject]$locationCopy)
-        }
-        $copy.location = @($locations)
-        $result.Add([pscustomobject]$copy)
-    }
-    return @($result)
-}
-
 function Compare-GeneratedDirectory([string]$Generated, [string]$Current) {
     $generatedFiles = @(Get-ChildItem -LiteralPath $Generated -Recurse -File)
     $new = 0; $changed = 0; $same = 0
@@ -176,9 +128,39 @@ function Compare-GeneratedDirectory([string]$Generated, [string]$Current) {
     [pscustomobject]@{ files = $generatedFiles.Count; new = $new; changed = $changed; unchanged = $same }
 }
 
+function New-KuroElevationStage([string]$MapRoot, [string]$Stage) {
+    $client = $GameClient
+    if ([string]::IsNullOrWhiteSpace($client)) {
+        $client = Join-Path $env:ProgramFiles 'Wuthering Waves\Wuthering Waves Game\Client'
+    }
+    if (-not (Test-Path -LiteralPath $client -PathType Container)) {
+        throw 'Local game Client folder missing. Specify -GameClient or IMAO_GAME_CLIENT.'
+    }
+    & python -B (Join-Path $repoRoot 'tools\MarkerElevation\refresh.py') --map-root $MapRoot --client $client --stage $Stage
+    if ($LASTEXITCODE -ne 0) { throw 'Local elevation matching failed. No point data has been applied.' }
+}
+
+function Install-KuroElevationStage([string]$Stage) {
+    $audit = Join-Path $repoRoot 'out\height-coverage\current'
+    New-Item -ItemType Directory -Force -Path $audit | Out-Null
+    Copy-Item -LiteralPath (Join-Path $Stage 'all-points-z.csv') -Destination $audit -Force
+    foreach ($name in 'MarkerElevation.inc', 'AnchorPositions.inc') {
+        Copy-Item -LiteralPath (Join-Path $Stage $name) -Destination (Join-Path $repoRoot 'IMao-Core\src\Runtime') -Force
+    }
+    Copy-Item -LiteralPath (Join-Path $Stage 'snapshot.json') -Destination (Join-Path $repoRoot 'tools\MarkerElevation') -Force
+    Write-Host "Applied both native tables. Point-by-point height audit: $audit\all-points-z.csv"
+}
+
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("imao-kuromap-" + [guid]::NewGuid().ToString('N'))
 try {
     New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
+    $elevationStage = Join-Path $tempRoot 'elevations'
+    $target = Join-Path $repoRoot 'Assets\KuroMap'
+    if ($ElevationsOnly) {
+        New-KuroElevationStage $target $elevationStage
+        Install-KuroElevationStage $elevationStage
+        return
+    }
     $rawDir = Join-Path $tempRoot 'raw'
     $generatedDir = Join-Path $tempRoot 'generated'
     New-Item -ItemType Directory -Force -Path $rawDir, $generatedDir | Out-Null
@@ -194,27 +176,22 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $generatedDir 'states'), (Join-Path $generatedDir 'catalogs'), (Join-Path $generatedDir 'icons') | Out-Null
     Copy-Item -LiteralPath $countryRaw -Destination (Join-Path $generatedDir 'country.json') -Force
 
-    $catalogEntries = @{}
+    foreach ($stateId in $routes.Keys) {
+        Invoke-KuroDownload "https://$kuroStaticHost/mcmap/position/$stateId/position.json" (Join-Path $generatedDir "states/state-$stateId.json")
+        Invoke-KuroDownload "https://$kuroStaticHost/mcmap/catalog/$resource/$stateId/catalog.json" (Join-Path $generatedDir "catalogs/catalog-$stateId.json")
+    }
+    $catalogEntries = Get-KuroPointCatalog (Join-Path $generatedDir 'catalogs')
     $runtimeItems = @{}
     $iconSources = @{}
     $stateManifest = [Collections.Generic.List[object]]::new()
     foreach ($stateId in $routes.Keys) {
-        $positionRaw = Join-Path $rawDir "position-$stateId.json"
-        $catalogRaw = Join-Path $rawDir "catalog-$stateId.json"
-        Invoke-KuroDownload "https://$kuroStaticHost/mcmap/position/$stateId/position.json" $positionRaw
-        Invoke-KuroDownload "https://$kuroStaticHost/mcmap/catalog/$resource/$stateId/catalog.json" $catalogRaw
+        $positionRaw = Join-Path $generatedDir "states/state-$stateId.json"
         $positions = @(Get-Content -LiteralPath $positionRaw -Raw | ConvertFrom-Json)
-        $catalog = @(Get-Content -LiteralPath $catalogRaw -Raw | ConvertFrom-Json)
         if ($positions.Count -eq 0) { throw "State $stateId has no position records." }
-        Get-CatalogEntries $catalog '' $catalogEntries
-        $normalized = Convert-PositionsForRuntime $positions $stateId
-        Copy-Item -LiteralPath $positionRaw -Destination (Join-Path $generatedDir "states/state-$stateId.json") -Force
-        Copy-Item -LiteralPath $catalogRaw -Destination (Join-Path $generatedDir "catalogs/catalog-$stateId.json") -Force
+        $normalized = Convert-PositionsForRuntime $positions $stateId $catalogEntries
         if ($routes[$stateId].supported) { $runtimeItems[$routes[$stateId].runtime] = $normalized }
         foreach ($item in $normalized) {
-            if (-not [string]::IsNullOrWhiteSpace([string]$item.icon) -and -not $iconSources.ContainsKey([string]$item.id)) {
-                $iconSources[[string]$item.id] = [string]$item.icon
-            }
+            $iconSources[$item.id] = $item.icon
         }
         $pointCount = @($normalized | ForEach-Object { @($_.location).Count } | Measure-Object -Sum).Sum
         $stateManifest.Add([ordered]@{
@@ -250,7 +227,11 @@ try {
             foreach ($file in $pkg.files) { $iconHashes[$file.path] = $file.sha256 }
         }
         foreach ($stateId in $routes.Keys) {
-            $oldPath = Join-Path $repoRoot "Assets/KuroMap/states/state-$stateId.json"
+            # Old runtime metadata records the actual icon source used by that sync.
+            # Raw position groups can disagree with the catalog even after a correct sync.
+            $scene = $routes[$stateId].runtime
+            $oldPath = if ($routes[$stateId].supported) { Join-Path $repoRoot "IMao-Core/src/Resource/itemsData_$scene.json" }
+                       else { Join-Path $repoRoot "Assets/KuroMap/runtime/itemsData_$scene.json" }
             if (!(Test-Path -LiteralPath $oldPath)) { continue }
             foreach ($item in (Get-Content -LiteralPath $oldPath -Raw -Encoding UTF8 | ConvertFrom-Json)) {
                 $id = Normalize-ItemId ([string]$item.id)
@@ -308,9 +289,9 @@ try {
         foreach ($item in @($runtimeItems[$scene])) { $null = $runtimeTypeIds.Add([string]$item.id) }
     }
     foreach ($id in @($runtimeTypeIds | Sort-Object)) {
-        $entry = if ($catalogEntries.ContainsKey($id)) { $catalogEntries[$id] } else { $null }
-        $category = if ($null -ne $entry) { "Kuro Map Sync - $($entry.category)" } else { 'Kuro Map Sync - Uncategorized' }
-        $name = if ($null -ne $entry) { $entry.name } else { $id }
+        $entry = $catalogEntries[$id]
+        $category = "Kuro Map Sync - $($entry.category)"
+        $name = $entry.name
         if (-not $filterItems.Contains($category)) { $filterItems[$category] = [ordered]@{} }
         $filterItems[$category][$id] = [ordered]@{ 'zh-CN' = $name; 'en-US' = $id }
     }
@@ -334,7 +315,6 @@ try {
     $report += @('', 'Point synchronization supplies runtime point data. New scenes remain release-gated until their independently verified Kuro tile feature pack and game validation evidence are present.')
     [IO.File]::WriteAllLines((Join-Path $generatedDir 'sync-report.md'), $report, [Text.UTF8Encoding]::new($false))
 
-    $target = Join-Path $repoRoot 'Assets\KuroMap'
     $difference = Compare-GeneratedDirectory $generatedDir $target
     Write-Host "Kuro map $($PSCmdlet.ParameterSetName): resource=$resource files=$($difference.files) new=$($difference.new) changed=$($difference.changed) unchanged=$($difference.unchanged)"
     foreach ($state in $stateManifest) { Write-Host " state=$($state.state) types=$($state.itemTypes) points=$($state.points) supported=$($state.supported)" }
@@ -342,6 +322,7 @@ try {
     if ($Apply) {
         . (Join-Path $PSScriptRoot 'KuroMapSnapshotBaselines.ps1')
         $null = Assert-KuroMapSnapshotBaseline $generatedDir
+        New-KuroElevationStage $generatedDir $elevationStage
         if ((Get-KuroResourceVersion (Join-Path $rawDir 'resource-after.json')) -ne $resource) {
             throw 'Kuro map generation changed during sync. No files have been applied.'
         }
@@ -375,6 +356,7 @@ try {
                 Write-Utf8Json $runtimeItems[$runtimeName] $runtimePath
             }
         }
+        Install-KuroElevationStage $elevationStage
         Write-Host 'Applied Kuro map snapshots, icons, names and supported runtime point files.'
     }
 }

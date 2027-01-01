@@ -44,6 +44,23 @@ $fixtureCommit = [string](& git -C $source rev-parse HEAD)
 if ($LASTEXITCODE -ne 0) { throw 'Fixture source commit lookup failed.' }
 $scriptPath=Join-Path $PSScriptRoot 'Stage-UpdateResources.ps1'
 $passed=[Collections.Generic.List[string]]::new()
+function Assert-PrivateInputBlocked([string]$Name, [string]$Relative, [string]$Content) {
+    $destination = Join-Path $OutputRoot $Name
+    Write-Fixture $Relative $Content
+    try {
+        $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scriptPath -SourceRoot $source -Destination $destination -SourceCommit $fixtureCommit 2>&1
+        if ($LASTEXITCODE -eq 0 -or ($output -join ' ') -notlike '*Non-portable capture*' -or
+            (Test-Path -LiteralPath (Join-Path $destination $Relative))) {
+            throw "Expected a privacy check before copying $Name"
+        }
+    } finally {
+        Remove-Item -LiteralPath (Join-Path $source $Relative)
+    }
+    $passed.Add("Blocked $Name before staging")
+}
+Assert-PrivateInputBlocked 'private-calibration' 'Assets/KuroMap/scene-calibrations.json' '{"scenes":{"Test":{"samples":[{"capture":"file:///X:/profiles/example/frame.png"}]}}}'
+Assert-PrivateInputBlocked 'local-captures' 'Assets/KuroMap/captures/private.png' 'local image'
+Remove-Item -LiteralPath (Join-Path $source 'Assets/KuroMap/captures')
 function Invoke-Stage([string]$Name,[bool]$ExpectFailure) {
     $destination=Join-Path $OutputRoot $Name
     $output=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scriptPath -SourceRoot $source -Destination $destination -SourceCommit $fixtureCommit 2>&1

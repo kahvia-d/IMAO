@@ -12,6 +12,7 @@ struct MinimapFix {
     Source source;
     Clock::time_point capturedAt;
     std::uint64_t frame;
+    bool matchedTrustedContour = false;
 
     bool Visual() const { return source != Source::Readout; }
     bool Relative() const { return source == Source::Relative || source == Source::ResumeTerrain; }

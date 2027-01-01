@@ -28,6 +28,7 @@ function Get-TileX([double]$GameX) { return [int][Math]::Floor($GameX / $virtual
 function Get-TileY([double]$GameY) { return [int][Math]::Ceiling(-$GameY / $virtualMapSize - 0.0000001) }
 
 if (-not (Test-Path -LiteralPath $RegistryPath)) { throw "Missing region registry: $RegistryPath" }
+& (Join-Path $PSScriptRoot 'Test-CaptureReferences.ps1') -SourceRoot $SourceRoot -RegistryPath $RegistryPath
 $registry = Get-Content -LiteralPath $RegistryPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
 . (Join-Path $PSScriptRoot 'KuroMapSnapshotBaselines.ps1')
 $mapRoot = Join-Path $SourceRoot 'Assets/KuroMap'
@@ -217,7 +218,12 @@ foreach ($sceneName in $sceneNames) {
 }
 $overworldPoints = @($points | Where-Object { $_.Frame -eq 8 })
 Check ($overworldPoints.Count -eq $baseline.WorldPoints) "overworld snapshot holds $($baseline.WorldPoints) points (found $($overworldPoints.Count))"
-if ($baseline.RegionCount -eq 15) {
+if ($baseline.WorldSha -eq '7b658a50d92ad81b443d330be0edf48731a1d498be86b432fde9de8c01a0f759') {
+    $buffalo = @($regions | Where-Object { $_.id -eq 'buffalo' })
+    Check ($buffalo.Count -eq 1 -and $buffalo[0].frame -eq 8 -and $buffalo[0].mapState -eq '9' -and
+        $buffalo[0].countryId -eq 5 -and $buffalo[0].areas.Count -eq 7 -and $buffalo[0].points -eq 2931) '4.0 refresh preserves seven Buffalo areas and adds 178 points'
+    Check ($points.Count -eq 27304) '4.0 refreshed snapshot holds 27304 points across nine states'
+} elseif ($baseline.RegionCount -eq 15) {
     $buffalo = @($regions | Where-Object { $_.id -eq 'buffalo' })
     Check ($buffalo.Count -eq 1 -and $buffalo[0].frame -eq 8 -and $buffalo[0].mapState -eq '9' -and
         $buffalo[0].countryId -eq 5 -and $buffalo[0].areas.Count -eq 7 -and $buffalo[0].points -eq 2753) 'Buffalo Mountains is one World region with seven areas and 2753 points'

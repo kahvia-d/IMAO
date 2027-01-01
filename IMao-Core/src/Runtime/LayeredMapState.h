@@ -165,6 +165,12 @@ Snapshot Read();
 /// maps' points both stay on screen - only the same map's other floors keep their above/below
 /// direction. See LayeredFloors::FloorEntry::openToSurface.
 MarkerRole RoleFor(const ItemDatas& item);
+MarkerRole RoleFor(const ItemDatas& item, const Snapshot& state);
+
+// Completion uses the physical layer, even when navigation keeps a marker visible.
+inline bool CanComplete(MarkerRole role) {
+    return role == MarkerRole::Normal || role == MarkerRole::Current;
+}
 
 /// For tests and for tearing the app down.
 void Reset();

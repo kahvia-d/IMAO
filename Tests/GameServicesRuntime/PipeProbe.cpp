@@ -168,19 +168,15 @@ int wmain(int argc,wchar_t** argv) try {
             } while (GetTickCount64()<until);
             return false;
         };
-        ExpectService(wait([](auto& s){return s.registered && s.interactive && s.page=="home";}),
-            "pipe to service, real window registered and interactive");
-        measure("home");
+        ExpectService(wait([](auto& s){return s.registered && s.interactive && s.page=="route";}),
+            "pipe to service, real window registered directly on route workbench");
+        measure("route");
         auto host=reinterpret_cast<HWND>(bridge.Read(profileId).hostHwnd);
         ExpectService(bridge.FocusedHost(reinterpret_cast<HWND>(game),profileId) &&
             !worker.CanRetire(GetTickCount64()+60000),"open tool keeps the correct owner");
-        PostMessageW(host,WM_KEYDOWN,VK_RETURN,0);
-        ExpectService(wait([](auto& s){return s.interactive && s.page=="route";}),"enter route via dispatched input");
-        PostMessageW(host,WM_KEYDOWN,VK_ESCAPE,0);
-        ExpectService(wait([](auto& s){return s.interactive && s.page=="home";}),"leave route page");
         PostMessageW(host,WM_KEYDOWN,VK_ESCAPE,0);
         ExpectService(wait([&](auto& s){return !s.registered && !IsWindow(host) &&
-            FixtureForeground()==reinterpret_cast<HWND>(game);}),"return to game and unregister");
+            FixtureForeground()==reinterpret_cast<HWND>(game);}),"return to game and unregister directly from route");
         measure("closed");
         auto expired=request;
         expired["contextGeneration"]=generation-1;
@@ -190,12 +186,35 @@ int wmain(int argc,wchar_t** argv) try {
             "expired context never opens a tool");
         observe();
         worker.Tool(request);
-        ExpectService(wait([](auto& s){return s.registered && s.interactive && s.page=="home";}),
+        ExpectService(wait([](auto& s){return s.registered && s.interactive && s.page=="route";}),
             "reopen in same process");
         host=reinterpret_cast<HWND>(bridge.Read(profileId).hostHwnd);
-        PostMessageW(host,WM_KEYDOWN,VK_RIGHT,0);
-        PostMessageW(host,WM_KEYDOWN,VK_RETURN,0);
-        ExpectService(wait([](auto& s){return s.interactive && s.page=="filter";}),"filter page via real window");
+        // 点击顶栏「路线列表」页签（无活跃导航时为第 2 签），再进入「新建手绘路线」验证 hand 页真实管道同步
+        observe();
+        RECT hostRect{};
+        GetClientRect(host, &hostRect);
+        const double uiScale = hostRect.right / 1020.;
+        auto routesTab = MAKELPARAM(int(161 * uiScale), int(22 * uiScale));
+        SendMessageW(host, WM_LBUTTONDOWN, MK_LBUTTON, routesTab);
+        SendMessageW(host, WM_LBUTTONUP, 0, routesTab);
+        ExpectService(wait([](auto& s){return s.interactive && s.page=="routes";}),"routes page via top header tab click");
+        // 点击路线列表右下角「新建手绘路线」进入 hand 页并验证核心接受 hand 页面协议
+        observe();
+        GetClientRect(host, &hostRect);
+        const double routesScale = hostRect.right / 1020.;
+        auto handBtn = MAKELPARAM(int(950 * routesScale), int(hostRect.bottom - 22 * routesScale));
+        SendMessageW(host, WM_LBUTTONDOWN, MK_LBUTTON, handBtn);
+        SendMessageW(host, WM_LBUTTONUP, 0, handBtn);
+        ExpectService(wait([](auto& s){return s.interactive && s.page=="hand";}),"hand workbench page accepted over real IPC");
+        observe();
+        PostMessageW(host, WM_KEYDOWN, VK_ESCAPE, 0);
+        ExpectService(wait([](auto& s){return s.interactive && s.page=="routes";}),"Esc from hand returns to routes");
+        // 再点击顶栏「点位筛选」页签（无活跃导航时为第 3 签）；使用 PostMessageW 避免冷盘加载目录时阻塞测试心跳。
+        observe();
+        auto filterTab = MAKELPARAM(int(261 * routesScale), int(22 * routesScale));
+        PostMessageW(host, WM_LBUTTONDOWN, MK_LBUTTON, filterTab);
+        PostMessageW(host, WM_LBUTTONUP, 0, filterTab);
+        ExpectService(wait([](auto& s){return s.interactive && s.page=="filter";}),"filter page via top header tab click");
         Sleep(150);
         measure("filter");
         PostMessageW(host,WM_CLOSE,0,0);

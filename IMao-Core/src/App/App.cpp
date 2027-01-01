@@ -1229,6 +1229,8 @@ void App::Thread_DetectGameState() {
                     " hudMs=" + std::to_string(ms(hudFinished-controlsFinished)) +
                     " panelAndPublishMs=" + std::to_string(ms(visibilityPublishedAt-hudFinished)) +
                     " surfRan=" + std::to_string(surfRan) + " templateHud=" + std::to_string(templateHudEvidence) +
+                    " templateReady=" + std::to_string(hud.templateReady) + " contrastHud=" + std::to_string(hud.contrastMatched) +
+                    " glyphShape=" + std::to_string(hud.shapeAgreement) + " taskMatches=" + std::to_string(minimapMatchCount) +
                     " captureAgeAtStartMs=" + std::to_string(ms(probeStarted-captured->capturedAt)) +
                     " ageAtPublishMs=" + std::to_string(ms(visibilityPublishedAt-captured->capturedAt)) +
                     " session=" + std::to_string(coordinateSessionId) + ThreadWorkTiming::Fields(probeSample, end));
@@ -2181,15 +2183,15 @@ void App::PublishPresentedOverlay(PresentedOverlayFrame frame) {
             observation.distancePixels=AutoRoute::TargetDistancePixels(target.itemMapROC,
                 RelativeCoordinates::ImgMapCoordToROC(source.playerCoordinate,source.playerScene),
                 source.minimapMotion.screenCenter,source.minimapMotion.pixelsPerUnit,frame.motion);
-            // The farming mode needs the whole cluster the player is standing in, not only the
-            // head of the route: every later target of this route is measured from the same
-            // position and the same instant, so "in range" means one thing for all of them.
-            // Nothing else reads this list, and it is only built while the mode is on.
+            // Live replanning keeps the planar distance above. Only the farming
+            // candidates below must also be reachable on the player's floor.
             if(route.farmMode){
+                const auto floor=LayeredMap::Read();
                 const auto playerROC=RelativeCoordinates::ImgMapCoordToROC(source.playerCoordinate,source.playerScene);
                 for(std::size_t index=static_cast<std::size_t>(route.currentTargetIndex);index<route.active->stops.size();++index){
                     const auto& item=route.active->stops[index];const auto key=AutoRoute::Key(item);
                     if(route.completed.contains(key)||route.active->skipped.contains(key))continue;
+                    if(!LayeredMap::CanComplete(LayeredMap::RoleFor(item,floor)))continue;
                     observation.nearby.push_back({key,AutoRoute::TargetDistancePixels(item.itemMapROC,playerROC,
                         source.minimapMotion.screenCenter,source.minimapMotion.pixelsPerUnit,frame.motion)});
                 }
@@ -2276,17 +2278,29 @@ void App::PublishOverlayFrame(const CapturedFrame& requestedCapture, const MapVi
         playerCurrentSceneId, coordinateUiGeneration, captured.frameId, captured.capturedAt,
         coordinateRecovery.State() == CoordinateLockState::Tracking};
     frame.minimapReadout.active = coordinateHandoff.ReadoutActive();
-    // Copy provenance only after the accepted readout has committed the lock.
+    // Copy provenance only after the accepted fix has committed the lock.
     // A fresh screenshot must never refresh this fix's original capture time.
     const auto sceneScale = Scene::MinimapScale(playerCurrentSceneId);
-    if (frame.minimapReadout.active && !routeVisualFix && playerLocationLock.valid &&
+    if (playerLocationLock.valid &&
         playerLocationLock.sceneId == playerCurrentSceneId && playerLocationLock.generation == coordinateUiGeneration &&
         coordinateTrust.HasScene() && coordinateTrust.Scene() == playerCurrentSceneId &&
         routeFixSequence != 0 && routeFixCapturedAt == playerLocationLock.confirmedAt &&
         std::isfinite(minimapTerrainScale) && sceneScale > 0.0 &&
         minimapTerrainScale >= sceneScale * 0.85 && minimapTerrainScale <= sceneScale * 1.15) {
-        frame.minimapReadout = {true, playerCurrentSceneId, coordinateUiGeneration,
+        const MinimapCoordinateProof proof{true, playerCurrentSceneId, coordinateUiGeneration,
             routeFixSequence, routeFixCapturedAt, minimapTerrainScale};
+        if (frame.minimapReadout.active && !routeVisualFix) frame.minimapReadout = proof;
+        // Only a committed absolute match or a measured contour against that
+        // same reference is eligible. Both clocks retain their capture times.
+        if (!frame.minimapReadout.active && minimapFixUsesReference && frame.minimapMotion.reliable &&
+            trustedMinimapCapturedAt == lastPositionCapturedAt && trustedMinimapSceneId == playerCurrentSceneId &&
+            trustedMinimapGeneration == coordinateUiGeneration &&
+            frame.minimapMotion.center.x == playerLocationLock.mapCoordinate.x &&
+            frame.minimapMotion.center.y == playerLocationLock.mapCoordinate.y) {
+            frame.minimapVisual = proof;
+            frame.minimapVisual.referenceFrame = trustedMinimapFrame;
+            frame.minimapVisual.referenceAt = trustedMinimapCapturedAt;
+        }
     }
     // OCR owns its accepted fix independently of a failed background SURF
     // search. Resolve this before the old-anchor retention and all consumers.

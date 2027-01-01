@@ -73,6 +73,7 @@ bool Indicator::Draw(const OverlayFrame& frame, const CapturedFrame& capture, co
                               frame.playerScene,now)) {
         guard={};
         movement={};
+        follow={};
         heading.reset();
         lastAnchor.reset();
         cameraFrame=0;
@@ -105,8 +106,10 @@ bool Indicator::Draw(const OverlayFrame& frame, const CapturedFrame& capture, co
         if (camera) camera->adjustment = camera->adjustment.ForHeading(bearing.at);
         const auto checked=guard.Update(player,now,camera,
             usable && bearing.at==bearing.observed ? std::optional<double>(bearing.angle) : std::nullopt);
-        spatialPlayer=movement.Update(player,checked,capture.capturedAt,now,east,south,
-            frame.Fresh(now) && !frame.minimapReadout.active && !guard.ForwardOnly(checked));
+        const bool registered=frame.Fresh(now) && !frame.minimapReadout.active &&
+                              !guard.ForwardOnly(checked);
+        spatialPlayer=movement.Update(player,checked,capture.capturedAt,now,east,south,registered);
+        follow.Observe(player,checked,capture.capturedAt,now,east,south,registered,bearing,camera);
         trace.bridgeMiss=player && !checked && !spatialPlayer &&
             now-player->at>std::chrono::milliseconds(200) && now-player->at<=std::chrono::milliseconds(400);
         if (spatialPlayer && player && spatialPlayer->at==player->at) {
@@ -130,17 +133,18 @@ bool Indicator::Draw(const OverlayFrame& frame, const CapturedFrame& capture, co
     const double dt=std::chrono::duration<double>(now-anchorAt).count();
     bool visible=false;
     if (project && camera && usable && frame.Fresh(now)) {
+        AnchorPosition verifiedTarget{};
         auto anchor=ProjectWorldAnchor(capture.image.cols,capture.image.rows,bearing.angle,*camera,
-                                       direction.itemId,direction.target,spatialPlayer,now,player);
+                                       direction.itemId,direction.target,spatialPlayer,now,player,&verifiedTarget);
         if (anchor) {
             // Damp small OCR and heading fluctuations without dragging across
             // the screen on a target switch or a fast turn.
             cv::Point2d pos(anchor->x,anchor->y);
             // Predict before damping, using each camera sample once. The raw
             // projection above must already be visible and in front of us.
-            if (!lastAnchor || dt>=.09) { lead={}; horizontal={}; }
             const double motionScale=Vision::SceneRegion(capture.image.size()).width/2560.;
-            const double x=lead.Update(pos.x,bearing.at,now,motionScale);
+            const double x=follow.Predict(pos.x,capture.image.cols,capture.image.rows,
+                motionScale,*camera,bearing,verifiedTarget,*spatialPlayer,player,now);
             trace.reason=AnchorDrawTrace::Visible;
             trace.used=spatialPlayer->at;
             trace.headingAt=bearing.observed;
@@ -152,6 +156,8 @@ bool Indicator::Draw(const OverlayFrame& frame, const CapturedFrame& capture, co
             trace.rawX=pos.x;
             trace.rawY=pos.y;
             trace.leadX=x;
+            const double aimY=follow.ProjectY(pos.y,capture.image.cols,capture.image.rows,
+                motionScale,*camera,bearing,verifiedTarget,*spatialPlayer,player,now);
             pos.x=std::clamp(x,54.*layout.scale,capture.image.cols-54.*layout.scale);
             if (lastAnchor && dt>0 && dt<.12) {
                 const double delta=cv::norm(pos-*lastAnchor)/layout.scale;
@@ -160,12 +166,16 @@ bool Indicator::Draw(const OverlayFrame& frame, const CapturedFrame& capture, co
                     pos.y=lastAnchor->y+(pos.y-lastAnchor->y)*weight;
                 }
             }
-            pos.x=horizontal.Update(pos.x,now,motionScale);
+            if (lastAnchor) {
+                pos.y=follow.Vertical(aimY,lastAnchor->y,dt,motionScale,pos.y);
+                pos.x=follow.Follow(pos.x,lastAnchor->x,dt,motionScale);
+            }
+            lastAnchor=pos;
+            AnchorFollow::CorrectLens(pos,*camera,capture.image.cols,capture.image.rows,motionScale*2560.);
             trace.finalX=pos.x;
             trace.finalY=pos.y;
             anchor->x=pos.x;
             anchor->y=pos.y;
-            lastAnchor=pos;
             anchorAt=now;
             PaintAnchor(painter,*anchor,layout.scale);
             visible=true;

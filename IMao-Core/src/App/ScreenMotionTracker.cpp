@@ -65,7 +65,7 @@ void ScreenMotionTracker::Reset() {
     anchorToReference_ = {}; referenceToCurrent_ = {};
 }
 
-bool ScreenMotionTracker::Prepare(const cv::Mat& image, cv::Mat& gray, cv::Mat& mask, bool stored) const {
+bool ScreenMotionTracker::Prepare(const cv::Mat& image, cv::Mat& gray, cv::Mat& mask, bool stored, AnchorCounts* counts) const {
     if (image.empty() || image.depth() != CV_8U || image.size() != (stored ? trackingSize_ : inputSize_) ||
         (image.channels() != 1 && image.channels() != 3 && image.channels() != 4)) return false;
     cv::Mat resized;
@@ -103,7 +103,9 @@ bool ScreenMotionTracker::Prepare(const cv::Mat& image, cv::Mat& gray, cv::Mat& 
         if (gray.cols <= margin * 2 || gray.rows <= margin * 2) return false;
         mask(cv::Rect(margin, margin, gray.cols - margin * 2, gray.rows - margin * 2)).setTo(255);
     }
-    return cv::countNonZero(mask) >= 400;
+    const int pixels = cv::countNonZero(mask);
+    if (counts) counts->pixels = pixels;
+    return pixels >= 400;
 }
 
 bool ScreenMotionTracker::Anchor(const cv::Mat& image, bool minimap) {
@@ -116,13 +118,17 @@ bool ScreenMotionTracker::AnchorStored(const cv::Mat& image, cv::Size originalSi
 
 bool ScreenMotionTracker::AnchorPixels(const cv::Mat& image, cv::Size originalSize, bool minimap, bool stored) {
     Reset();
+    anchorCounts_ = {};
     if (image.empty() || originalSize.width < 64 || originalSize.height < 64) return false;
     minimap_ = minimap;
     inputSize_ = originalSize;
     imageRatio_ = std::min(1.0, 320.0 / std::max(originalSize.width, originalSize.height));
     trackingSize_ = TrackingSize(originalSize);
     cv::Mat gray, mask;
-    if (!Prepare(image, gray, mask, stored) || !SetReference(gray, mask)) { Reset(); return false; }
+    if (!Prepare(image, gray, mask, stored, &anchorCounts_) || !SetReference(gray, mask, &anchorCounts_)) {
+        Reset();
+        return false;
+    }
     return true;
 }
 
@@ -149,9 +155,10 @@ ScreenMotionTracker::Patch ScreenMotionTracker::MakePatch(const cv::Mat& image, 
     return patch;
 }
 
-bool ScreenMotionTracker::SetReference(const cv::Mat& gray, const cv::Mat& mask) {
+bool ScreenMotionTracker::SetReference(const cv::Mat& gray, const cv::Mat& mask, AnchorCounts* counts) {
     std::vector<cv::Point2f> corners;
     cv::goodFeaturesToTrack(gray, corners, 96, 0.01, std::max(5.0, gray.cols / 40.0), mask);
+    if (counts) counts->corners = static_cast<int>(corners.size());
     if (corners.size() < kMinimumSupport) return false;
     std::array<cv::Mat, kLevels> pyramid, gx, gy;
     Pyramid(gray, pyramid, !minimap_);
@@ -167,6 +174,7 @@ bool ScreenMotionTracker::SetReference(const cv::Mat& gray, const cv::Mat& mask)
         }
         if (feature.patch[0].valid) features.push_back(feature);
     }
+    if (counts) counts->patches = static_cast<int>(features.size());
     if (features.size() < kMinimumSupport) return false;
     features_ = std::move(features);
     referencePyramid_ = std::move(pyramid);

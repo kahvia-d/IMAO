@@ -147,7 +147,7 @@ int main(int argc, char** argv) {
     std::string affineFloorId;
     // Print every accepted match against one floor as "queryX queryY mapX mapY distance own", so a
     // plot can show WHICH part of a floor matched and whether the two images are the same place
-    // there. Added for the 虎口山脉 investigation - see Docs/LayeredMapFalsePositive_Hukou_20260926.md.
+    // there. See Docs/architecture/LayeredMapOpenness_20260927.md.
     bool dumpMatches = false;
     std::string dumpFloorId;
     // Whole-game sweep support: a list of queries to run in one process, optionally against a
@@ -160,7 +160,7 @@ int main(int argc, char** argv) {
     int minimumMatches = 10;
     // The bar for the own-art vote, which is what decides the floor's identity. Separate flag so a
     // threshold can be searched over real frames without rebuilding - see
-    // Docs/LayeredMapFalsePositive_Hukou_20260926.md.
+    // Docs/architecture/LayeredMapFeaturePackPlan.md.
     double minimumOwnShare = 0.20;
     // Descriptors kept per floor at load time; 0 keeps all. Used to check how far the per-floor
     // fingerprint can be cut before floor identification degrades.

@@ -7,7 +7,7 @@
     "x": -413,
     "y": -209
   },
-  "capture": "C:/Users/Kahvia/Videos/NVIDIA/Wuthering Waves/Wuthering Waves Screenshot 2026.09.30 - 19.03.42.39.png",
+  "capture": "Wuthering Waves Screenshot 2026.09.30 - 19.03.42.39.png",
   "referenceImage": "mengshutianluo.png",
   "readFrom": "on-screen coordinate readout (bottom-left of the frame), which is the game's own number for where the player was standing",
   "measuredBy": "The reference image is that same frame; the builder crops the minimap at runtime geometry (--reference-full-snapshot) and requires the features to localize it within 8 map pixels of this coordinate.",

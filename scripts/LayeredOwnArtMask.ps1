@@ -3,18 +3,11 @@
 #
 # Why this exists
 # ---------------
-# New-LayeredTileComposite builds each floor's reference image as `surface x k` with that floor's
-# RGBA overlay composited on top, because that is what the game itself draws (see
-# Docs/research/LayeredMapFeatureMeasurement_20260922.md sections 7-8). The overlay is 93.7-100% transparent,
-# so most of what the feature builder then extracts is the SURFACE map's own art at a lower
-# brightness - measured at 71% of 寒雾深坑's 1381 descriptors, and 59.9% of all 275k across the 90
-# floors of the game.
-#
-# That is harmless for localisation (the base plate gives the matcher something to lock on to inside a
-# cave) and fatal for identity: the base plate is the SAME picture for every floor sharing a tile, and
-# for a floor that owns its tile outright it is the surface the player may be standing on. On
-# 2026-09-26 a frame captured on the surface at 虎口山脉 voted 寒雾深坑 10-17 against 3-7 on that base
-# plate and the tool hid every surface marker. See Docs/research/LayeredMapFalsePositive_Hukou_20260926.md.
+# New-LayeredTileComposite combines a surface tile with the current floor's RGBA overlay.
+# Descriptors from the shared base can support planar location, but do not identify a floor.
+# Use the floor's own art to distinguish the surface from an overlapping enclosed area.
+# See Docs/architecture/LayeredMapFeaturePackPlan.md and
+# Docs/architecture/LayeredMapOpenness_20260927.md.
 #
 # The grid this file produces travels in floor-index.json next to the floor's tile list, one bit per
 # descriptor of the floor's own .imf, so the runtime can ask "of these matches, how many hit art this

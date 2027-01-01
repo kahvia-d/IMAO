@@ -59,12 +59,34 @@ public:
     bool RecoveredRecentCapture() const { return recoveredRecent_; }
     bool UsedReadoutProjection() const { return usedReadoutProjection_; }
     const char* LastFailure() const { return failure_; }
+    bool LostTerrain() const { return lostTerrain_; }
+    const auto& LastAnchorCounts() const { return tracker_.LastAnchorCounts(); }
+
+    // A visual fix can supply a display position even when there is no image
+    // transform. Never feed this result to the tracker or its capture history.
+    static bool CanProjectVisual(const OverlayFrame& source, const CapturedFrame& capture,
+        std::uint64_t visibleSince, std::chrono::steady_clock::time_point now) {
+        const auto& proof = source.minimapVisual;
+        const char* stage = nullptr;
+        return proof.active && !source.minimapReadout.active &&
+            proof.fixFrameId == source.positionFrameId && proof.fixFrameId >= visibleSince &&
+            proof.referenceFrame != 0 && proof.referenceFrame >= visibleSince &&
+            proof.referenceFrame <= proof.fixFrameId && proof.referenceAt <= proof.capturedAt &&
+            proof.referenceAt != std::chrono::steady_clock::time_point{} &&
+            (proof.referenceFrame == proof.fixFrameId ? proof.referenceAt == proof.capturedAt :
+                now - proof.referenceAt <= std::chrono::seconds(2)) &&
+            source.geometryRevision == capture.geometryRevision &&
+            ValidProjection(source, capture, proof, now, stage) &&
+            now - proof.capturedAt < source.maximumAge &&
+            !capture.image.DirectView(source.motionRegion).empty();
+    }
 
     bool Update(const std::shared_ptr<const OverlayFrame>& source, const CapturedFrame& capture,
         OverlayScreenTransform& output, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) {
         recoveredFresh_ = false;
         recoveredRecent_ = false;
         usedReadoutProjection_ = false;
+        lostTerrain_ = false;
         failure_ = "invalid-input";
         if (minimap_ && source && source->minimapReadout.active) {
             if (!readoutMode_) { Reset(); readoutMode_ = true; }
@@ -114,7 +136,11 @@ public:
             // it every80ms would integrate tiny registration errors indefinitely.
             // ScreenMotionTracker rebases only after measured terrain displacement.
             if (!continued) {
-                if (!AnchorSource(tracker_, *source, minimap_)) { Reset(); return false; }
+                if (!AnchorSource(tracker_, *source, minimap_)) {
+                    Reset();
+                    lostTerrain_ = tracker_.LastAnchorCounts().pixels >= 0;
+                    return false;
+                }
                 correction_ = anchorToSource_ = anchorToCapture_ = {};
                 lastCapture_ = source->frameId;
                 captureHistory_.clear();
@@ -165,7 +191,7 @@ public:
                         }
                     }
                 }
-                if (!recoveredFresh_ && !recoveredRecent_) return false;
+                if (!recoveredFresh_ && !recoveredRecent_) { lostTerrain_ = true; return false; }
                 captureHistory_.clear();
                 RememberCapture(source->frameId, anchorToSource_);
             }
@@ -199,11 +225,10 @@ private:
             old.capturedAt == next.capturedAt && old.reliable == next.reliable &&
             old.absoluteRevision == next.absoluteRevision;
     }
-    bool PlaceReadout(const OverlayFrame& source, const CapturedFrame& capture,
-        OverlayScreenTransform& output, std::chrono::steady_clock::time_point now) {
-        const auto& proof = source.minimapReadout;
+    static bool ValidProjection(const OverlayFrame& source, const CapturedFrame& capture,
+        const MinimapCoordinateProof& proof, std::chrono::steady_clock::time_point now, const char*& stage) {
         const auto& pose = source.minimapMotion;
-        failure_ = "readout-context";
+        stage = "readout-context";
         if (!source.Drawable(now) || !source.focused || !source.minimapVisible || source.mapVisible ||
             capture.image.empty() || capture.frameId < source.frameId || capture.frameId == 0 ||
             now < capture.capturedAt || now - capture.capturedAt >= capture.maximumAge ||
@@ -212,13 +237,13 @@ private:
             capture.clientRect.right != source.clientRect.right || capture.clientRect.bottom != source.clientRect.bottom ||
             capture.image.cols != capture.clientRect.right - capture.clientRect.left ||
             capture.image.rows != capture.clientRect.bottom - capture.clientRect.top) return false;
-        failure_ = "readout-evidence";
+        stage = "readout-evidence";
         if (!pose.reliable || source.playerScene <= 0 || proof.scene != source.playerScene ||
             pose.scene != proof.scene || proof.generation != pose.generation || proof.fixFrameId == 0 ||
             proof.fixFrameId > source.frameId || proof.capturedAt == std::chrono::steady_clock::time_point{} ||
             proof.capturedAt > source.capturedAt || now < proof.capturedAt ||
             !std::isfinite(pose.center.x) || !std::isfinite(pose.center.y)) return false;
-        failure_ = "readout-geometry";
+        stage = "readout-geometry";
         if (!std::isfinite(proof.terrainScale) || proof.terrainScale <= 0.0 ||
             !std::isfinite(pose.pixelsPerUnit) || pose.pixelsPerUnit <= 0.0 ||
             !std::isfinite(pose.screenCenter.x) || !std::isfinite(pose.screenCenter.y)) return false;
@@ -228,6 +253,11 @@ private:
             (region & cv::Rect(0, 0, capture.image.cols, capture.image.rows)) != region ||
             std::hypot(geometry.center.x - pose.screenCenter.x, geometry.center.y - pose.screenCenter.y) > 0.01 ||
             std::abs(geometry.pixelsPerMapUnit - pose.pixelsPerUnit) > 1e-6) return false;
+        return true;
+    }
+    bool PlaceReadout(const OverlayFrame& source, const CapturedFrame& capture,
+        OverlayScreenTransform& output, std::chrono::steady_clock::time_point now) {
+        if (!ValidProjection(source, capture, source.minimapReadout, now, failure_)) return false;
         // Accepted coordinates are already projected by the publisher; never extrapolate.
         output = {};
         usedReadoutProjection_ = true;
@@ -267,5 +297,6 @@ private:
     RegisteredPixels recent_;
     std::uint64_t lastCapture_ = 0, freshAttempt_ = 0, recentAttempt_ = 0;
     bool recoveredFresh_ = false, recoveredRecent_ = false, usedReadoutProjection_ = false;
+    bool lostTerrain_ = false;
     const char* failure_ = "none";
 };

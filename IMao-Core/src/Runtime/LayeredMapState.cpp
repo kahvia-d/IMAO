@@ -1131,7 +1131,10 @@ MarkerRole SurfaceRole(const Snapshot& state) {
 } // namespace
 
 MarkerRole RoleFor(const ItemDatas& item) {
-    const auto state = Read();
+    return RoleFor(item, Read());
+}
+
+MarkerRole RoleFor(const ItemDatas& item, const Snapshot& state) {
     if (!state.active || state.uncertain) return MarkerRole::Normal;
     // The marker carries the Kuro state (World = 8); the state holds that same field. Keeping
     // the two id spaces apart is what makes this check meaningful - comparing it against the

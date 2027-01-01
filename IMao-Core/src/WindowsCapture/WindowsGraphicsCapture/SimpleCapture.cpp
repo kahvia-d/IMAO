@@ -28,37 +28,47 @@ namespace util
     using namespace robmikh::common::uwp;
 }
 
+namespace
+{
+    constexpr int FramePoolBuffers = 2;
+}
+
 SimpleCapture::SimpleCapture(
     winrt::IDirect3DDevice const& device,
     std::shared_ptr<DirtyRegionVisualizer> const& dirtyRegionVisualizer,
     winrt::GraphicsCaptureItem const& item, 
-    winrt::DirectXPixelFormat pixelFormat, bool compositionSurface)
+    HWND window, bool compositionSurface)
 {
     m_item = item;
     m_device = device;
-    m_pixelFormat = pixelFormat;
+    m_window = window;
+    m_lastSize = m_item.Size();
     m_dirtyRegionVisualizer = dirtyRegionVisualizer;
 
     m_d3dDevice = GetDXGIInterfaceFromObject<ID3D11Device>(m_device);
     m_d3dDevice->GetImmediateContext(m_d3dContext.put());
 
-    if (compositionSurface || m_dirtyRegionVisualizer)
-        m_swapChain = util::CreateDXGISwapChain(m_d3dDevice, static_cast<uint32_t>(m_item.Size().Width),
-            static_cast<uint32_t>(m_item.Size().Height), static_cast<DXGI_FORMAT>(m_pixelFormat), 2);
-    // We use 'CreateFreeThreaded' instead of 'Create' so that the FrameArrived
-    // event fires on a thread other than our UI thread. If you use the 'Create' 
-    // method, it's best not to do it on the UI thread. Using the 'Create' method
-    // also means you must have a DispatcherQueue on that thread and you must be
-    // pumping messages.
-    m_framePool = winrt::Direct3D11CaptureFramePool::CreateFreeThreaded(m_device, m_pixelFormat, 2, m_item.Size());
-    try {
-        m_session = m_framePool.CreateCaptureSession(m_item);
-    } catch (const winrt::hresult_error& error) {
-        StructuredLogger::Record("error", "capture", "capture-wgc-session-error",
-            "CreateCaptureSession hr=" + std::to_string(error.code().value));
-        throw;
+    RefreshDisplayProfile();
+    for (;;)
+    {
+        try {
+            if (compositionSurface || m_dirtyRegionVisualizer)
+                m_swapChain = util::CreateDXGISwapChain(m_d3dDevice, static_cast<uint32_t>(m_lastSize.Width),
+                    static_cast<uint32_t>(m_lastSize.Height), static_cast<DXGI_FORMAT>(m_pixelFormat), 2);
+            // Deliver frames on a worker even when the caller has no dispatcher queue.
+            m_framePool = winrt::Direct3D11CaptureFramePool::CreateFreeThreaded(m_device, m_pixelFormat, FramePoolBuffers, m_lastSize);
+            m_session = m_framePool.CreateCaptureSession(m_item);
+            break;
+        } catch (const winrt::hresult_error& error) {
+            if (m_pixelFormat != winrt::DirectXPixelFormat::R16G16B16A16Float)
+            {
+                StructuredLogger::Record("error", "capture", "capture-wgc-session-error",
+                    "create-pool-or-session hr=" + std::to_string(error.code().value));
+                throw;
+            }
+            DisableHdr("create-session", error.code());
+        }
     }
-    m_lastSize = m_item.Size();
     m_callbackGate = std::make_shared<CaptureCallbackGate<SimpleCapture>>(this);
     m_frameArrivedToken = m_framePool.FrameArrived(
         [gate = m_callbackGate](winrt::Direct3D11CaptureFramePool const& sender, winrt::IInspectable const& args) {
@@ -177,6 +187,7 @@ void SimpleCapture::Close() noexcept
     closeStep("close-session", [&] { if (m_session) m_session.Close(); });
     closeStep("close-frame-pool", [&] { if (m_framePool) m_framePool.Close(); });
     m_swapChain = nullptr;
+    m_hdrConverter = {};
     m_framePool = nullptr;
     m_session = nullptr;
     m_item = nullptr;
@@ -230,20 +241,84 @@ bool SimpleCapture::TryResizeSwapChain(winrt::Direct3D11CaptureFrame const& fram
     return false;
 }
 
-bool SimpleCapture::TryUpdatePixelFormat()
+bool SimpleCapture::RefreshDisplayProfile()
 {
-    auto newFormat = m_pixelFormatUpdate.exchange(std::nullopt);
-    if (newFormat.has_value())
+    // Poll configuration only. No game frame, UI element or transient
+    // highlight participates in the exposure calculation.
+    m_nextDisplayCheck = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    auto profile = m_displayReader.Read(m_window);
+    if (m_profile == profile) return false;
+    m_profile = std::move(profile);
+    const bool fp16 = m_profile.curve.Enabled();
+    StructuredLogger::Record(m_profile.issue.empty() ? "info" : "warning", "capture", "capture-wgc-color",
+        std::string("format=") + (fp16 ? "FP16" : "BGRA8") +
+        " hdr=" + std::to_string(m_profile.hdr) + " whiteLevel=" + std::to_string(m_profile.whiteLevel) +
+        " peakNits=" + std::to_string(m_profile.peakNits) +
+        " inverseWhite=" + std::to_string(m_profile.curve.inverseWhite) +
+        " shoulder=" + std::to_string(m_profile.curve.shoulder) + " issue=" + m_profile.issue);
+    const auto desired = fp16 ? winrt::DirectXPixelFormat::R16G16B16A16Float :
+        winrt::DirectXPixelFormat::B8G8R8A8UIntNormalized;
+    if (m_pixelFormat == desired) return false;
+    m_pixelFormat = desired;
+    if (!fp16) m_hdrConverter = {};
+    return true;
+}
+
+void SimpleCapture::DisableHdr(const char* stage, HRESULT hr)
+{
+    // Keep the observed profile so a broken device is not retried every
+    // two seconds. A different profile or a new session can try FP16 again.
+    m_pixelFormat = winrt::DirectXPixelFormat::B8G8R8A8UIntNormalized;
+    m_hdrConverter = {};
+    StructuredLogger::Record("warning", "capture", "capture-wgc-hdr-fallback",
+        std::string("format=BGRA8 stage=") + stage + " hr=" + std::to_string(static_cast<long>(hr)));
+}
+
+void SimpleCapture::RecreatePool()
+{
+    m_recreatePending = true;
+    const auto recreate = [&] {
+        ResizeSwapChain();
+        m_framePool.Recreate(m_device, m_pixelFormat, FramePoolBuffers, m_lastSize);
+    };
+    try {
+        recreate();
+    } catch (const winrt::hresult_error& error) {
+        if (m_pixelFormat != winrt::DirectXPixelFormat::R16G16B16A16Float) throw;
+        DisableHdr("recreate-pool", error.code());
+        recreate();
+    }
+    m_recreatePending = false;
+    m_roiVerifyPending.store(true);
+}
+
+void SimpleCapture::CopyForReadback(ID3D11Texture2D* source, ID3D11Texture2D* staging, bool partial)
+{
+    const bool fp16 = m_pixelFormat == winrt::DirectXPixelFormat::R16G16B16A16Float;
+    auto destination = staging;
+    if (fp16)
     {
-        auto pixelFormat = newFormat.value();
-        if (pixelFormat != m_pixelFormat)
-        {
-            m_pixelFormat = pixelFormat;
-            ResizeSwapChain();
-            return true;
+        D3D11_TEXTURE2D_DESC desc{};
+        staging->GetDesc(&desc);
+        try {
+            destination = m_hdrConverter.Input(m_d3dDevice.get(), desc.Width, desc.Height);
+        } catch (const winrt::hresult_error& error) {
+            DisableHdr("converter", error.code());
+            m_recreatePending = true;
+            throw; // Drop this FP16 frame. Never reinterpret it as BGRA8.
         }
     }
-    return false;
+    if (partial)
+    {
+        for (const auto& slot : m_roiSlots)
+        {
+            D3D11_BOX region{ slot.x, slot.y, 0, slot.x + slot.width, slot.y + slot.height, 1 };
+            m_d3dContext->CopySubresourceRegion(destination, 0, 0, slot.rowOffset, 0, source, 0, &region);
+        }
+    }
+    else m_d3dContext->CopyResource(destination, source);
+    if (fp16)
+        m_d3dContext->CopyResource(staging, m_hdrConverter.Convert(m_d3dContext.get(), m_profile.curve));
 }
 
 // An exception escaping a WinRT frame callback terminates CoreHost; the client then reports a core
@@ -283,6 +358,21 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
     ++m_framesArrived;
     // Frame accounting is what distinguishes "the capture never delivers" from "we drop every frame".
     const auto frameNow = std::chrono::steady_clock::now();
+    if (m_recreatePending || (frameNow >= m_nextDisplayCheck && RefreshDisplayProfile()))
+    {
+        // The callback itself signals a queued frame in the old format.
+        // Recreating without consuming it can leave that frame at the head
+        // and stall delivery. Bound the drain even if the game keeps drawing.
+        for (int i = 0; i < FramePoolBuffers; ++i)
+        {
+            auto queued = sender.TryGetNextFrame();
+            if (!queued) break;
+            queued.Close();
+            ++m_framesSkipped;
+        }
+        RecreatePool();
+        return;
+    }
     if (m_lastFrameSummaryAt == std::chrono::steady_clock::time_point{} || frameNow - m_lastFrameSummaryAt >= std::chrono::seconds(2))
     {
         m_lastFrameSummaryAt = frameNow;
@@ -314,9 +404,23 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
     {
         auto startTime = std::chrono::high_resolution_clock::now();
         auto frame = sender.TryGetNextFrame();
+        if (!frame) return;
         swapChainResizedToFrame = TryResizeSwapChain(frame);
 
         auto surfaceTexture = GetDXGIInterfaceFromObject<ID3D11Texture2D>(frame.Surface());
+        D3D11_TEXTURE2D_DESC actual{};
+        surfaceTexture->GetDesc(&actual);
+        if (actual.Format != static_cast<DXGI_FORMAT>(m_pixelFormat))
+        {
+            ++m_framesSkipped;
+            RecordFrameDiagnostic("capture-wgc-unexpected-format", "format=" + std::to_string(actual.Format));
+            if (m_pixelFormat == winrt::DirectXPixelFormat::R16G16B16A16Float)
+            {
+                DisableHdr("surface-format", DXGI_ERROR_UNSUPPORTED);
+                m_recreatePending = true;
+            }
+            return;
+        }
 
         // If we have a dirty region visualizer, then we're running on a build
         // of Windows that supports dirty regions.
@@ -405,17 +509,7 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
                 readbackInfo["validRegions"].push_back({ slot.x, slot.y, slot.width, slot.height });
 
             const auto readbackStart = std::chrono::steady_clock::now();
-            for (const auto& slot : m_roiSlots)
-            {
-                D3D11_BOX region = {};
-                region.left = slot.x;
-                region.top = slot.y;
-                region.right = slot.x + slot.width;
-                region.bottom = slot.y + slot.height;
-                region.back = 1;
-                m_d3dContext->CopySubresourceRegion(m_roiStaging.get(), 0, 0, slot.rowOffset, 0,
-                    readbackSource, 0, &region);
-            }
+            CopyForReadback(readbackSource, m_roiStaging.get(), true);
             // Submitted for the same reason as the full copy below: nothing else in this path presents, so
             // a copy left in this context's command buffer never completes.
             m_d3dContext->Flush();
@@ -485,7 +579,7 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
             };
 
             const auto readbackStart = std::chrono::steady_clock::now();
-            m_d3dContext->CopyResource(m_stagingTexture.get(), readbackSource);
+            CopyForReadback(readbackSource, m_stagingTexture.get(), false);
             // Submit the copy now instead of leaving it in this context's command buffer: nothing else
             // in this path presents, so a copy that is never submitted never completes.
             m_d3dContext->Flush();
@@ -561,11 +655,9 @@ void SimpleCapture::ProcessFrame(winrt::Direct3D11CaptureFramePool const& sender
         }
     }
 
-    swapChainResizedToFrame = swapChainResizedToFrame || TryUpdatePixelFormat();
-
     if (swapChainResizedToFrame)
     {
-        m_framePool.Recreate(m_device, m_pixelFormat, 2, m_lastSize);
+        m_framePool.Recreate(m_device, m_pixelFormat, FramePoolBuffers, m_lastSize);
     }
 }
 
@@ -574,6 +666,7 @@ bool SimpleCapture::EnsureRoiStaging(ID3D11Texture2D* source)
     if (source == nullptr) return false;
     D3D11_TEXTURE2D_DESC desc = {};
     source->GetDesc(&desc);
+    if (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) desc.Format = WgcHdr::Converter::OutputFormat;
     if (desc.Width == 0 || desc.Height == 0) return false;
 
     // The consumer crops the client area out of this texture, so a box is the client-relative
@@ -635,8 +728,10 @@ bool SimpleCapture::EnsureRoiStaging(ID3D11Texture2D* source)
     stagingDesc.MiscFlags = 0;
     stagingDesc.MipLevels = 1;
     stagingDesc.ArraySize = 1;
-    if (FAILED(m_d3dDevice->CreateTexture2D(&stagingDesc, nullptr, m_roiStaging.put())))
+    const auto hr = m_d3dDevice->CreateTexture2D(&stagingDesc, nullptr, m_roiStaging.put());
+    if (FAILED(hr))
     {
+        RecordFrameDiagnostic("capture-wgc-roi-fallback", "staging hr=" + std::to_string(hr));
         m_roiStaging = nullptr;
         return false;
     }
@@ -652,11 +747,20 @@ bool SimpleCapture::EnsureRoiStaging(ID3D11Texture2D* source)
 
 void SimpleCapture::VerifyRoiAgainstFullFrame(ID3D11Texture2D* source, const D3D11_MAPPED_SUBRESOURCE& probed)
 {
-    if (source == nullptr || !EnsureStaging(source)) return;
-    m_d3dContext->CopyResource(m_stagingTexture.get(), source);
+    if (!EnsureStaging(source))
+    {
+        RecordFrameDiagnostic("capture-roi-verify-failed", "full staging unavailable");
+        return;
+    }
+    CopyForReadback(source, m_stagingTexture.get(), false);
     m_d3dContext->Flush();
     D3D11_MAPPED_SUBRESOURCE whole{};
-    if (FAILED(m_d3dContext->Map(m_stagingTexture.get(), 0, D3D11_MAP_READ, 0, &whole))) return;
+    const auto hr = m_d3dContext->Map(m_stagingTexture.get(), 0, D3D11_MAP_READ, 0, &whole);
+    if (FAILED(hr))
+    {
+        RecordFrameDiagnostic("capture-roi-verify-failed", "map hr=" + std::to_string(hr));
+        return;
+    }
 
     std::uint64_t compared = 0, mismatched = 0;
     int worst = 0;
@@ -695,6 +799,7 @@ bool SimpleCapture::EnsureStaging(ID3D11Texture2D* source){
     if (source == nullptr) return false;
     D3D11_TEXTURE2D_DESC desc = {};
     source->GetDesc(&desc);
+    if (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) desc.Format = WgcHdr::Converter::OutputFormat;
     if (m_stagingTexture && m_stagingWidth == desc.Width && m_stagingHeight == desc.Height && m_stagingFormat == desc.Format) return true;
     m_stagingTexture = nullptr;
     m_stagingWidth = 0; m_stagingHeight = 0; m_stagingFormat = DXGI_FORMAT_UNKNOWN;

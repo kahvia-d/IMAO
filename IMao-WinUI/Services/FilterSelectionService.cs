@@ -81,6 +81,10 @@ public sealed class FilterSelectionService : IDisposable
     public long Version { get { lock (gate) return version; } }
     public bool IsSyncPending { get { lock (gate) return acknowledgedVersion != version || acknowledgedEpoch != epoch; } }
     public bool IsSynchronizing { get { lock (gate) return running; } }
+    // 仅在同步确实失败或连接断开导致无法自动同步时为真，供底栏提示异常，避免正常勾选瞬间闪烁。
+    public bool IsSyncBlocked { get { lock (gate) return IsSyncPending && !running && (!connected || !retryRequested); } }
+    // 仅在已连接核心且同步失败挂起时才显示可点击的「重试同步」按钮（未连接时点击不会触发同步）。
+    public bool CanRetrySync { get { lock (gate) return connected && IsSyncPending && !running && !retryRequested; } }
     public bool HasSaveError { get { lock (gate) return saveError.Length > 0; } }
     public string SyncState { get { lock (gate) return saveError.Length > 0 ? "saveFailed" : running ? "syncing" : IsSyncPending ? "pending" : "saved"; } }
     public string Message

@@ -1,6 +1,7 @@
 #pragma once
 #include <chrono>
 #include <cmath>
+#include <optional>
 
 namespace DirectionHud {
 // Geometry belongs to the camera model, not to the lifetime of a velocity
@@ -14,6 +15,41 @@ struct AnchorHeading {
     Time at{}, observed{};
     double angle{};
     bool resolved{}, conflict{};
+    // Secondary motion signal for post-projection lead only. Neither a new
+    // direction reading nor a substitute for a missing fan.
+    std::optional<double> opticalRate{};
+    std::optional<double> pitchRate{};
+    void ObserveTilt(Time previous, double tilt, int support, double spread) {
+        pitchRate.reset();
+        const auto dt = std::chrono::duration<double>(at - previous).count();
+        if (at == observed && !conflict && previous != Time{} && dt > .008 && dt <= .065 && support >= 12 &&
+            spread >= 370 && std::abs(tilt / dt) < 215)
+            pitchRate = tilt / dt;
+    }
+    // Secondary display observation with independent temporal support.
+    // This signal cannot make a bearing or a projection eligible.
+    std::optional<double> sweepRate{};
+    static double Motion(Time previous, Time next, double turn, int support, double spread) {
+        const auto dt = std::chrono::duration<double>(next - previous).count();
+        if (previous != Time{} && dt > .008 && dt <= .085 && support >= 18 && spread >= 410 &&
+            std::abs(turn / dt) <= 255 && std::abs(turn) <= 11)
+            return turn / dt;
+        return 0.;
+    }
+    void ObserveSweep(Time previous, double turn, int support, double spread, double prior) {
+        sweepRate.reset();
+        const double rate = Motion(previous, at, turn, support, spread);
+        if (at == observed && !conflict && support >= 35 && spread >= 460 && rate * prior > 0 &&
+            std::abs(prior) > 28 && std::abs(rate - prior) < 110)
+            sweepRate = rate;
+    }
+    void ObserveFlow(Time previous, double turn, int support, double spread) {
+        opticalRate.reset();
+        const auto dt = std::chrono::duration<double>(at - previous).count();
+        if (at == observed && !conflict && previous != Time{} && dt > .008 && dt <= .085 && support >= 35 &&
+            spread >= 340 && std::abs(turn / dt) < 155)
+            opticalRate = turn / dt;
+    }
     bool Fresh(Time now) const {
         using namespace std::chrono_literals;
         return observed != Time{} && observed <= at && at <= now &&

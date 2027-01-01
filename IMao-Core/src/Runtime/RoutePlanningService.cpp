@@ -69,6 +69,7 @@ struct Runtime {
     std::unordered_map<int,std::shared_ptr<const MarkerCatalog>> catalog;
     std::unordered_map<std::string,std::string> names;
     std::vector<ItemDatas> visible;
+    AutoRoute::BulkScope bulkScope;
     std::unordered_set<std::string> visibleKeys,completed;
     int gapFillVisibleCount=0;
     AutoRoute::Start mapStart,player;
@@ -242,12 +243,25 @@ std::string CollectionNameLocked(const std::string& id){
 // Everything that has to happen once a route file is gone, in one place: the navigation it was
 // running and the preview that was standing in for it. Deleting one route and deleting a whole
 // collection must not drift apart on this.
-void DeleteRouteLocked(const std::string& routeId) {
+// 统计 Auto/Hand 全目录中匹配同一路线 ID 的条目数，供单删、删合集与覆盖导入在执行删除前统一拒绝跨目录 ID 冲突（P0-B）。
+int CountSavedRoutesByIdLocked(const std::string& routeId) {
+    int count = 0;
+    for (const auto& row : R().saved)
+        if (AutoRoute::SameRouteId(row.value("id", std::string{}), routeId)) ++count;
+    return count;
+}
+void DeleteRouteLocked(const std::string& routeId, std::optional<bool> exactHandDrawn = std::nullopt) {
     auto& r=R();
     auto canonical=routeId;
-    for(const auto& row:r.saved)if(AutoRoute::SameRouteId(row.value("id",std::string{}),routeId)) {canonical=row.at("id").get<std::string>();break;}
+    for(const auto& row:r.saved){
+        if(!AutoRoute::SameRouteId(row.value("id",std::string{}),routeId))continue;
+        if(exactHandDrawn.has_value()&&row.value("handDrawn",false)!=*exactHandDrawn)continue;
+        canonical=row.at("id").get<std::string>();break;
+    }
     r.deletionRecoveryPending=true;
-    r.store->Delete(r.profile,canonical,[&]{DrawItemBase::RemoveFreePointCompletions(r.profile,canonical);});
+    auto cleanup=[&]{DrawItemBase::RemoveFreePointCompletions(r.profile,canonical);};
+    if(exactHandDrawn.has_value())r.store->DeleteExact(r.profile,canonical,*exactHandDrawn,cleanup);
+    else r.store->Delete(r.profile,canonical,cleanup);
 }
 void ForgetDeletedRouteLocked(const std::string& routeId){
     auto& r=R();
@@ -1092,7 +1106,8 @@ AutoRoute::DrawVisibility RoutePlanningService::DrawingVisibility(){
     result.navigating=NavigationLocked()=="navigating";return result;
 }
 bool RoutePlanningService::PlanningMode(){std::scoped_lock lock(R().mutex);return R().enabled||R().handDraft.Active();}
-void RoutePlanningService::ObserveMap(int scene,const std::vector<ItemDatas>& visible,const std::vector<ItemDatas>* displayed){
+void RoutePlanningService::ObserveMap(int scene,const std::vector<ItemDatas>& visible,
+    const std::vector<ItemDatas>* displayed,const AutoRoute::BulkScope& scope){
     auto& r=R();bool changed=false;
     {std::scoped_lock lock(r.mutex);if(!r.ready||!Scene::IsKnown(scene))return;
         const auto before=HiddenLocked();
@@ -1108,7 +1123,10 @@ void RoutePlanningService::ObserveMap(int scene,const std::vector<ItemDatas>& vi
         for(const auto& p:visible)if(GapFillAllows(scene,p)){filtered.push_back(p);keys.insert(AutoRoute::Key(p));}
         const auto& displayCandidates=displayed?*displayed:visible;
         const int displayCount=static_cast<int>(std::count_if(displayCandidates.begin(),displayCandidates.end(),[&](const auto& p){return GapFillAllows(scene,p);}));
-        if(keys!=r.visibleKeys||displayCount!=r.gapFillVisibleCount){++r.revision;r.visibilityEventPending=true;}
+        // The same icons can remain visible across a floor transition. Invalidate
+        // gestures frozen on the old floor without clearing the player's draft.
+        if(scope!=r.bulkScope||keys!=r.visibleKeys||displayCount!=r.gapFillVisibleCount){++r.revision;r.visibilityEventPending=true;}
+        r.bulkScope=scope;
         r.gapFillVisibleCount=displayCount;
         r.visible=std::move(filtered);r.visibleKeys=std::move(keys);
         if(r.enabled){auto& draft=r.drafts[scene];if(r.pendingNew){draft={};r.pendingNew=false;++r.revision;changed=true;}
@@ -1215,10 +1233,11 @@ void RoutePlanningService::ObserveProximity(const AutoRoute::ProximityObservatio
         const auto& item=r.active->stops[target];
         const bool eligible=AutoRoute::IsFreeStop(item)?item.freeCategory==FreePointCategory::Daily:
             DrawItemBase::IsRefreshablePoint(item.nameId)||DrawItemBase::IsRefreshablePointId(item.itemId);
-        // 刷怪采集直接以当前小地图帧的可靠性与动态有效期为准，进入触发范围即自动标记。
-        const bool inRange=r.farmMode&&NavigationLocked()=="navigating"&&proximityValid&&eligible&&
+        // 仅采集列表过滤了跨层点位，实时重排使用的平面距离不能单独触发自动完成。
+        const auto* candidate=r.farmMode?observation.Find(observation.targetKey):nullptr;
+        const bool inRange=candidate&&NavigationLocked()=="navigating"&&proximityValid&&eligible&&
             !(r.handDraft.EditingSaved()&&r.handDraft.RouteId()==r.active->id)&&
-            std::isfinite(observation.distancePixels)&&observation.distancePixels<FarmMode::Range::Pixels();
+            std::isfinite(candidate->distancePixels)&&candidate->distancePixels<FarmMode::Range::Pixels();
         if(inRange){
             // Persistence does not publish while this lock owns the current target identity.
             try {
@@ -1282,15 +1301,27 @@ Json RoutePlanningService::Command(const Json& command){
         }else if(action=="end"){InvalidateLocked();r.enabled=false;r.tool="pan";r.message=DisplayLanguage::Choose("已退出选点，草稿保留", "Selection closed. Draft kept.");}
         else if(action=="tool"){
             const auto tool=command.value("tool","pan");if(tool!="pan"&&tool!="box"&&tool!="rectangle"&&tool!="lasso"&&tool!="point"&&tool!="start")throw std::invalid_argument(DisplayLanguage::Choose("选点工具无效", "Invalid tool"));
+            // 直接点击 6 工具轨任意工具即可无缝激活选点模式，未绑定场景时自动挂接当前观测场景与起点。
+            if(!Scene::IsKnown(r.scene)&&Scene::IsKnown(r.observedScene)){
+                r.scene=r.observedScene;
+                if(!r.drafts[r.scene].start.valid&&r.mapStart.valid&&r.mapStart.sceneId==r.scene)r.drafts[r.scene].start=r.mapStart;
+            }
             r.tool=tool=="rectangle"?"box":tool;r.enabled=true;
         }else if(action=="setStart"){
             if(command.value("sceneId",0)!=r.scene)throw std::runtime_error(DisplayLanguage::Choose("起点不属于当前地图", "Start belongs to another map"));
             const Coordinate roc(command.at("x").get<double>(),command.at("y").get<double>());if(!Finite(roc))throw std::runtime_error(DisplayLanguage::Choose("起点坐标无效", "Invalid start coordinates"));
             auto& draft=DraftLocked();InvalidateLocked();draft.start={r.scene,roc,"manual",0,r.epoch.load(),true};draft.preview.reset();r.tool="pan";r.message=DisplayLanguage::Choose("已设置手动起点", "Start set manually");
         }else if(action=="add"||action=="addVisible"){
+            if(action=="addVisible"){
+                if(!Scene::IsKnown(r.scene)&&Scene::IsKnown(r.observedScene)){
+                    r.scene=r.observedScene;
+                    if(!r.drafts[r.scene].start.valid&&r.mapStart.valid&&r.mapStart.sceneId==r.scene)r.drafts[r.scene].start=r.mapStart;
+                }
+                r.enabled=true;
+            }
             std::vector<std::string> keys;
             if(action=="add") keys=command.at("keys").get<std::vector<std::string>>();
-            else for(const auto& p:r.visible)if(AutoRoute::IsSurfaceTarget(p))keys.push_back(AutoRoute::Key(p));
+            else for(const auto& p:r.visible)if(r.bulkScope.Includes(p))keys.push_back(AutoRoute::Key(p));
             AddLocked(keys);
         }else if(action=="toggle"||action=="remove"){
             auto& draft=DraftLocked();const auto key=command.at("key").get<std::string>();
@@ -1325,8 +1356,37 @@ Json RoutePlanningService::Command(const Json& command){
             RefreshCompletedLocked();r.message=DisplayLanguage::Choose("已退出导航并隐藏路线，保存的路线和完成记录保留", "Navigation ended. Saved routes and progress retained.");
         }else if(action=="delete"){
             const auto id=command.at("routeId").get<std::string>();
+            // 无条件在锁内扫描并拒绝 Auto/Hand 跨目录重复 ID，按已校验的具体目录精确删除，
+            // 覆盖局内工具台与桌面管理页等全部删除入口，彻底阻断错删另一目录文件（P0-B / P0-A）。
+            ReloadSavedLocked();
+            const Json* matched = nullptr;
+            int matchCount = 0;
+            for (const auto& row : r.saved) {
+                if (AutoRoute::SameRouteId(row.value("id", std::string{}), id)) {
+                    matched = &row;
+                    ++matchCount;
+                }
+            }
+            if (matchCount == 0)
+                throw std::runtime_error(DisplayLanguage::Choose("要删除的自动路线不存在", "Route to delete not found"));
+            if (matchCount > 1)
+                throw std::runtime_error(DisplayLanguage::Choose("存在重复路线 ID 冲突，已取消删除，请刷新列表核对", "Duplicate route ID conflict. Deletion canceled."));
+            if (command.contains("expectedCollection") &&
+                AutoRoute::NormalizeCollectionId(matched->value("collection", std::string{})) !=
+                AutoRoute::NormalizeCollectionId(command.at("expectedCollection").get<std::string>()))
+                throw std::runtime_error(DisplayLanguage::Choose("当前路线所在合集已变化，请重新选择", "Route collection changed. Select again."));
+            if (command.contains("expectedHandDrawn") &&
+                matched->value("handDrawn", false) != command.at("expectedHandDrawn").get<bool>())
+                throw std::runtime_error(DisplayLanguage::Choose("当前路线类型已变化，请重新选择", "Route type changed. Select again."));
+            if (command.contains("expectedStopCount") &&
+                matched->value("stopCount", -1) != command.at("expectedStopCount").get<int>())
+                throw std::runtime_error(DisplayLanguage::Choose("当前路线内容已变化，请重新选择", "Route contents changed. Select again."));
+            if (command.contains("expectedName") &&
+                matched->value("name", std::string{}) != command.at("expectedName").get<std::string>())
+                throw std::runtime_error(DisplayLanguage::Choose("当前路线名称已变化，请重新选择", "Route name changed. Select again."));
+            const bool exactHandDrawn = matched->value("handDrawn", false);
             const bool removingActive=r.active&&AutoRoute::SameRouteId(r.active->id,id);
-            try {DeleteRouteLocked(id);}
+            try {DeleteRouteLocked(id, exactHandDrawn);}
             catch(const AutoRoute::DeleteRollbackFailure&){
                 if(removingActive)StopNavigationLocked();
                 ReloadSavedLocked();RefreshCompletedLocked();
@@ -1391,20 +1451,24 @@ Json RoutePlanningService::Command(const Json& command){
             const auto* found=AutoRoute::RouteCollections::Find(r.collections,AutoRoute::NormalizeCollectionId(id));
             if(!found)throw std::runtime_error(DisplayLanguage::Choose("要删除的合集不存在", "Collection to delete not found"));
             const auto name=found->name,collectionId=found->id;
-            // Deleting a collection takes its routes with it — that is the rule the player picked.
-            // The victims are collected from the rows the interface is showing, so what is deleted
-            // is exactly what the confirmation counted.
-            std::vector<std::string> doomed;
+            // 删除合集前先刷新全目录并做重复 ID 预检：若任一待删路线在 Auto/Hand 存在跨目录同名 ID 冲突，
+            // 直接拒绝整次删除，防止清理自由点记录、活动导航指针或手绘草稿时误伤另一合集中的路线（P0-B）。
+            ReloadSavedLocked();
+            struct DoomedRoute { std::string id; bool handDrawn; };
+            std::vector<DoomedRoute> doomed;
             for(const auto& row:r.saved)
                 if(AutoRoute::SameRouteId(row.value("collection",std::string{AutoRoute::DefaultCollectionId}),collectionId))
-                    doomed.push_back(row.value("id",std::string{}));
+                    doomed.push_back({row.value("id",std::string{}), row.value("handDrawn",false)});
+            for(const auto& item:doomed)
+                if(CountSavedRoutesByIdLocked(item.id)>1)
+                    throw std::runtime_error(DisplayLanguage::Choose("合集中存在跨目录重复路线 ID 冲突，已取消删除，请刷新列表核对", "Duplicate route ID conflict in collection. Deletion canceled."));
             const bool removingActive=r.active&&std::any_of(doomed.begin(),doomed.end(),
-                [&](const std::string& routeId){return AutoRoute::SameRouteId(r.active->id,routeId);});
+                [&](const DoomedRoute& item){return AutoRoute::SameRouteId(r.active->id,item.id);});
             std::size_t removed=0;std::string failure;
-            for(const auto& routeId:doomed){
-                try {DeleteRouteLocked(routeId);ForgetDeletedRouteLocked(routeId);++removed;}
+            for(const auto& item:doomed){
+                try {DeleteRouteLocked(item.id, item.handDrawn);ForgetDeletedRouteLocked(item.id);++removed;}
                 catch(const AutoRoute::DeleteRollbackFailure&){
-                    if(r.active&&AutoRoute::SameRouteId(r.active->id,routeId))StopNavigationLocked();
+                    if(r.active&&AutoRoute::SameRouteId(r.active->id,item.id))StopNavigationLocked();
                     ReloadSavedLocked();RefreshCompletedLocked();
                     throw;
                 }catch(const std::exception& error){if(failure.empty())failure=error.what();}
@@ -1565,10 +1629,17 @@ Json RoutePlanningService::Command(const Json& command){
                 const auto* clash=AutoRoute::RouteCollections::FindByName(r.collections,bundle.collectionName);
                 if(!clash)throw std::runtime_error(DisplayLanguage::Choose("没有叫「", "No collection named “")+bundle.collectionName+DisplayLanguage::Choose("」的合集可以覆盖", "” to overwrite"));
                 target=clash->id;
+                // 覆盖导入删除原合集路线前同样做全目录重复 ID 预检，避免误清另一合集同 ID 手绘路线的自由点记录与编辑草稿（P0-B）。
+                ReloadSavedLocked();
+                for(const auto& row:r.saved){
+                    if(!AutoRoute::SameRouteId(row.value("collection",std::string{AutoRoute::DefaultCollectionId}),target))continue;
+                    if(CountSavedRoutesByIdLocked(row.value("id",std::string{}))>1)
+                        throw std::runtime_error(DisplayLanguage::Choose("目标合集中存在跨目录重复路线 ID 冲突，已取消覆盖导入，请刷新列表核对", "Duplicate route ID conflict in target collection. Overwrite canceled."));
+                }
                 for(const auto& row:r.saved){
                     if(!AutoRoute::SameRouteId(row.value("collection",std::string{AutoRoute::DefaultCollectionId}),target))continue;
                     const auto removed=row.value("id",std::string{});
-                    try {DeleteRouteLocked(removed);}
+                    try {DeleteRouteLocked(removed, row.value("handDrawn", false));}
                     catch(const AutoRoute::DeleteRollbackFailure&){if(r.active&&AutoRoute::SameRouteId(r.active->id,removed))StopNavigationLocked();ReloadSavedLocked();RefreshCompletedLocked();throw;}
                     catch(...){ReloadSavedLocked();RefreshCompletedLocked();throw;}
                     ForgetDeletedRouteLocked(removed);

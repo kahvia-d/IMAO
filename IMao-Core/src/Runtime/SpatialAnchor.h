@@ -231,7 +231,8 @@ inline std::optional<Anchor> ProjectAnchor(int width, int height, double east, d
 
 inline std::optional<Anchor> ProjectWorldAnchor(int width,int height,double heading,CameraView camera,
         std::string_view id,MarkerElevation verified,const std::optional<NavigationHeight::Fix>& player,
-        NavigationHeight::Clock::time_point now,const std::optional<NavigationHeight::Fix>& readout={}) {
+        NavigationHeight::Clock::time_point now,const std::optional<NavigationHeight::Fix>& readout={},
+        AnchorPosition* resolvedTarget=nullptr) {
     if (!player || !player->Fresh(now)) return {};
     const auto target=LookupAnchorPosition(id,verified);
     if (!target) return {};
@@ -239,7 +240,11 @@ inline std::optional<Anchor> ProjectWorldAnchor(int width,int height,double head
     // cell. Only the original observation at the same time defines that cell.
     const auto& source=readout && readout->at==player->at ? *readout : *player;
     const auto a=camera.adjustment.Resolve(camera.pivot,source.x,source.y,source.at,now);
-    return ProjectOffset(width,height,target->x-player->x-a.east,target->y-player->y-a.south,
+    // Let the display predictor reuse this verified point. The output
+    // is written only on success, after the same frustum and depth tests.
+    auto result=ProjectOffset(width,height,target->x-player->x-a.east,target->y-player->y-a.south,
                          heading+a.yaw,camera,target->z-player->z-a.up);
+    if (result && resolvedTarget) *resolvedTarget=*target;
+    return result;
 }
 }

@@ -174,8 +174,8 @@ public partial class App : Application
             nint captureWindow = WinRT.Interop.WindowNative.GetWindowHandle(window);
             async Task Frame(string name)
             {
-                if(MapToolsRuntime.Native.Foreground != captureWindow) throw new InvalidOperationException("动画截帧需要测试窗口保持前台");
-                await MapToolsRuntime.Native.CaptureAsync(captureWindow,Path.Combine(AppContext.BaseDirectory,name));
+                if(Native.Foreground != captureWindow) throw new InvalidOperationException("动画截帧需要测试窗口保持前台");
+                await Native.CaptureAsync(captureWindow,Path.Combine(AppContext.BaseDirectory,name));
             }
             if(captureAnimation)
             {
@@ -464,6 +464,67 @@ public partial class App : Application
                 "导出的就是勾中的那几条：" + exportJson);
             Check(exportJson.Contains("selected.json"), "导出用的是对话框给出的路径：" + exportJson);
             Check(batchBar.Visibility == Visibility.Collapsed, "导出结束后退出批量模式");
+
+            // 两条同名路线模拟开始探索后切回桌面。批量勾选只属于当前档案、当前视图。
+            var savedState = core.RoutePlanning;
+            var batchState = savedState with
+            {
+                Active = active with { Id = "world", Name = "自动路线", Stops = [stop with { Completed = true }] },
+                NavigationStatus = "finished", CurrentTarget = null,
+                SavedRoutes = [
+                    new SavedAutomaticRoute { Id = "lahai", Name = "自动路线", SceneName = "Lahai", StopCount = 43 },
+                    new SavedAutomaticRoute { Id = "world", Name = "自动路线", SceneName = "World", StopCount = 30 }
+                ],
+                Collections = [new RouteCollection { Id = "default", Name = "默认合集", Current = true, RouteCount = 2 }]
+            };
+            core.PublishRoute(batchState);
+            Invoke(page, "RouteBatchEnter_Click", batchBar);
+            var summary = (TextBlock)page.FindName("RouteBatchSummary")!;
+            CheckBox[] BatchBoxes()
+            {
+                list.UpdateLayout();
+                return Descendants(list).OfType<CheckBox>().Where(box => box.Visibility == Visibility.Visible).ToArray();
+            }
+            string[] CheckedIds() => BatchBoxes().Where(box => box.IsChecked == true)
+                .Select(box => ((SavedAutomaticRoute)box.DataContext).Id).ToArray();
+            var first = BatchBoxes()[0];
+            Check(CheckedIds().Length == 0, "退出后再次进入批量模式时没有残留勾选");
+            first.IsChecked = true;
+            Invoke(page, "RouteRowCheck_Click", first);
+            core.PublishRoute(FreshRows(batchState));
+            Check(CheckedIds().SequenceEqual(["lahai"]) && summary.Text.Contains("已选 1 条"),
+                "同内容的路线推送不清空勾选，也不勾选另一条同名路线");
+            Check(ReferenceEquals(first, BatchBoxes()[0]), "仅推送状态时保留原勾选框，避免中断正在进行的点击");
+            var reordered = FreshRows(batchState) with
+            {
+                Active = null, Message = "导航已结束", Revision = batchState.Revision + 1,
+                SavedRoutes = [batchState.SavedRoutes[1], batchState.SavedRoutes[0] with { Name = "改名后" }]
+            };
+            core.PublishRoute(reordered);
+            Check(CheckedIds().SequenceEqual(["lahai"]) && summary.Text.Contains("改名后") &&
+                list.Items[0] is SavedAutomaticRoute { Id: "world", Current: false },
+                "顺序、名称和导航状态更新后按路线 ID 保留勾选，摘要与当前路线标记跟随更新");
+            Invoke(page, "RouteBatchSelectAll_Click", batchBar);
+            Check(CheckedIds().Length == 2 && summary.Text.Contains("已选 2 条"), "全选同时更新勾选框和计数");
+            core.PublishRoute(FreshRows(reordered));
+            Invoke(page, "RouteBatchSelectAll_Click", batchBar);
+            Check(CheckedIds().Length == 0 && !summary.Text.Contains("已选"), "路线推送后再按全选可以清空");
+            core.PublishRoute(FreshRows(reordered));
+            Check(CheckedIds().Length == 0, "再次推送状态不会恢复已清空的勾选");
+            Invoke(page, "RouteBatchSelectAll_Click", batchBar);
+            core.PublishRoute(reordered with { SavedRoutes = [reordered.SavedRoutes[0]] });
+            core.PublishRoute(FreshRows(reordered));
+            Check(CheckedIds().SequenceEqual(["world"]), "消失后重新出现的路线不恢复旧勾选");
+            core.PublishRoute(FreshRows(reordered) with { ProfileId = "other" });
+            Check(CheckedIds().Length == 0, "切换到含同 ID 路线的另一档案时清空勾选");
+            Invoke(page, "RouteBatchSelectAll_Click", batchBar);
+            Invoke(page, "CollectionChip_Click", ((Panel)page.FindName("RouteCollectionChips")!).Children.OfType<Button>()
+                .Single(chip => Equals(chip.Tag, "default")));
+            Check(CheckedIds().Length == 0, "从全部切换到具体合集时清空批量勾选");
+            Invoke(page, "RouteBatchExit_Click", batchBar);
+            core.PublishRoute(savedState);
+            Invoke(page, "CollectionChip_Click", ((Panel)page.FindName("RouteCollectionChips")!).Children.OfType<Button>()
+                .Single(chip => Equals(chip.Tag, "all")));
 
             // 6c. 导入：文件类型决定问哪一句，同名合集才问「覆盖还是新建」。
             FunctionPage.OpenBundlePath = _ => @"C:\fixture\incoming.json";

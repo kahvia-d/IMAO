@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string] $Cache = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'IMao-WinUI\GuideCache'),
     [ValidateRange(1,10)][int] $Pairs = 3,
@@ -34,9 +34,9 @@ try {
         & $native --preview $fixture
         return
     }
-    & "$repo\Tests\GuideWindowRuntime\Build.ps1"
+    # 局内攻略/助手已完全统一为原生 NativeGuide，默认直接基准测 NativeGuide。
     & python "$PSScriptRoot\compare.py" $lab --pairs $Pairs --output final
-    if ($LASTEXITCODE) { throw 'Comparison failed' }
+    if ($LASTEXITCODE) { throw 'Benchmark failed' }
     Import-Csv "$lab\final\summary.csv" | Format-Table pair,ui,launch_to_first_ms,next_p95_ms,photos_avg_working,peak_working,idle2_working
 }
 finally { Pop-Location }

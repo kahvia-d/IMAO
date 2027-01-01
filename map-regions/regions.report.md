@@ -11,7 +11,7 @@
 | 拉古那 | `laguna` | overworld | 8 | 3 | 10 | 5619 | x 5..15, y -12..0 | 79 | 79 | validated |
 | 七丘 | `qiqiu` | overworld | 8 | 4 | 2 | 1437 | x 12..17, y -16..-10 | 30 | 30 | validated |
 | 冰原地表 | `roysurface` | overworld | 8 | 6 | 5 | 1531 | x -4..2, y 4..13 | 68 | 68 | validated |
-| 布法罗山脉 | `buffalo` | overworld | 8 | 9 | 7 | 2753 | x 13..18, y 3..8 | 32 | 32 | validated |
+| 布法罗山脉 | `buffalo` | overworld | 8 | 9 | 7 | 2931 | x 13..18, y 3..8 | 32 | 32 | validated |
 | 黑海岸群岛 | `blackshores` | overworld | 8 |  | 1 | 353 | x 3..7, y -2..2 | 16 | 16 | validated |
 | 拉海洛 | `lahai` | subworld | 906 | 5 | 9 | 2536 | x -7..4, y 3..13 | 132 | 110 | calibrated |
 | 黯原 | `darkplain` | subworld | 909 | 7 | 4 | 706 | x -2..5, y -3..3 | 56 | 25 | calibrated |
@@ -22,7 +22,7 @@
 | 时隙废都 | `timeriftruins` | subworld | 910 |  | 1 | 59 | x -2..3, y -2..3 | 36 | 4 | calibrated |
 | 梦枢天罗 | `mengshutianluo` | subworld | 912 | 8 | 1 | 473 | x -2..3, y -2..3 | 36 | — | calibrated |
 
-- 点位合计：**27126**（大世界 22001）
+- 点位合计：**27304**（大世界 22179）
 - 窗口格数合计：**1265**（点位推导的窗口含每侧 2 块覆盖边距，实测足迹的窗口不含边距）
 - 实际有图瓦片共 **634** 张，覆盖 14 个地区。大世界按 `tiles/world.manifest.json` 统计，其他地区按 `tiles/tiles.manifest.json` 和 `footprints/` 统计。
 - 相邻地区的窗口在 frame 8 上会交叠。估算下载量时按归档的唯一文件计数，排除上游缺失的格子。

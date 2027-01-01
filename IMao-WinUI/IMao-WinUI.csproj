@@ -37,8 +37,10 @@
 
   <!-- Only the apphost, entry assembly and its two manifests are distinct.
        The self-contained .NET runtime and all other assemblies ship once. -->
+  <!-- 桌面主程序与轻量后台共同复用 GameToolsWindow 与 BackgroundPad，只排除轻量后台进程入口与泵。 -->
   <ItemGroup>
-    <Compile Remove="Background\*.cs" />
+    <Compile Remove="Background\BackgroundServices.cs" />
+    <Compile Remove="Background\GameServicePump.cs" />
   </ItemGroup>
   <Target Name="StageGameServices" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(DesignTimeBuild)'!='true'">
     <PropertyGroup>

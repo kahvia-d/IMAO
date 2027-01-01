@@ -1,47 +1,71 @@
-# 库街区瓦片特征包
+# 构建地图地区包
 
-原项目的测试程序会下载库街区的大量公开瓦片、先拼成一张很大的 `Map.png`，再用 SURF 写出 `Map_features.yml`。这能工作，但临时图像很大、制作过程不可复现，也容易在下载中断时留下半成品。
+地区包让程序能从截图中识别一块地图。上游点位表提供宝箱和材料的位置，瓦片提供街道、海岸和建筑图案。两种数据需要落在同一坐标平面。
 
-本项目现在使用等价但更稳妥的逐瓦片流程：每张 1024×1024 PNG 独立提取 SURF，随后依照库街区前端公开的坐标换算和本项目 `World` 坐标变换落到同一内部坐标系，最后汇总各瓦片特征（2026-09-06 已取消按 420 像素网格截断到 160 条的旧规则）。描述子和关键点始终成对保留，避免旧测试代码排序时可能出现的错配。
+## 地区包的组成
 
-## 注册表和各地区独立包
+| 文件 | 作用 |
+|---|---|
+| `manifest.json` | 包的身份、来源和参考图验证信息 |
+| `features.imf` | 由地表与楼层图像提取的特征，供几何匹配使用 |
+| `visual-index.imx` | 从当前画面检索可能匹配的瓦片，使用共享词汇表 |
+| `layered-floors/floor-index.json` | 有楼层的地区用它标明哪些特征属于各层 |
 
-`Assets/FeaturesDatas/kuro-tile-packs.json` 是瓦片包注册表。运行时、视觉索引生成器、回归程序和 WinUI 打包步骤都会按它加载，而不是只写死梦州。2026-11-12 注册表列出 14 个小写地区目录：`avinoleum`、`blackshores`、`darkplain`、`fabricatorium`、`jinzhou`、`laguna`、`lahai`、`lowervault`、`mengshutianluo`、`mengzhou`、`qiqiu`、`roysurface`、`tethys`、`timeriftruins`。玩家选择后的宿主快照只包含可加载的已启用包；缺失包应在生成宿主快照时排除，不能把已注册包加载失败解释为静默跳过。
+[地区注册表](../../map-regions/regions.json)描述应该怎样划分地图。[包注册表](../../Assets/FeaturesDatas/kuro-tile-packs.json)决定构建和装载使用哪些包。运行中的程序还受实际资源快照和场景开放状态限制。
 
-每个新地区都必须归档自己的瓦片并生成 `manifest.json`、`features.imf` 和 `visual-index.imx`；`features.yml` 是生成阶段的中间源，不是所有当前交付包必须附带的运行时载荷，并在清单中写入场景 ID、库街区 state、坐标换算和所有瓦片/特征哈希。只有对应地区已经获得运行时开放批准，运行时才会将该包合入视觉索引。
+## 重建一个已有地区
 
-大世界 `World` 现在由 `jinzhou`、`mengzhou`、`laguna`、`qiqiu`、`roysurface`、`blackshores` 区域包覆盖。旧 `Map_features.imf` / `Map_visual_index.imx` 已从程序资源树退役（`13cbd29`），XML 源亦已删除（`39495f0`）；共享词表为 `Assets/FeaturesDatas/Map_visual_vocabulary.imx`。不能再以旧基础库覆盖黑海岸为由省略 `blackshores` 包。
+在仓库根目录加载 `. .\scripts\Enter-DevEnvironment.ps1`。重建前核对所选地区、地表与图层的来源版本，以及本地归档是否覆盖需要的格子。缺少归档时先确认需要补齐哪些文件。
 
-`-SkipReferenceVerification` 只适合为当前区域覆盖中确实缺失、且边界已经确认的新瓦片区域临时制作补充包。它会保留完整来源哈希并在清单中明确标为“未实机校验”；标准测试仍会拒绝该包，除非显式传入 `-AllowUnverified`。这不适用于新顶层场景的发布，也不能据此宣称定位准确。
-
-## 单包制作接口与历史梦州默认值
-
-脚本保留的历史默认命令围绕已验证位置 `(-6725, -919)` 下载 `state 8` 的 5×5 瓦片，并生成 `Assets/FeaturesDatas/KuroTilePacks/Dreamzhou`。梦州和今州同属 `World`，因此无需新增场景 ID 或点位坐标换算。当前生产注册表使用 `mengzhou`，下面不带参数的命令仅展示旧默认值；生产重建应使用 `Invoke-MapRegionRebuild.ps1` 和当前地区定义，或显式传入包 ID、范围与离线归档。不要把默认 `Dreamzhou` 目录当成现行注册包。
+1. 使用[注册表检查](../../scripts/Test-MapRegionRegistry.ps1)确认点位归属和瓦片范围。不确定地区编号时查[地区对照表](../../map-regions/README.md)。
+2. 使用[地区重建脚本](../../scripts/Invoke-MapRegionRebuild.ps1)，先看它列出的地区、场景、瓦片范围和跳过项。默认只检查计划，显式加 `-Apply` 才会生成包。已有地区可以用 `-UseShippedReference` 复用同一地区的锚点和参考图。
+3. 有楼层时，使用[分层构建脚本](../../scripts/Invoke-LayeredMapRollout.ps1)生成合成图像和索引。逐个 `frame` 读取图层清单里的 `resourceVersion`，与该平面的地表版本配对。不同平面可以存放在不同代次目录。关联瓦片时先把坐标解析为整数，避免 `0_0.png` 和 `-0_0.png` 拼写不同导致漏层。
+4. 检查输出包，再对同一批真实截图重跑定位。比较正确场景、几何匹配数量和最终位置。仅成功解析索引不足以证明能定位。
 
 ```powershell
-# 只下载到临时目录、校验并生成差异摘要；不写入 Assets。
-.\scripts\Sync-KuroMapFeaturePack.ps1 -Check
-
-# 完整生成并在全部校验通过后写入运行时资源。
-.\scripts\Sync-KuroMapFeaturePack.ps1 -Apply
-
-# 离线复核已生成包的清单、哈希、XML、二进制资源和特征数量。
-.\scripts\Test-KuroMapFeaturePack.ps1
+. .\scripts\Enter-DevEnvironment.ps1
+.\scripts\Test-MapRegionRegistry.ps1
+.\scripts\Invoke-MapRegionRebuild.ps1 -RegionId lowervault -UseShippedReference
 ```
 
-可将 `-AnchorWorldX`、`-AnchorWorldY` 改为新的游戏坐标，`-TileRadius` 设为 1–4。上游地图边界不是正方形时，可同时指定 `-TileMinX/-TileMaxX/-TileMinY/-TileMaxY`；四项必须一起提供、必须包含锚点瓦片，默认上限为 256 张，可用 `-MaxTiles` 在 1–4096 范围内明确调整。每个包的 `manifest.json` 记录库街区资源版本、来源瓦片边界和哈希、特征哈希与数量；下载、PNG 校验或 SURF 生成任何一步失败时，已有包不会被覆盖。
+上面两步只检查注册表和计划。检查输出的 `frame`、范围、素材代次和跳过项。出现代次替换警告时，先核对 `tiles.manifest.json` 里记录的逐文件比对依据。
 
-生成新区包时必须显式给出场景、state、四点校准得到的原点/缩放和该地区的参考小地图。例如：
+下层金库有分层地图。下面的构建示例假设本机已有与地表匹配的图层归档，用 `-RebuildLayers` 一并重建各层合成图。已有经过核对的同代合成图时可以复用。若没有合成图，也没有要求重建，脚本可能只生成地表内容。
 
 ```powershell
-.\scripts\Sync-KuroMapFeaturePack.ps1 -Apply -PackId lowervault -Scene LowerVault -State 902 `
+.\scripts\Invoke-MapRegionRebuild.ps1 -RegionId lowervault -UseShippedReference -RebuildLayers -Apply
+.\scripts\Test-KuroMapFeaturePack.ps1 -PackRoot .\out\map-regions\packs\lowervault
+```
+
+验证时换成当次生成的目录，默认是 `out/map-regions/packs/<地区编号>`。核对清单、参考图和 `layeredFloors`。例如仓库中的下层金库包包含 10 个楼层条目。改动前后数量不同时，逐层检查变化。若只运行了计划检查，目录里看到的可能还是上次的文件。
+
+## 新增独立场景
+
+| 阶段 | 操作 | 进入下一步的依据 |
+|---|---|---|
+| 地区身份 | [同步点位](KuroMapDataSource.md)，在[场景定义](../../IMao-Core/src/Coordinate/CoordinateStruct.h)登记独立平面，设置 `requiresGameValidation` | 注册表已能定位到要测量的候选范围 |
+| 覆盖范围 | 用[瓦片测量脚本](../../scripts/Get-MapTileFootprint.ps1)确认有内容的格子，归档并重新生成注册表 | 有明确的版次和实测覆盖，能先做离线包 |
+| 坐标与参考图 | [四点校准](KuroSceneCalibrationSamples.md)，记录锚点和参考图，重新生成包 | 正确场景、参考图验证通过，误差符合限制 |
+| 楼层 | 按需[归档图层](../../scripts/Get-MapLayerArchive.ps1)并构建分层索引 | 地表和内部楼层都有能够区分的证据 |
+| 开放 | 区分本地采集试用与[完整实机验收](KuroSceneCalibrationSamples.md)，复核批准范围 | 实际资源、场景批准和包注册表相互一致 |
+
+## 单包工具
+
+单独调用[单包脚本](../../scripts/Sync-KuroMapFeaturePack.ps1)时必须指定场景、地图编号、校准值和实测锚点。以下为参数模板，尖括号内替换为本次数据。试验时指定新的 `-OutputRoot`。省略这个参数再执行 `-Apply`，默认会写入仓库的 `Assets/FeaturesDatas/KuroTilePacks/`。
+
+```powershell
+.\scripts\Sync-KuroMapFeaturePack.ps1 -Apply -OutputRoot .\out\single-pack-trial `
+    -PackId lowervault -Scene LowerVault -State 902 `
+    -TileArchive .\map-regions\tiles\<本地瓦片代次> `
   -AnchorWorldX <锚点游戏X> -AnchorWorldY <锚点游戏Y> `
   -TransformOriginX <校准原点X> -TransformOriginY <校准原点Y> -TransformScale <校准缩放> `
   -ReferencePath <正常游戏小地图截图>
 ```
 
-该命令会拒绝 state/场景不匹配、PNG 不合法、参考小地图误差超过 8 像素或特征数量不足的情况。实际开放仍须按四点校准和实机验证流程完成，不因静态瓦片包通过而自动开放。
+`-TileArchive` 指向本机已归档的那一代瓦片，省略后脚本会访问上游。这个模板只构建锚点附近的样本。要覆盖完整地区以及各楼层，按前面的地区重建步骤操作。
 
-生成流程通过特征转换器及区域重建入口将 XML 转为二进制；旧 `Build-VisualIndex.ps1` 仍要求已退役的基础 IMF，不能直接作为当前区域重建入口。转换步骤会把 `features.yml` 转换为经过完整回读校验的二进制 `features.imf`（当前已迁移量化格式，见提交 `8e194dd`）。运行时优先读取二进制，并检查文件头中的 XML 源哈希是否与包清单一致；二进制缺失或过期时，仅在 XML 仍存在且清单、SHA-256 均通过时回退；两者都不可用则拒绝该包。诊断行 `kuro-tile-feature-pack` 的 `binary=1` 表示已走快速路径，宿主快照内已注册包加载失败会报告错误，不能静默忽略。
+新包复用同一份视觉词汇表。旧基础图库的构建命令不适合直接重建区域索引。详见[视觉定位](../architecture/VisualLocalization_zh-Hans.md)和[资源打包](../ResourceUpdates.md)。
 
-库街区瓦片只能提供纹理与点位来源；生成 `state 8` 的梦州包并不代表其他顶层 state 已支持。其他 state 仍需各自的坐标变换和地图定位资源。
+## 跨版本检查
+
+独立场景的瓦片、变换和参考图按场景隔离。核对新包要求的最低程序版本，并在不兼容版本上确认旧程序不会装载该包。重装、撤回和文件占用时的检查见[地区包加载与验证](../MapRegionRefactor-Handoff.md)。

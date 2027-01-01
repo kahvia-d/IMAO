@@ -672,7 +672,106 @@ bool ApplyConfigure(const json& command) {
     return true;
 }
 
-bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shouldExit, DWORD toolsOwner=controllerProcessId) {
+// 全天候常驻 NativeGuide 宿主：在独立 Win32 UI 线程运行，桌面模式与轻量后台共用同一个实例，
+// 切换模式时已打开的攻略、放大图或候选窗无缝保持，不闪退、不重建。
+class AlwaysOnGuideHost {
+    mutable std::mutex hostMutex;
+    std::shared_ptr<guide::NativeGuide> native;
+    std::atomic<HWND> ownerHwnd{nullptr};
+    std::atomic<bool> stopFlag{false};
+    std::atomic<bool> stopped{false};
+    wil::unique_handle readyEvent{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    std::thread worker;
+
+    static LRESULT CALLBACK OwnerProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+        return DefWindowProcW(h, m, w, l);
+    }
+public:
+    AlwaysOnGuideHost(std::function<void(const json&)> fallback,
+                      std::function<json()> context,
+                      std::function<json(const json&)> targets) {
+        if (!readyEvent) {
+            StructuredLogger::Record("error", "host", "guide-host-event-failed", std::to_string(GetLastError()));
+            return;
+        }
+        worker = std::thread([this, f = std::move(fallback), c = std::move(context), t = std::move(targets)]() mutable {
+            WNDCLASSW wc{};
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.lpszClassName = L"IMao.CoreHost.GuideOwner";
+            wc.lpfnWndProc = OwnerProc;
+            RegisterClassW(&wc);
+            HWND owner = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP,
+                0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
+            std::shared_ptr<guide::NativeGuide> localNative;
+            if (owner && !stopFlag.load(std::memory_order_acquire)) {
+                localNative = std::make_shared<guide::NativeGuide>(owner, std::move(f), std::move(c), std::move(t));
+                {
+                    std::scoped_lock lock(hostMutex);
+                    native = localNative;
+                }
+                ownerHwnd.store(owner, std::memory_order_release);
+            } else if (owner) {
+                DestroyWindow(owner);
+                owner = nullptr;
+            }
+            SetEvent(readyEvent.get());
+            if (!owner) return;
+
+            while (!stopFlag.load(std::memory_order_acquire)) {
+                MsgWaitForMultipleObjectsEx(0, nullptr, 30, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                MSG msg{};
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    if (msg.message == WM_QUIT) { stopFlag.store(true, std::memory_order_release); break; }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                if (stopFlag.load(std::memory_order_acquire)) break;
+                localNative->Pump();
+            }
+            // 必须在创建窗口的同一 UI 线程内先摘除共享引用再销毁 NativeGuide 与隐藏宿主窗口。
+            {
+                std::scoped_lock lock(hostMutex);
+                native.reset();
+            }
+            localNative.reset();
+            ownerHwnd.store(nullptr, std::memory_order_release);
+            DestroyWindow(owner);
+        });
+        const DWORD waited = WaitForSingleObject(readyEvent.get(), 5000);
+        if (waited != WAIT_OBJECT_0 || !Guide()) {
+            StructuredLogger::Record("error", "host", "guide-host-init-failed", std::to_string(waited));
+            Stop();
+        }
+    }
+    ~AlwaysOnGuideHost() { Stop(); }
+    // 幂等停止：在释放核心点位与路线存储前，先停止 UI 线程并安全销毁所有攻略浮窗。
+    void Stop() {
+        if (stopped.exchange(true, std::memory_order_acq_rel)) return;
+        stopFlag.store(true, std::memory_order_release);
+        if (HWND h = ownerHwnd.load(std::memory_order_acquire)) PostMessageW(h, WM_QUIT, 0, 0);
+        if (worker.joinable()) worker.join();
+    }
+    std::shared_ptr<guide::NativeGuide> Guide() const {
+        std::scoped_lock lock(hostMutex);
+        return native;
+    }
+    bool Enqueue(const json& event) const {
+        auto g = Guide();
+        return g && g->Enqueue(event);
+    }
+    void CancelPendingSkip() const {
+        if (auto g = Guide()) g->CancelPendingSkip();
+    }
+    void AppendPadContext(json& data) const {
+        if (auto g = Guide()) g->AppendPadContext(data);
+    }
+    void SetFallback(std::function<void(const json&)> cb) const {
+        if (auto g = Guide()) g->SetFallback(std::move(cb));
+    }
+};
+
+bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shouldExit, DWORD toolsOwner = controllerProcessId,
+                   AlwaysOnGuideHost* guideHost = nullptr, const std::function<void()>& shutdownHost = {}) {
     if (command.value("version", 0) != kProtocolVersion) {
         SendAck(events, command, false, DisplayLanguage::Choose("不支持的协议版本", "Unsupported protocol version"));
         return true;
@@ -837,7 +936,9 @@ bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shoul
                         DrawItemBase::MarkerProfile(), status == "failed");
                     result = {{"accepted", true}, {"data", {{"visible", shown}}}};
                 } else if (type == "markerGetGamepadContext") {
-                    result = {{"accepted", true}, {"data", ReadGamepadContext().data}};
+                    auto data = ReadGamepadContext().data;
+                    if (guideHost) guideHost->AppendPadContext(data);
+                    result = {{"accepted", true}, {"data", std::move(data)}};
                 } else if (type == "markerGetGamepadTargets") {
                     result = GamepadTargets(command);
                 } else if (type == "markerResolveGamepadCursorCandidate") {
@@ -876,6 +977,43 @@ bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shoul
                     {"requestId", command.value("requestId", "")}, {"accepted", false},
                     {"message", exception.what()}, {"data", json::object()}});
             }
+            return true;
+        }
+        if (type == "servicePadLayout") {
+            const bool valid = guideHost && command.contains("playStation") &&
+                command.at("playStation").is_boolean() && guideHost->Enqueue(command);
+            SendAck(events, command, valid, DisplayLanguage::Choose("手柄按键布局", "Controller layout"));
+            return true;
+        }
+        if (type == "serviceGuide") {
+            const auto current = ReadGamepadContext().data;
+            const bool valid = guideHost && current.at("profileId") == command.at("profileId") &&
+                current.at("gameHwnd") == command.at("gameHwnd") && guideHost->Enqueue(command);
+            SendAck(events, command, valid, valid ? DisplayLanguage::Choose("攻略输入", "Guide input") : DisplayLanguage::Choose("攻略窗口已变化", "Guide changed"));
+            return true;
+        }
+        if (type == "serviceOpen") {
+            const auto action = command.value("action", "");
+            const auto current = ReadGamepadContext().data;
+            const bool valid = guideHost && action == "OpenAssistant" &&
+                current.value("bigMap", false) && current.value("gameFocused", false) &&
+                current.at("contextGeneration") == command.at("contextGeneration") &&
+                current.at("profileId") == command.at("profileId") && current.at("gameHwnd") == command.at("gameHwnd") &&
+                guideHost->Enqueue(command);
+            SendAck(events, command, valid, valid ? DisplayLanguage::Choose("已请求点位助手", "Assistant requested") : DisplayLanguage::Choose("地图状态已变化", "Map state changed"));
+            return true;
+        }
+        if (type == "serviceCancelPad") {
+            const bool valid = guideHost && guideHost->Enqueue(command);
+            SendAck(events, command, valid, DisplayLanguage::Choose("已重置手柄攻略会话", "Gamepad guide session cleared"));
+            return true;
+        }
+        if (type == "serviceRouteGuide") {
+            const auto current = ReadGamepadContext().data;
+            const bool valid = guideHost && current.value("bigMap", false) && current.value("gameFocused", false) &&
+                current.at("gameHwnd") == command.at("gameHwnd") && current.at("profileId") == command.at("profileId") &&
+                guideHost->Enqueue(command);
+            SendAck(events, command, valid, valid ? DisplayLanguage::Choose("已请求攻略", "Guide requested") : DisplayLanguage::Choose("当前地图已变化", "Map changed"));
             return true;
         }
         if (type == "configure") {
@@ -954,8 +1092,13 @@ bool HandleCommand(PipeEventDispatcher& events, const json& command, bool& shoul
             return true;
         }
         if (type == "shutdown") {
-            Stop();
-            Shutdown();
+            // 统一幂等退出顺序：先停常驻攻略 UI 线程，再停采集与释放核心点位/路线存储。
+            if (shutdownHost) shutdownHost();
+            else {
+                if (guideHost) guideHost->Stop();
+                Stop();
+                Shutdown();
+            }
             RuntimeStatus::SetCoreState("stopped", DisplayLanguage::Choose("CoreHost 已关闭", "CoreHost stopped"));
             SendAck(events, command, true, DisplayLanguage::Choose("CoreHost 已关闭", "CoreHost stopped"));
             shouldExit = true;
@@ -1062,12 +1205,15 @@ class BackgroundWorker {
                     if (!stopping) tray.ToggleFromPad(command.value("canStart", false));
                     SendAck(*events, command, !stopping, DisplayLanguage::Choose("启停探索", "Toggle exploration"));
                 } else if (pad && type == "servicePadLayout") {
-                    const bool valid = !stopping && command.contains("playStation") &&
+                    const bool valid = !stopping && native && command.contains("playStation") &&
                         command.at("playStation").is_boolean() && native->Enqueue(command);
                     SendAck(*events, command, valid, DisplayLanguage::Choose("手柄按键布局", "Controller layout"));
+                } else if (pad && type == "serviceCancelPad") {
+                    const bool valid = !stopping && native && native->Enqueue(command);
+                    SendAck(*events, command, valid, DisplayLanguage::Choose("已重置手柄攻略会话", "Gamepad guide session cleared"));
                 } else if (pad && type == "serviceGuide") {
                     const auto current = ReadGamepadContext().data;
-                    const bool valid = !stopping && current.at("profileId") == command.at("profileId") &&
+                    const bool valid = !stopping && native && current.at("profileId") == command.at("profileId") &&
                         current.at("gameHwnd") == command.at("gameHwnd") && native->Enqueue(command);
                     SendAck(*events, command, valid, valid ? DisplayLanguage::Choose("攻略输入", "Guide input") : DisplayLanguage::Choose("攻略窗口已变化", "Guide changed"));
                 } else if (pad && type == "serviceOpen") {
@@ -1077,7 +1223,7 @@ class BackgroundWorker {
                         current.value("bigMap", false) && current.value("gameFocused", false) &&
                         current.at("contextGeneration") == command.at("contextGeneration") &&
                         current.at("profileId") == command.at("profileId") && current.at("gameHwnd") == command.at("gameHwnd");
-                    if (valid && action=="OpenAssistant") valid=native->Enqueue(command);
+                    if (valid && action=="OpenAssistant") valid = native && native->Enqueue(command);
                     else if (valid) Tool({{"type", "markerMapToolsRequested"}, {"action", action},
                         {"gameHwnd", current.at("gameHwnd")}, {"contextGeneration", current.at("contextGeneration")},
                         {"profileId", current.at("profileId")}});
@@ -1094,8 +1240,8 @@ class BackgroundWorker {
                 } else if (type=="serviceRouteGuide") {
                     const auto current=ReadGamepadContext().data;
                     auto request=command;
-                    request["gamepad"]=pad;
-                    const bool valid=!stopping && current.value("bigMap",false) && current.value("gameFocused",false) &&
+                    if (!request.contains("gamepad")) request["gamepad"]=pad;
+                    const bool valid=!stopping && native && current.value("bigMap",false) && current.value("gameFocused",false) &&
                         current.at("gameHwnd")==command.at("gameHwnd") && current.at("profileId")==command.at("profileId") &&
                         native->Enqueue(request);
                     SendAck(*events,command,valid,valid?DisplayLanguage::Choose("已请求攻略", "Guide requested"):DisplayLanguage::Choose("当前地图已变化", "Map changed"));
@@ -1190,7 +1336,11 @@ public:
             if (!current.value("bigMap",false) || !current.value("gameFocused",false) ||
                 current.at("gameHwnd")!=event.at("gameHwnd") || current.at("profileId")!=event.at("profileId") ||
                 current.at("contextGeneration")!=event.at("contextGeneration")) {
-                StructuredLogger::Record("info","gamepad","game-tools-context-expired");
+                StructuredLogger::Record("info","gamepad","game-tools-context-expired",
+                    "bigMap=" + std::string(current.value("bigMap",false)?"1":"0") +
+                    " focused=" + std::string(current.value("gameFocused",false)?"1":"0") +
+                    " curGen=" + std::to_string(current.value("contextGeneration",uint64_t{})) +
+                    " reqGen=" + std::to_string(event.value("contextGeneration",uint64_t{})));
                 return;
             }
             events->PublishEvent(StatusEvent());
@@ -1204,7 +1354,7 @@ public:
     void Input() {
         if (!pad || failed || GetTickCount64() < nextContext) return;
         auto context = ReadGamepadContext().data;
-        native->AppendPadContext(context);
+        if (native) native->AppendPadContext(context);
         nextContext = GetTickCount64() + (context.contains("nativeGuide") ? 50 : 200);
         events->PublishStatus({{"version", kProtocolVersion}, {"type", "serviceInput"},
             {"context", std::move(context)}});
@@ -1386,9 +1536,24 @@ int wmain(int argc, wchar_t** wideArgv) {
         StructuredLogger::Record("warning", "host", "capture-apartment-unavailable", std::to_string(e.code().value));
     }
     Initi();
-    // Join the runtime and preload workers on exceptional exits too. Shutdown
-    // is idempotent when the controller has already stopped the core.
-    auto shutdownOnExit = wil::scope_exit([] { Shutdown(); });
+
+    // 统一在核心进程内常驻 C++ NativeGuide 线程，桌面连接态与轻量托盘态共享同一套浮窗。
+    auto guideHost = std::make_shared<AlwaysOnGuideHost>(
+        std::function<void(const json&)>{},
+        [] { return ReadGamepadContext().data; },
+        [](const json& value) { return value.value("type", "") == "resolve" ?
+            ResolveGamepadCursorCandidate(value, true) : GamepadTargets(value); });
+
+    // 统一幂等退出链：先摘除标记回调 -> 停止常驻攻略 UI 线程并释放浮窗 -> 停识别核心并释放点位存储。
+    std::atomic<bool> coreShutdownDone{false};
+    auto shutdownAll = [&]() {
+        if (coreShutdownDone.exchange(true, std::memory_order_acq_rel)) return;
+        DrawItemBase::SetMarkerEventCallback({});
+        guideHost->Stop();
+        Stop();
+        Shutdown();
+    };
+    auto shutdownOnExit = wil::scope_exit([&] { shutdownAll(); });
 
     BackgroundSession::Listener initial(*pipeName);
     if (!initial.Begin() || WaitForSingleObject(initial.Ready(), 10000) != WAIT_OBJECT_0) {
@@ -1400,7 +1565,15 @@ int wmain(int argc, wchar_t** wideArgv) {
     bool shouldExit = false, resuming = false;
     auto requests = std::make_shared<BackgroundSession::Requests>();
     auto markers = std::make_shared<BackgroundSession::MarkerRelay>();
-    DrawItemBase::SetMarkerEventCallback([markers](const json& value) { markers->Publish(value); });
+    // 攻略专属输入直接投递给常驻 NativeGuide，不经过桌面↔后台中继缓冲，彻底杜绝交接期间松键延迟导致误跳过；
+    // 其余事件（以及作为信息通知的 markerSelected）经 MarkerRelay 分发给当前外壳或轻量后台。
+    DrawItemBase::SetMarkerEventCallback([markers, guideHost](const json& value) {
+        const auto evType = value.value("type", "");
+        const bool handled = guideHost->Enqueue(value);
+        const bool suppressRelay = handled && (evType == "markerGuideShortcut" ||
+            evType == "markerCandidates" || evType.starts_with("markerGuide"));
+        if (!suppressRelay) markers->Publish(value);
+    });
     auto releaseMarkers = wil::scope_exit([&] { DrawItemBase::SetMarkerEventCallback({}); });
     json target, serviceReturn;
     wil::unique_hfile launcherLease;
@@ -1426,7 +1599,12 @@ int wmain(int argc, wchar_t** wideArgv) {
             event["version"] = kProtocolVersion;
             gate->Invoke([&](auto& dispatcher) { dispatcher.PublishEvent(std::move(event)); });
         };
-        if (!resuming) markers->Switch(deliverToShell);
+        auto desktopMarkerSink = [deliverToShell](const json& value) {
+            // 攻略窗已由常驻 NativeGuide 直接处理；完成状态、档案切换、工具台及 markerSelected 信息通知继续投递给桌面。
+            deliverToShell(value);
+        };
+        guideHost->SetFallback({});
+        if (!resuming) markers->Switch(desktopMarkerSink);
         RoutePlanningService::SetEventCallback([gate](const json& value) {
             json event = value;
             event["version"] = kProtocolVersion;
@@ -1475,8 +1653,9 @@ int wmain(int argc, wchar_t** wideArgv) {
                             continue;
                         }
                     }
+                    guideHost->CancelPendingSkip();
                     markers->Switch();
-                    auto rollback = wil::scope_exit([&] { if (!tray) markers->Switch(deliverToShell); });
+                    auto rollback = wil::scope_exit([&] { if (!tray) markers->Switch(desktopMarkerSink); });
                     auto candidate = std::make_unique<BackgroundSession::Tray>();
                     auto uncount = wil::scope_exit([&] { if (!services) recorder->SetServices(0); });
                     std::shared_ptr<BackgroundWorker> pending;
@@ -1520,11 +1699,12 @@ int wmain(int argc, wchar_t** wideArgv) {
                         request["version"] = kProtocolVersion;
                         events.PublishEvent(std::move(request));
                     }
-                    markers->Switch(deliverToShell);
+                    guideHost->CancelPendingSkip();
+                    markers->Switch(desktopMarkerSink);
                     SendAck(events, command, true, DisplayLanguage::Choose("已恢复后台会话", "Session resumed"));
                     continue;
                 }
-                HandleCommand(events, command, shouldExit);
+                HandleCommand(events, command, shouldExit, controllerProcessId, guideHost.get(), shutdownAll);
             }
             catch (const std::exception& exception) {
                 StructuredLogger::Record("error", "ipc", "invalid-command", exception.what());
@@ -1537,7 +1717,8 @@ int wmain(int argc, wchar_t** wideArgv) {
         reporter.request_stop();
         if (reporter.joinable()) reporter.join();
         detach.reset();
-        DrawItemBase::SetGuideWindow(nullptr);
+        // 切入轻量后台时保持常驻 NativeGuide 及其窗口注册不断开；仅在彻底退出时清理。
+        if (!tray) DrawItemBase::SetGuideWindow(nullptr);
         RouteGamepadBridge::Shared().End(0, DisplayLanguage::Choose("控制界面已断开", "UI disconnected"));
         MapToolsBridge::Shared().Unregister(0);
         events.Stop();
@@ -1548,57 +1729,53 @@ int wmain(int argc, wchar_t** wideArgv) {
         recorder->SetShell(0);
         StructuredLogger::SetObserver([recorder](const StructuredLogEvent& event) { recorder->Log(event); });
         target = tray->Capture();
-        auto native = std::make_shared<guide::NativeGuide>(tray->Window(),
-            [requests](const json& value) { requests->Capture(value); }, [] { return ReadGamepadContext().data; },
-            [](const json& value) { return value.value("type","")=="resolve" ?
-                ResolveGamepadCursorCandidate(value,true) : GamepadTargets(value); });
+        auto native = guideHost->Guide();
+        // 轻量后台与桌面统一由常驻 NativeGuide 闭环处理攻略浮窗，不再唤醒已退役的 WinUI 攻略消费者。
+        guideHost->SetFallback({});
         if (services) services->Begin(native);
-        auto inbox=std::make_shared<GameToolInbox>(tray->Window(),routeLoan);
+        auto inbox = std::make_shared<GameToolInbox>(tray->Window(), routeLoan);
         RoutePlanningService::SetEventCallback([inbox](const json& value) { inbox->Receive(value); });
         if (routeLoan) {
-            const auto state=RoutePlanningService::Command({{"action","state"}});
-            if (state.value("accepted",false))
-                inbox->Receive({{"type","routePlanningChanged"},{"data",state.at("data")}});
-            else requests->Capture({{"type","markerServiceFailure"}});
+            const auto state = RoutePlanningService::Command({{"action", "state"}});
+            if (state.value("accepted", false))
+                inbox->Receive({{"type", "routePlanningChanged"}, {"data", state.at("data")}});
+            else requests->Capture({{"type", "markerServiceFailure"}});
         }
         std::future<bool> preparing;
         std::future<void> retiring;
         auto tick = [&] {
-            native->Pump();
             if (retiring.valid()) {
-                if (retiring.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) return;
+                if (retiring.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
                 retiring.get();
             }
             if (preparing.valid()) {
-                if (preparing.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) return;
-                bool ready=false;
-                try { ready=preparing.get(); } catch (...) { StructuredLogger::Record("warning","host","tool-owner-start-failed"); }
+                if (preparing.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
+                bool ready = false;
+                try { ready = preparing.get(); } catch (...) { StructuredLogger::Record("warning", "host", "tool-owner-start-failed"); }
                 if (!ready) {
                     services.reset();
                     recorder->SetServices(0);
-                    for (auto& value:inbox->Take()) requests->Capture(value);
-                    requests->Capture({{"type","markerServiceFailure"}});
+                    for (auto& value : inbox->Take()) requests->Capture(value);
+                    requests->Capture({{"type", "markerServiceFailure"}});
                     return;
                 }
                 services->Begin(native);
             }
             if (services && services->UsesPad()) services->Input();
             if (!services && inbox->Pending()) {
-                services=std::make_shared<BackgroundWorker>(*tray,requests);
-                preparing=std::async(std::launch::async,[services,recorder] {
-                    return services->Prepare({{"tools",true},{"gamepad",false},{"sync",nullptr}},*recorder);
+                services = std::make_shared<BackgroundWorker>(*tray, requests);
+                preparing = std::async(std::launch::async, [services, recorder] {
+                    return services->Prepare({{"tools", true}, {"gamepad", false}, {"sync", nullptr}}, *recorder);
                 });
                 return;
             }
-            if (services) for (auto& value:inbox->Take()) services->Tool(std::move(value));
+            if (services) for (auto& value : inbox->Take()) services->Tool(std::move(value));
             if (services && inbox->Idle() && services->CanRetire(GetTickCount64())) {
-                // Serialize the old owner's final writes with any new owner.
-                // The tray and native guide still pump while the pipe drains.
-                retiring=std::async(std::launch::async,[owner=std::move(services),recorder,requests] {
+                retiring = std::async(std::launch::async, [owner = std::move(services), recorder, requests] {
                     owner->Stop();
                     recorder->SetServices(0);
-                    if (owner->Result().value("failed",false)) requests->Capture({{"type","markerServiceFailure"}});
-                    else StructuredLogger::Record("info","host","background-tools-idle-exit");
+                    if (owner->Result().value("failed", false)) requests->Capture({{"type", "markerServiceFailure"}});
+                    else StructuredLogger::Record("info", "host", "background-tools-idle-exit");
                 });
             }
         };
@@ -1610,17 +1787,21 @@ int wmain(int argc, wchar_t** wideArgv) {
             if (services) services->Stop();
             MapToolsBridge::Shared().Unregister(0);
         });
-        markers->Switch([requests, services, native, inbox](const json& value) {
-            if (!native->Enqueue(value) && !inbox->Receive(value)) requests->Capture(value);
-            // The optional sync owner always starts before the handoff.
+        markers->Switch([requests, services, inbox](const json& value) {
+            // 轻量后台下攻略类事件已直达 NativeGuide，仅将非攻略且未被工具收件箱消费的必要通知转给托盘请求队列。
+            const auto evType = value.value("type", "");
+            const bool isInfoOnly = evType == "markerSelected" || evType == "markerGuideShortcut" ||
+                evType == "markerCandidates" || evType.starts_with("markerGuide");
+            if (!isInfoOnly && !inbox->Receive(value)) requests->Capture(value);
             if (services) services->Forward(value);
         });
         StructuredLogger::Record("info", "host", "background-enter");
         handle = tray->Run(*requests, snapshotName, tick, [&](DWORD pid) {
-            native->Suspend(pid != 0);
+            // 桌面外壳恢复时保持常驻 NativeGuide 继续工作，不中断当前浮窗，同时取消未完成的键鼠长按跳过。
+            guideHost->CancelPendingSkip();
             recorder->SetShell(pid);
         });
-        native->Suspend(true);
+        guideHost->SetFallback({});
         retire.reset();
         if (services) {
             serviceReturn = services->Result();
@@ -1633,8 +1814,7 @@ int wmain(int argc, wchar_t** wideArgv) {
     recorder->Finish();
     if (!shouldExit) {
         RuntimeStatus::SetCoreState("stopping", DisplayLanguage::Choose("控制界面已断开，正在停止核心", "UI disconnected. Stopping core"));
-        Stop();
-        Shutdown();
+        shutdownAll();
     }
     StructuredLogger::Record("info", "host", "corehost-stopped");
     ReproCapture::Shutdown();

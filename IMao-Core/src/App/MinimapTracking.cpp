@@ -310,7 +310,9 @@ bool App::MinimapPass::TryContourTracking() {
     candidate.mapCenter = {app.trustedMinimapMapCenter.x - motion.shift.x * app.minimapTerrainScale,
         app.trustedMinimapMapCenter.y - motion.shift.y * app.minimapTerrainScale};
     candidate.quality = VisualLocalizationQuality::Marginal;
-    Commit(candidate, CurrentFix(Source::Relative));
+    auto fix = CurrentFix(Source::Relative);
+    fix.matchedTrustedContour = true;
+    Commit(candidate, fix);
     return true;
 }
 

@@ -20,7 +20,7 @@ internal sealed class GameServicePump(CoreHostService core) : SynchronizationCon
     private long nextTick, idleSince, lastInput;
     private bool reclaimPending;
     internal void ObserveActivity(long now) => lastInput=now;
-    private string lastPage="home";
+    private string lastPage="route";
     private bool disposed, closing;
     private GamepadButtonLayout detectedLayout=GamepadButtonLayout.Xbox;
     internal GamepadButtonLayout DetectedLayout

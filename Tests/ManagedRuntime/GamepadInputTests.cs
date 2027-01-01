@@ -19,6 +19,8 @@ internal static class GamepadInputTests
         VerifyReleasedActions(check);
         VerifyCancellationBoundaries(check);
         VerifyDirectionalRepeat(check);
+        VerifyToolsSubPageTriggers(check);
+        VerifyImmediateButtonsAndGraceWindow(check);
         VerifyConfiguration(root, check);
         VerifyToolToggleChord(check);
     }
@@ -59,7 +61,7 @@ internal static class GamepadInputTests
     }
 
     // 攻略内「长按 Y 跳过当前导航目标」：只有 CanSkip（当前导航目标的攻略）才把 Y 变成
-    // 长按语义；时长不足仍是原来的一次 Y（打开路线菜单）。
+    // 纯粹长按语义；未蓄满 600ms 提前松开即静默反悔（不再误弹已退役的「路线操作」菜单）。
     //
     // 采样必须像真实手柄轮询一样连续（间隔远小于 250 毫秒）：解释器把"超过 250 毫秒没采样"
     // 当成输入流中断并要求先松手，用一大步喂进去会绕过真实的按住路径。
@@ -73,8 +75,8 @@ internal static class GamepadInputTests
             partial.Any(update => update.HoldProgress is > 0 and < 1 && update.HoldAction == GamepadAction.SkipGuideStop),
             "长按 Y 未满 600 毫秒只显示跳过进度、不跳过");
         var earlyRelease = shortHold.Step(GamepadButtons.None);
-        check(earlyRelease.Action == GamepadAction.OpenRouteMenu,
-            "松开太早时 Y 退回普通短按（打开路线菜单）");
+        check(earlyRelease.Action is null,
+            "松开太早时 Y 静默取消，不再弹出已退役的路线操作菜单");
 
         // 按住总时长由"起始步 + 后续步"共同决定：Hold(500) 一共只累计 550 毫秒，
         // Hold(600) 累计到 650 毫秒，跨过 600 毫秒门槛。
@@ -323,11 +325,11 @@ internal static class GamepadInputTests
 
     private static void VerifyCompletion(Action<bool, string> check)
     {
-        // Completion is a deliberate hold on A; releasing early is still the plain accept.
+        // 攻略详情页上 A 是纯粹的「长按标记完成」手势：未蓄满 600ms 提前松开静默取消，不再发出无效 Accept。
         var run = new InputRun(Detail);
         check(run.Hold(GamepadButtons.A, 550).All(update => update.Action is null) &&
-            run.Step(GamepadButtons.None).Action == GamepadAction.Accept,
-            "gamepad releasing A before the threshold never completes a point and stays an accept");
+            run.Step(GamepadButtons.None).Action is null,
+            "gamepad releasing A before the threshold never completes a point and cancels silently");
         check(run.Hold(GamepadButtons.A, 600).Count(update => update.Action == GamepadAction.Complete) == 1,
             "gamepad A completes exactly one selected eligible point after a full hold");
         check(run.Hold(GamepadButtons.A, 1000).All(update => update.Action is null),
@@ -419,17 +421,16 @@ internal static class GamepadInputTests
 
     private static void VerifyReleasedActions(Action<bool, string> check)
     {
-        foreach (var (button, expected) in new[]
+        foreach (var (context, button, expected) in new[]
         {
-            (GamepadButtons.A, GamepadAction.Accept), (GamepadButtons.B, GamepadAction.Back),
-            (GamepadButtons.Y, GamepadAction.OpenRouteMenu),
-            (GamepadButtons.X, GamepadAction.ExpandImage),
-            (GamepadButtons.LB, GamepadAction.PreviousPage), (GamepadButtons.RB, GamepadAction.NextPage)
+            (List, GamepadButtons.A, GamepadAction.Accept),
+            (Detail, GamepadButtons.B, GamepadAction.Back),
+            (Detail, GamepadButtons.X, GamepadAction.ExpandImage),
+            (Detail, GamepadButtons.LB, GamepadAction.PreviousPage),
+            (Detail, GamepadButtons.RB, GamepadAction.NextPage)
         })
         {
-            // A is the completion hold on an eligible detail page, so its tap semantics are
-            // measured where a hold cannot take the press over.
-            var run = new InputRun(button == GamepadButtons.A ? Detail with { CanComplete = false } : Detail);
+            var run = new InputRun(context);
             check(run.Hold(button, 700).All(update => update.Action is null) &&
                 run.Step(GamepadButtons.None).Action == expected && run.Step(GamepadButtons.None).Action is null,
                 $"gamepad {button} emits one {expected} on release only");
@@ -445,6 +446,19 @@ internal static class GamepadInputTests
             check(run.Step(Sample(GamepadButtons.None) with { RightX = 15000 }).Action is null &&
                 run.Step(GamepadButtons.None).Action is null,
                 $"gamepad releasing {button} with a displaced stick cannot emit a delayed action on centering");
+        }
+        // 已退役的路线菜单入口不再在候选列表或攻略详情页由 Y 短按触发；详情页不可完成时 A 也保持静默。
+        foreach (var (silentCtx, silentBtn) in new[]
+        {
+            (List, GamepadButtons.Y),
+            (Detail, GamepadButtons.Y),
+            (Detail with { CanComplete = false }, GamepadButtons.A)
+        })
+        {
+            var silentRun = new InputRun(silentCtx);
+            check(silentRun.Hold(silentBtn, 700).All(update => update.Action is null) &&
+                silentRun.Step(GamepadButtons.None).Action is null,
+                $"gamepad {silentBtn} stays silent in {silentCtx.Mode}");
         }
         var changing = new InputRun(Detail);
         changing.Step(GamepadButtons.B);
@@ -489,7 +503,7 @@ internal static class GamepadInputTests
             check(run.Hold(GamepadButtons.A, 600).Last().Action == GamepadAction.Complete,
                 $"gamepad a fresh full gesture works after {boundary} recovery");
         }
-        var reset = new InputRun(Detail);
+        var reset = new InputRun(List);
         reset.Step(GamepadButtons.A);
         reset.Interpreter.Reset();
         check(reset.Step(GamepadButtons.None).Action is null,
@@ -500,6 +514,18 @@ internal static class GamepadInputTests
 
     private static void VerifyDirectionalRepeat(Action<bool, string> check)
     {
+        var diagonal = new InputRun(List);
+        var right = Sample(GamepadButtons.None) with { LeftX = 26000, LeftY = 11999 };
+        check(diagonal.Step(right).Action == GamepadAction.Right &&
+            diagonal.Step(right with { LeftY = 12000 }, 20).Action is null &&
+            diagonal.Step(right, 20).Action is null,
+            "minor-axis drift never emits extra menu directions");
+        check(diagonal.Step(right with { LeftX = 10000, LeftY = 0 }, 20).Action is null &&
+            diagonal.Step(right, 20).Action is null, "a brief dip below engage does not rearm the axis");
+        check(diagonal.Step(right with { LeftX = 12000, LeftY = 25000 }).Action == GamepadAction.Up &&
+            diagonal.Step(right with { Buttons = GamepadButtons.Down }).Action == GamepadAction.Down,
+            "deliberate vertical turns and explicit d-pad presses override the locked axis");
+
         var run = new InputRun(List);
         check(run.Step(GamepadButtons.Down).Action == GamepadAction.Down,
             "gamepad directional navigation responds immediately to a fresh press");
@@ -518,6 +544,171 @@ internal static class GamepadInputTests
         check(scrolling.Step(rightStick).Action == GamepadAction.ScrollUp &&
             scrolling.Step(rightStick, 69).Action is null && scrolling.Step(rightStick, 1).Action == GamepadAction.ScrollUp,
             "gamepad right stick detail scrolling repeats at 70 milliseconds");
+    }
+
+    // 路线列表页 LT/RT（PlayStation L2/R2）模拟扳机过阈值即切 + 滞回解锁状态机回归验证。
+    private static void VerifyToolsSubPageTriggers(Action<bool, string> check)
+    {
+        var routesCtx = new GamepadInputContext(GamepadInputMode.Tools, "tools:routes:c0", CanSwitchSubPage: true);
+        var run = new InputRun(routesCtx);
+
+        // 1) 轻搭未达触发阈值（0 → 90 → 0）：绝不误切合集。
+        check(run.Step(Sample(GamepadButtons.None) with { LeftTrigger = 90 }).Action is null &&
+            run.Step(Sample(GamepadButtons.None) with { LeftTrigger = 0 }).Action is null,
+            "tools LT light brush below latch threshold never switches collection");
+
+        // 2) 缓慢压入跨过 31..149 过渡带，到达 155 瞬间立即触发一次；长按与松开回正绝不重复触发。
+        check(run.Step(Sample(GamepadButtons.None) with { LeftTrigger = 60 }).Action is null &&
+            run.Step(Sample(GamepadButtons.None) with { LeftTrigger = 120 }).Action is null &&
+            run.Step(Sample(GamepadButtons.None) with { LeftTrigger = 155 }).Action == GamepadAction.PreviousSubPage &&
+            run.Step(Sample(GamepadButtons.None) with { LeftTrigger = 255 }).Action is null &&
+            run.Step(Sample(GamepadButtons.None) with { LeftTrigger = 255 }, 200).Action is null &&
+            run.Step(Sample(GamepadButtons.None) with { LeftTrigger = 90 }).Action is null &&
+            run.Step(Sample(GamepadButtons.None) with { LeftTrigger = 20 }).Action is null &&
+            run.Step(Sample(GamepadButtons.None)).Action is null,
+            "tools slow LT ramp fires once immediately at threshold, never repeats while held, and unlocks silently on release");
+
+        // 3) RT 对称验证按下过阈值立即触发 NextSubPage，松开不重复。
+        check(run.Step(Sample(GamepadButtons.None) with { RightTrigger = 180 }).Action == GamepadAction.NextSubPage &&
+            run.Step(Sample(GamepadButtons.None) with { RightTrigger = 0 }).Action is null &&
+            run.Step(Sample(GamepadButtons.None)).Action is null,
+            "tools RT full pull fires NextSubPage immediately once");
+
+        // 4) 过渡带内混按取消（LT+RT、LT+A、LT+LB、方向+RT、摇杆+LT）直到全回正前绝不触发。
+        foreach (var mixed in new[]
+        {
+            Sample(GamepadButtons.None) with { LeftTrigger = 100, RightTrigger = 180 },
+            Sample(GamepadButtons.A) with { LeftTrigger = 100 },
+            Sample(GamepadButtons.LB) with { LeftTrigger = 100 },
+            Sample(GamepadButtons.Down) with { LeftTrigger = 100 },
+            Sample(GamepadButtons.None) with { LeftTrigger = 100, LeftX = 18000 }
+        })
+        {
+            var r = new InputRun(routesCtx);
+            r.Step(Sample(GamepadButtons.None) with { LeftTrigger = 100 });
+            check(r.Step(mixed).WaitingForRelease &&
+                r.Step(Sample(GamepadButtons.None) with { LeftTrigger = 200 }).Action is null &&
+                r.Step(Sample(GamepadButtons.None)).Action is null,
+                "tools mixed input with LT cancels trigger gesture until full neutral");
+        }
+
+        // 5) 先按住 A 再压 LT：取消双方手势。
+        var aThenLt = new InputRun(routesCtx);
+        aThenLt.Step(GamepadButtons.A);
+        check(aThenLt.Step(Sample(GamepadButtons.A) with { LeftTrigger = 180 }).WaitingForRelease &&
+            aThenLt.Step(Sample(GamepadButtons.None)).Action is null,
+            "tools pressing LT while A is pending cancels both gestures");
+
+        // 6) 带扳机进入 Tools：必须先回正才能接受新手势。
+        var heldEntry = new InputRun(routesCtx, initiallyNeutral: false);
+        check(heldEntry.Step(Sample(GamepadButtons.None) with { RightTrigger = 220 }).WaitingForRelease &&
+            heldEntry.Step(Sample(GamepadButtons.None)).Action is null &&
+            heldEntry.Step(Sample(GamepadButtons.None) with { RightTrigger = 220 }).Action == GamepadAction.NextSubPage &&
+            heldEntry.Step(Sample(GamepadButtons.None)).Action is null,
+            "tools entering with RT held discards until neutral then accepts fresh immediate gesture");
+
+        // 7) CanSwitchSubPage=false（如非路线页或进入管理态）仍维持通用取消行为。
+        var disabledSub = new InputRun(routesCtx with { CanSwitchSubPage = false });
+        check(disabledSub.Step(Sample(GamepadButtons.None) with { RightTrigger = 220 }).WaitingForRelease &&
+            disabledSub.Step(Sample(GamepadButtons.None)).Action is null,
+            "tools trigger stays cancelled when CanSwitchSubPage is false");
+
+        // 8) 精确滞回边界校验：30 中立、31 未触发、149 松回 30 不触发、150 立即触发后退到 31 再压 200 不重触发、退回 30 后解锁可再切。
+        var boundary = new InputRun(routesCtx);
+        check(boundary.Step(Sample(GamepadButtons.None) with { RightTrigger = 30 }) == default,
+            "trigger 30 remains strictly neutral");
+        check(boundary.Step(Sample(GamepadButtons.None) with { RightTrigger = 31 }).Action is null &&
+            boundary.Step(Sample(GamepadButtons.None) with { RightTrigger = 149 }).Action is null &&
+            boundary.Step(Sample(GamepadButtons.None) with { RightTrigger = 30 }).Action is null,
+            "trigger peaking at 149 and returning to 30 never fires sub-page switch");
+        check(boundary.Step(Sample(GamepadButtons.None) with { RightTrigger = 150 }).Action == GamepadAction.NextSubPage &&
+            boundary.Step(Sample(GamepadButtons.None) with { RightTrigger = 31 }).Action is null &&
+            boundary.Step(Sample(GamepadButtons.None) with { RightTrigger = 200 }).Action is null &&
+            boundary.Step(Sample(GamepadButtons.None) with { RightTrigger = 30 }).Action is null &&
+            boundary.Step(Sample(GamepadButtons.None) with { RightTrigger = 160 }).Action == GamepadAction.NextSubPage,
+            "trigger fires at 150, stays latched above 30 hysteresis band, and rearms once returning to 30");
+
+        // 9) 同一解释器顺序切换 Map -> Tools(CanSwitchSubPage=true) -> Tools(CanSwitchSubPage=false) -> Image，
+        //    确认 LT/RT 各自行为互不串味且大图连续缩放不受影响。
+        var chain = new InputRun(Map);
+        check(chain.Step(Sample(GamepadButtons.None) with { RightTrigger = 200 }).WaitingForRelease &&
+            chain.Step(Sample(GamepadButtons.None)).Action is null,
+            "chain: Map cancels RT until neutral");
+        chain.Context = routesCtx;
+        check(chain.Step(Sample(GamepadButtons.None)).Action is null &&
+            chain.Step(Sample(GamepadButtons.None) with { LeftTrigger = 180 }).Action == GamepadAction.PreviousSubPage &&
+            chain.Step(Sample(GamepadButtons.None)).Action is null,
+            "chain: Tools(CanSwitchSubPage=true) triggers PreviousSubPage immediately on LT pull");
+        chain.Context = routesCtx with { CanSwitchSubPage = false, Token = "tools:routes:manage" };
+        check(chain.Step(Sample(GamepadButtons.None) with { RightTrigger = 200 }).WaitingForRelease &&
+            chain.Step(Sample(GamepadButtons.None)).Action is null,
+            "chain: Tools(CanSwitchSubPage=false) cancels RT");
+        chain.Context = new GamepadInputContext(GamepadInputMode.Image, "image:1");
+        check(chain.Step(Sample(GamepadButtons.None)).Action is null &&
+            chain.Step(Sample(GamepadButtons.None) with { RightTrigger = 220 }).Action == GamepadAction.ZoomIn &&
+            chain.Step(Sample(GamepadButtons.None) with { LeftTrigger = 220 }, 100).Action == GamepadAction.ZoomOut,
+            "chain: Image mode retains continuous LT/RT zoom after Tools sub-page trigger usage");
+
+        // 10) 扳机在过渡带未触发期间若合集 Token 变化，继续压入绝不触发旧手势，需先回正。
+        var tokenShift = new InputRun(routesCtx with { Token = "tools:routes:order1:a,b" });
+        check(tokenShift.Step(Sample(GamepadButtons.None) with { RightTrigger = 90 }).Action is null,
+            "tokenShift: RT enters mid-band before collection order changes");
+        tokenShift.Context = routesCtx with { Token = "tools:routes:order2:b,a" };
+        check(tokenShift.Step(Sample(GamepadButtons.None) with { RightTrigger = 200 }).WaitingForRelease &&
+            tokenShift.Step(Sample(GamepadButtons.None)).Action is null,
+            "P2-02: collection token change while trigger is displaced cancels gesture until neutral");
+    }
+
+    // 分级按下即触发（ImmediateButtons）、按压态透传（PressedButton）与 110ms 长按起环静默期回归验证。
+    private static void VerifyImmediateButtonsAndGraceWindow(Action<bool, string> check)
+    {
+        var toolsCtx = new GamepadInputContext(GamepadInputMode.Tools, "tools:filter:1",
+            ImmediateButtons: GamepadButtons.A | GamepadButtons.LB | GamepadButtons.RB | GamepadButtons.X | GamepadButtons.Y);
+        var run = new InputRun(toolsCtx);
+
+        // 1) ImmediateButtons 上升沿即触发、按住不连发、松开即可无缝接方向键。
+        var hitA = run.Step(GamepadButtons.A);
+        check(hitA.Action == GamepadAction.Accept && hitA.PressedButton == GamepadButtons.A,
+            "immediate A fires Accept on press with PressedButton feedback");
+        check(run.Hold(GamepadButtons.A, 400).All(u => u.Action is null && u.PressedButton == GamepadButtons.A),
+            "holding immediate A never repeats");
+        check(run.Step(GamepadButtons.Down).Action == GamepadAction.Down,
+            "releasing immediate A directly into Down preserves fluid rollover");
+        run.Step(GamepadButtons.None);
+
+        // 2) 非 ImmediateButtons（如顶层返回游戏的 B）保持弹起生效且按下瞬间透传 PressedButton。
+        var pressB = run.Step(GamepadButtons.B);
+        check(pressB.Action is null && pressB.PressedButton == GamepadButtons.B &&
+            run.Step(GamepadButtons.None).Action == GamepadAction.Back,
+            "non-immediate B emits PressedButton on press and fires Back on release");
+
+        // 3) 跨上下文（例如按 A 打开模态弹窗）仍强制回正门禁，按住 A 绝不误确认弹窗。
+        check(run.Step(GamepadButtons.A).Action == GamepadAction.Accept, "immediate A triggers before modal opens");
+        run.Context = new GamepadInputContext(GamepadInputMode.Menu, "tools:modal:delete");
+        check(run.Step(GamepadButtons.A).WaitingForRelease && run.Step(GamepadButtons.None).Action is null,
+            "holding immediate A across modal open cannot confirm modal");
+
+        // 4) 同页仅 ImmediateButtons 变化（如从 tool:pan 移焦到 tool:point）不打断方向键长按连发。
+        var railCtx = new GamepadInputContext(GamepadInputMode.Tools, "tools:route:0", ImmediateButtons: GamepadButtons.LB | GamepadButtons.RB);
+        var railRun = new InputRun(railCtx);
+        check(railRun.Step(GamepadButtons.Right).Action == GamepadAction.Right, "initial Right moves off tool:pan");
+        railRun.Context = railCtx with { ImmediateButtons = GamepadButtons.LB | GamepadButtons.RB | GamepadButtons.A };
+        check(railRun.Step(GamepadButtons.Right, 200).Action is null &&
+            railRun.Step(GamepadButtons.Right, 180).Action == GamepadAction.Right,
+            "updating ImmediateButtons on same page never breaks directional hold repeat");
+
+        // 5) 双功能长按前 110ms 静默期：HoldProgress 保持 0 且透传 PressedButton，跨过 110ms 开始平滑起环，提前松手回落短按。
+        var clearCtx = new GamepadInputContext(GamepadInputMode.Tools, "tools:route:selected", CanCollectAll: true,
+            ImmediateButtons: GamepadButtons.LB | GamepadButtons.RB | GamepadButtons.A | GamepadButtons.Y);
+        var holdRun = new InputRun(clearCtx);
+        var t0 = holdRun.Step(GamepadButtons.X, 20);
+        var t80 = holdRun.Step(GamepadButtons.X, 80);
+        var t140 = holdRun.Step(GamepadButtons.X, 60);
+        check(t0.Action is null && t0.HoldProgress == 0 && t0.PressedButton == GamepadButtons.X &&
+            t80.HoldProgress == 0 && t140.HoldProgress is > 0 and < 1 && t140.HoldAction == GamepadAction.ToolsSecondaryHold,
+            "dual-use X suppresses hold ring during 110ms tap grace window then ramps smoothly");
+        check(holdRun.Step(GamepadButtons.None).Action == GamepadAction.ToolsSecondary,
+            "early X release falls back to short-press Undo");
     }
 
     private static void VerifyConfiguration(string root, Action<bool, string> check)

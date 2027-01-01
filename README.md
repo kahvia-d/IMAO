@@ -18,12 +18,14 @@
 
 ## 开始
 
+[玩家指南](https://kahvia-d.github.io/IMAO-Docs/) · [常用操作](https://kahvia-d.github.io/IMAO-Docs/windows/controls/) · [路线导航](https://kahvia-d.github.io/IMAO-Docs/windows/routes/) · [常见问题](https://kahvia-d.github.io/IMAO-Docs/more/faq/)
+
 1. 从 [Releases](https://github.com/kahvia-d/IMAO/releases/latest) 下载 `IMao-v<版本号>-windows-x64.zip`，解压到空文件夹。保留 `App` 目录，双击 **`IMao.exe`**。
 2. 进入《鸣潮》大世界，在 IMao 的「点位筛选」里勾选想找的宝箱或采集物。
 3. 点击首页的「开始探索」。回到游戏后，小地图通常会自动定位并显示附近点位。如果身处特征极少的地形暂时没定位上，按 <kbd>M</kbd> 打开大地图，等大地图上出现点位就算区域确认成功。
 
 > [!TIP]
-> 使用[云鸣潮网页版](Docs/guides/CloudWuthering_zh-Hans.md)时，先在首页点击「选择游戏窗口」，选中 Chrome 或 Edge 窗口后再开始探索。
+> 使用[云鸣潮网页版](https://kahvia-d.github.io/IMAO-Docs/windows/cloud/)时，先在首页点击「选择游戏窗口」，选中 Chrome 或 Edge 窗口后再开始探索。
 
 <details>
 <summary><strong>其它下载渠道</strong></summary>
@@ -60,16 +62,20 @@
 
 - **改键与手柄**：在「设置 → 快捷键与手柄」里修改按键或启用手柄，完整按键表见「帮助文档」第 4 节。
 - **切换语言**：点击主窗口左下角的地球图标，重启后切换简体中文和英文。
-- **库街区同步**：安装 [Chrome 或 Edge 扩展](Docs/KuroMapSyncInstall.md)并绑定国服库街区账号。首次同步会合并两边的完成记录，后续也会同步取消完成的操作，建议先点「预览同步」核对差异。详见[隐私说明](Docs/KuroMapSyncPrivacy.md)。
+- **库街区同步**：安装 [Chrome 或 Edge 扩展](https://kahvia-d.github.io/IMAO-Docs/sync/kuro/)并绑定国服库街区账号。首次同步会合并两边的完成记录，后续也会同步取消完成的操作，建议先点「预览同步」核对差异。详见[隐私说明](Docs/KuroMapSyncPrivacy.md)。
 
 </details>
 
 ## 关于项目
 
+IMao 由维护者独立开发和发布。欢迎通过 [Issues](https://github.com/kahvia-d/IMAO/issues) 反馈问题、提供复现步骤或提出建议。目前暂不接收外部代码贡献。
+
 > [!NOTE]
 > IMao 是免费开源的非官方社区工具，与库洛游戏及库街区无隶属或授权关系。工具通过识别游戏画面定位，**不读写游戏内存、不注入代码、不自动操作游戏**。项目无法保证第三方平台及反作弊系统的判定，请自行评估风险。
 
 本项目基于 [IMao-Wuthering-Waves](https://github.com/Yepin2022/IMao-Wuthering-Waves) 继续开发，代码按 [GPL-3.0](LICENSE) 开源。点位和攻略来自[库街区《鸣潮》大地图](https://www.kurobbs.com/mc/map/)，第三方素材归各自权利人或作者所有。
+
+[开发文档](Docs/README.md)介绍系统架构、地图规则、数据维护和版本发布。首次编译见 [Windows 构建指南](Docs/guides/Build_zh-Hans.md)。
 
 <details>
 <summary><strong>数据来源与致谢</strong></summary>

@@ -1,17 +1,47 @@
 cmake_minimum_required(VERSION 3.24)
 project(IMaoCoordinateOffline LANGUAGES CXX)
 if(NOT MSVC)
-    message(FATAL_ERROR "The offline adapter uses the project's Windows/MSVC Paddle libraries")
+    message(FATAL_ERROR "The Windows coordinate tools require MSVC")
 endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 get_filename_component(IMAO_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 set(IMAO_DEPENDENCY_ROOT "${IMAO_SOURCE_ROOT}" CACHE PATH "Checkout with existing local dependencies")
-set(PADDLE_LIB "${IMAO_DEPENDENCY_ROOT}/third_party/paddle-inference-3.0.0" CACHE PATH "Paddle root")
 set(OPENCV_DIR "${IMAO_DEPENDENCY_ROOT}/third_party/build/opencv-4.11.0" CACHE PATH "OpenCV build")
 find_package(OpenCV REQUIRED PATHS "${OPENCV_DIR}" NO_DEFAULT_PATH)
 
+# The sampler and its fixtures use only the capture engine and OpenCV. A
+# standalone kit must configure even when the old recognizer SDK is absent.
+option(IMAO_COORDINATE_CAPTURE_ONLY "Configure only the coordinate sampler and its tests" OFF)
+add_executable(IMaoCoordinateSampleTests SampleStoreTests.cpp)
+set_property(SOURCE SampleStoreTests.cpp APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/SampleStore.h")
+target_compile_options(IMaoCoordinateSampleTests PRIVATE /utf-8 /bigobj)
+target_compile_definitions(IMaoCoordinateSampleTests PRIVATE NOMINMAX)
+target_include_directories(IMaoCoordinateSampleTests PRIVATE ${OpenCV_INCLUDE_DIRS}
+    "${IMAO_DEPENDENCY_ROOT}/IMao-Core/packages/nlohmann" "${IMAO_SOURCE_ROOT}/IMao-Core/src")
+target_link_libraries(IMaoCoordinateSampleTests PRIVATE ${OpenCV_LIBS} bcrypt)
+
+add_library(IMaoCoordinateCaptureEngine STATIC CaptureEngine.cpp)
+target_compile_options(IMaoCoordinateCaptureEngine PRIVATE /utf-8 /bigobj)
+target_compile_definitions(IMaoCoordinateCaptureEngine PUBLIC NOMINMAX)
+target_include_directories(IMaoCoordinateCaptureEngine PUBLIC ${OpenCV_INCLUDE_DIRS}
+    "${IMAO_DEPENDENCY_ROOT}/IMao-Core/packages/nlohmann" "${IMAO_SOURCE_ROOT}/IMao-Core/src")
+target_link_libraries(IMaoCoordinateCaptureEngine PUBLIC ${OpenCV_LIBS} bcrypt d3d11 dxgi windowsapp runtimeobject dwmapi user32 gdi32 ole32)
+add_executable(IMaoCoordinateCaptureTests SampleCaptureTests.cpp)
+target_compile_options(IMaoCoordinateCaptureTests PRIVATE /utf-8 /bigobj)
+target_link_libraries(IMaoCoordinateCaptureTests PRIVATE IMaoCoordinateCaptureEngine)
+add_executable(IMaoCoordinateSampleCapture SampleCaptureMain.cpp)
+target_compile_options(IMaoCoordinateSampleCapture PRIVATE /utf-8 /bigobj)
+target_link_libraries(IMaoCoordinateSampleCapture PRIVATE IMaoCoordinateCaptureEngine)
+add_executable(IMaoCoordinateLauncherFixture LauncherFixture.cpp)
+target_compile_options(IMaoCoordinateLauncherFixture PRIVATE /utf-8)
+
+if(IMAO_COORDINATE_CAPTURE_ONLY)
+    return()
+endif()
+
+set(PADDLE_LIB "${IMAO_DEPENDENCY_ROOT}/third_party/paddle-inference-3.0.0" CACHE PATH "Paddle root")
 # Compile the actual preprocessing body without adding a configurable ROI to the runtime.
 # A changed extraction boundary fails configuration explicitly instead of using an old copy.
 set(_preprocess_source "${IMAO_SOURCE_ROOT}/IMao-Core/src/Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.cpp")
@@ -96,7 +126,6 @@ target_link_libraries(IMaoCoordinateOffline PRIVATE
     mklml libiomp5md mkldnn glog gflags_static libprotobuf xxhash yaml-cpp
     ${OpenCV_LIBS} shlwapi)
 
-add_executable(IMaoCoordinateSampleTests SampleStoreTests.cpp)
 add_executable(IMaoCoordinatePreprocessingTests PreprocessingTests.cpp)
 add_executable(IMaoCoordinateClockTests ClockBoundaryTests.cpp
     "${IMAO_SOURCE_ROOT}/IMao-Core/src/Coordinate/IdentifyWorldCoordinates/CoordinateCandidate.cpp")
@@ -110,24 +139,3 @@ target_include_directories(IMaoCoordinatePreprocessingTests PRIVATE "${CMAKE_CUR
     "${IMAO_SOURCE_ROOT}/IMao-Core/paddleocr_cpp_infer")
 target_link_libraries(IMaoCoordinatePreprocessingTests PRIVATE ${OpenCV_LIBS}
     "${IMAO_SOURCE_ROOT}/IMao-Core/paddleocr_cpp_infer/lib/ppocr.lib")
-set_property(SOURCE SampleStoreTests.cpp APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/SampleStore.h")
-target_compile_options(IMaoCoordinateSampleTests PRIVATE /utf-8 /bigobj)
-target_compile_definitions(IMaoCoordinateSampleTests PRIVATE NOMINMAX)
-target_include_directories(IMaoCoordinateSampleTests PRIVATE ${OpenCV_INCLUDE_DIRS}
-    "${IMAO_DEPENDENCY_ROOT}/IMao-Core/packages/nlohmann" "${IMAO_SOURCE_ROOT}/IMao-Core/src")
-target_link_libraries(IMaoCoordinateSampleTests PRIVATE ${OpenCV_LIBS} bcrypt)
-
-add_library(IMaoCoordinateCaptureEngine STATIC CaptureEngine.cpp)
-target_compile_options(IMaoCoordinateCaptureEngine PRIVATE /utf-8 /bigobj)
-target_compile_definitions(IMaoCoordinateCaptureEngine PUBLIC NOMINMAX)
-target_include_directories(IMaoCoordinateCaptureEngine PUBLIC ${OpenCV_INCLUDE_DIRS}
-    "${IMAO_DEPENDENCY_ROOT}/IMao-Core/packages/nlohmann" "${IMAO_SOURCE_ROOT}/IMao-Core/src")
-target_link_libraries(IMaoCoordinateCaptureEngine PUBLIC ${OpenCV_LIBS} bcrypt d3d11 dxgi windowsapp runtimeobject dwmapi user32 gdi32 ole32)
-add_executable(IMaoCoordinateCaptureTests SampleCaptureTests.cpp)
-target_compile_options(IMaoCoordinateCaptureTests PRIVATE /utf-8 /bigobj)
-target_link_libraries(IMaoCoordinateCaptureTests PRIVATE IMaoCoordinateCaptureEngine)
-add_executable(IMaoCoordinateSampleCapture SampleCaptureMain.cpp)
-target_compile_options(IMaoCoordinateSampleCapture PRIVATE /utf-8 /bigobj)
-target_link_libraries(IMaoCoordinateSampleCapture PRIVATE IMaoCoordinateCaptureEngine)
-add_executable(IMaoCoordinateLauncherFixture LauncherFixture.cpp)
-target_compile_options(IMaoCoordinateLauncherFixture PRIVATE /utf-8)

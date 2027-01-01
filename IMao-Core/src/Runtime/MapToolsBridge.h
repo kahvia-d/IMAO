@@ -106,8 +106,9 @@ public:
     }
     State Update(std::uint64_t session, const std::string& page, const std::string& tool,
         std::uint64_t layoutRevision, RECT bounds, bool interactive, std::uint64_t expectedResultRevision = UINT64_MAX) {
-        if ((page != "home" && page != "route" && page != "filter" && page != "routes") || !SupportsCanvasTool(tool) ||
-            bounds.right <= bounds.left || bounds.bottom <= bounds.top)
+        // 支持黑曜石工作台全部页面（含 nav 当前导航与 hand 手绘工作台），画布选点工具仍严格限定仅 route 页启用。
+        if ((page != "home" && page != "route" && page != "nav" && page != "filter" && page != "routes" && page != "hand") ||
+            !SupportsCanvasTool(tool) || bounds.right <= bounds.left || bounds.bottom <= bounds.top)
             throw std::invalid_argument(DisplayLanguage::Choose("工具台页面或窗口边界无效", "Invalid tool page or bounds"));
         std::scoped_lock lock(mutex_);
         RequireSessionLocked(session);

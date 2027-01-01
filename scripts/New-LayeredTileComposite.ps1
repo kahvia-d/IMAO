@@ -1,17 +1,10 @@
 # Builds "layered view" tiles for a region by compositing each layered-map overlay onto
 # the surface tile it sits on, ONE IMAGE PER FLOOR.
 #
-# Evidence for the model (Docs/research/LayeredMapFeatureMeasurement_20260922.md sections 7-8,
-# Docs/architecture/LayeredMapFeaturePackPlan.md section 0):
-#   * upstream layered tiles are RGBA overlays (93.7-100% fully transparent);
-#   * the in-game layered view is the surface tile dimmed to 0.197x with the current
-#     layer on top, and the corner minimap draws the current layer over the surface;
-#   * several floors share a tile coordinate (叩天关 上/中/下 all sit on (3,-3)), and
-#     stacking them into one image lets whichever is drawn last hide the others: measured
-#     against a real 叩天关 minimap, the stacked image scored 5 near-anchor matches while
-#     the correct floor's own composite scored 21.
-# So each floor gets its own composite, and the pack lists them all at the same
-# coordinate - the runtime then matches whichever floor the player is actually in.
+# Model: Docs/architecture/LayeredMapFeaturePackPlan.md section 0.
+# Draw the current RGBA layer on its surface base. Preserve separate images for
+# co-located floors so later overlays cannot hide art from earlier floors.
+# The runtime can then compare candidates at the same tile coordinate.
 #
 # Output: <OutputRoot>/<region>/k<factor>/L<layer>_F<floor>_<state>_<x>_<y>.png
 # plus composite.manifest.json listing the lot. Tiles without an overlay are simply not

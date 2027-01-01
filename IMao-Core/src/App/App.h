@@ -336,6 +336,7 @@ private:
     std::uint64_t routeFixSequence = 0, routeFixContinuity = 0;
     std::chrono::steady_clock::time_point routeFixCapturedAt{};
     bool routeVisualFix = false;
+    bool minimapFixUsesReference = false;
     std::chrono::steady_clock::time_point lastReadoutAcceptedAt{};
     NavigationHeight navigationHeight;
     std::chrono::steady_clock::time_point lastHeightSubmitAt{};
@@ -369,6 +370,7 @@ private:
     Coordinate trustedMinimapMapCenter;
     int trustedMinimapSceneId = 0;
     std::uint64_t trustedMinimapGeneration = 0;
+    std::uint64_t trustedMinimapFrame = 0;
     std::chrono::steady_clock::time_point trustedMinimapCapturedAt{};
 	std::chrono::steady_clock::time_point lastMinimapFeatureReportAt{};
 	// A frame that cannot place the player clears every minimap marker, so a flicker is either

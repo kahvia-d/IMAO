@@ -18,12 +18,14 @@
 
 ## Get started
 
+[Player guide](https://kahvia-d.github.io/IMAO-Docs/) · [Controls](https://kahvia-d.github.io/IMAO-Docs/windows/controls/) · [Routes](https://kahvia-d.github.io/IMAO-Docs/windows/routes/) · [FAQ](https://kahvia-d.github.io/IMAO-Docs/more/faq/)
+
 1. Download `IMao-v<version>-windows-x64.zip` from [GitHub Releases](https://github.com/kahvia-d/IMAO/releases/latest). Extract it into an empty folder and run **`IMao.exe`**, keeping the `App` folder next to it.
 2. Enter the open world. In IMao, open **Filters** and select chests, gathering materials, or other targets.
 3. On **Home**, click **Start exploring**. Back in the game, the minimap usually locates you and shows nearby markers on its own. In terrain with very few visual landmarks, press <kbd>M</kbd> to open the world map and wait until markers appear to confirm the region.
 
 > [!TIP]
-> For [cloud gaming](Docs/guides/CloudWuthering_zh-Hans.md), click **Choose game window** on **Home** to select Chrome or Edge before starting.
+> For [cloud gaming](https://kahvia-d.github.io/IMAO-Docs/windows/cloud/), click **Choose game window** on **Home** to select Chrome or Edge before starting.
 
 <details>
 <summary><strong>Other download options</strong></summary>
@@ -60,16 +62,20 @@
 
 - **Shortcuts & controllers**: Open **Settings → Shortcuts & controller** to remap keys or enable controllers. See **Help → Controls** for the full list.
 - **Language & translated guides**: Click the globe in the lower left and restart IMao to switch languages. For translated guides, select **Show Chinese original** to check the source.
-- **KuroBBS sync**: Optional two-way sync requires a supported mainland China KuroBBS account. Install the [Chrome or Edge extension](Docs/KuroMapSyncInstall.md) and link your profile. The first sync merges completed markers from both sides, and later syncs can also undo completions. Select **Preview sync** to review changes first. [Privacy details](Docs/KuroMapSyncPrivacy.md)
+- **KuroBBS sync**: Optional two-way sync requires a supported mainland China KuroBBS account. Install the [Chrome or Edge extension](https://kahvia-d.github.io/IMAO-Docs/sync/kuro/) and link your profile. The first sync merges completed markers from both sides, and later syncs can also undo completions. Select **Preview sync** to review changes first. [Privacy details](Docs/KuroMapSyncPrivacy.md)
 
 </details>
 
 ## About IMao
 
+IMao is developed and released by a single maintainer. Bug reports, steps to reproduce an issue, and suggestions are welcome in [Issues](https://github.com/kahvia-d/IMAO/issues). The project is currently closed to external code contributions.
+
 > [!NOTE]
 > IMao is a free, open-source community project independent of Kuro Games and KuroBBS. It locates you using the visible game screen and **does not read or modify game memory, inject code, or automate gameplay**. Consider the risks before use, as the project cannot guarantee how third-party platforms or anti-cheat systems will treat the overlay.
 
 IMao builds on [IMao-Wuthering-Waves](https://github.com/Yepin2022/IMao-Wuthering-Waves). The project code is licensed under [GPL-3.0](LICENSE). Markers and guides come from the [KuroBBS map](https://www.kurobbs.com/mc/map/). Third-party content belongs to its respective owners.
+
+The [developer documentation](Docs/README.md) covers the architecture, map rules, data maintenance and releases. Start with the [Windows build guide](Docs/guides/Build_zh-Hans.md). Both guides are in Chinese.
 
 <details>
 <summary><strong>Data sources and credits</strong></summary>

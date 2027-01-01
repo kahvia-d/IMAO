@@ -2,6 +2,7 @@
 // The shared cache uses MarkerDetailService's exact keys, age limits and response envelope.
 #pragma once
 #include "Canvas.h"
+#include "../../Coordinate/CoordinateStruct.h"
 #include "../../Runtime/ResourceSnapshotContext.h"
 #include "../../Runtime/StructuredLogger.h"
 #include "../../Runtime/DisplayLanguage.h"
@@ -235,7 +236,15 @@ class Content {
     // Discard unrelated point objects during parsing. The full state DOM can be many
     // times larger than its file, and the core already owns the matching catalog.
     void Local(const Json& p, Detail& out) {
-        const auto file=root/"states"/("state-"+Text(p,"stateId")+".json");
+        // Only the runtime groups carry catalog names. Legacy embedded scenes
+        // may ship the raw state without a corresponding external runtime file.
+        auto file=root/"states"/("state-"+Text(p,"stateId")+".json");
+        for (const auto& scene : Scene::definitions) {
+            if (scene.kuroStateId!=p.at("stateId").get<int>()) continue;
+            const auto runtime=root/"runtime"/(std::string("itemsData_")+scene.name+".json");
+            if (fs::is_regular_file(runtime)) file=runtime;
+            break;
+        }
         if (!fs::exists(file)) { Note("local-guide-catalog-missing"); return; }
         const auto id=Text(p,"pointId");
         bool selected=false;

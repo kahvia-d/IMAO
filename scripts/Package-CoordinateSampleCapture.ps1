@@ -8,12 +8,16 @@ $ErrorActionPreference = 'Stop'
 $sourceRoot = Split-Path -Parent $PSScriptRoot
 $DependencyRoot = (Resolve-Path -LiteralPath $DependencyRoot).Path
 . (Join-Path $DependencyRoot 'scripts/Enter-DevEnvironment.ps1')
-if (-not $BuildDirectory) { $BuildDirectory = Join-Path $sourceRoot 'out/build/coordinate-offline' }
+if (-not $BuildDirectory) { $BuildDirectory = Join-Path $sourceRoot 'out/build/coordinate-capture' }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $OutputDirectory) { throw 'Use a new output directory; existing capture packages are never overwritten.' }
-& (Join-Path $PSScriptRoot 'Build-CoordinateOffline.ps1') -DependencyRoot $DependencyRoot -BuildDirectory $BuildDirectory
+& (Join-Path $PSScriptRoot 'Build-CoordinateOffline.ps1') -DependencyRoot $DependencyRoot -BuildDirectory $BuildDirectory -CaptureOnly
 $exe = Join-Path $BuildDirectory 'IMaoCoordinateSampleCapture.exe'
-$opencv = Join-Path $DependencyRoot 'x64/Release/opencv_world4110.dll'
+# A fresh dependency tree need not have a built desktop client.
+$opencv = Join-Path $DependencyRoot 'third_party/build/opencv-4.11.0/bin/opencv_world4110.dll'
+if (-not (Test-Path -LiteralPath $opencv -PathType Leaf)) {
+    $opencv = Join-Path $DependencyRoot 'x64/Release/opencv_world4110.dll'
+}
 if (-not (Test-Path -LiteralPath $exe) -or -not (Test-Path -LiteralPath $opencv)) { throw 'Capture executable/OpenCV runtime is missing.' }
 $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
 $installation = & $vswhere -latest -products * -property installationPath

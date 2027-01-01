@@ -26,72 +26,15 @@ $routes = [ordered]@{
     '910' = [ordered]@{ scene = 'TimeRiftRuins';  itemTypes = 9;  points = 59 }
     '912' = [ordered]@{ scene = 'MengshuTianluo'; itemTypes = $snapshot.MengshuTypes; points = $snapshot.MengshuPoints }
 }
-$middleDot = [char]0x00B7
-$idAliases = @{ ("sx${middleDot}qq") = 'sx_qq'; ("sx${middleDot}lgn") = 'sx_lgn' }
-
-function Normalize-ItemId([string]$Id) {
-    if ($idAliases.ContainsKey($Id)) { return $idAliases[$Id] }
-    return $Id
-}
+. (Join-Path $PSScriptRoot 'KuroMapPointCatalog.ps1')
 
 function Write-Utf8Json([object]$Value, [string]$Path) {
     $text = $Value | ConvertTo-Json -Depth 100
     [IO.File]::WriteAllText($Path, $text + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
 }
 
-function Get-OptionalProperty([object]$Object, [string]$Name) {
-    $property = $Object.PSObject.Properties[$Name]
-    if ($null -eq $property) { return $null }
-    return $property.Value
-}
-
-function Get-CatalogEntries([object]$Node, [string]$ParentName, [hashtable]$Entries) {
-    foreach ($entry in @($Node)) {
-        if ($null -eq $entry) { continue }
-        $name = [string](Get-OptionalProperty $entry 'name')
-        $id = [string](Get-OptionalProperty $entry 'id')
-        $tableName = [string](Get-OptionalProperty $entry 'tableName')
-        $category = if (-not [string]::IsNullOrWhiteSpace($tableName)) { $tableName } elseif ($ParentName) { $ParentName } else { 'Uncategorized' }
-        if (-not [string]::IsNullOrWhiteSpace($id) -and -not [string]::IsNullOrWhiteSpace($name) -and -not $Entries.ContainsKey((Normalize-ItemId $id))) {
-            $Entries[(Normalize-ItemId $id)] = [ordered]@{ name = $name; category = $category }
-        }
-        $children = Get-OptionalProperty $entry 'children'
-        if ($null -ne $children) { Get-CatalogEntries $children $name $Entries }
-    }
-}
-
-function Convert-PositionsForRuntime([object[]]$Items, [string]$StateId) {
-    $pointIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    $result = [Collections.Generic.List[object]]::new()
-    foreach ($item in $Items) {
-        if ($null -eq $item -or [string]::IsNullOrWhiteSpace([string]$item.id) -or $null -eq $item.location) {
-            throw "State $StateId contains an item without id or location."
-        }
-        $itemCopy = [ordered]@{}
-        foreach ($property in $item.PSObject.Properties) { $itemCopy[$property.Name] = $property.Value }
-        $itemCopy.id = Normalize-ItemId ([string]$item.id)
-        $locations = [Collections.Generic.List[object]]::new()
-        foreach ($location in @($item.location)) {
-            if ($null -eq $location -or [string]::IsNullOrWhiteSpace([string]$location.id)) {
-                throw "State $StateId contains a point without id."
-            }
-            if (-not $pointIds.Add([string]$location.id)) { throw "State $StateId contains duplicate point id $($location.id)." }
-            if ($location.x -isnot [ValueType] -or $location.y -isnot [ValueType]) {
-                throw "State $StateId point $($location.id) has non-numeric coordinates."
-            }
-            $locationCopy = [ordered]@{}
-            foreach ($property in $location.PSObject.Properties) { $locationCopy[$property.Name] = $property.Value }
-            if ($locationCopy.Contains('typeId')) { $locationCopy.typeId = Normalize-ItemId ([string]$locationCopy.typeId) }
-            $locations.Add([pscustomobject]$locationCopy)
-        }
-        $itemCopy.location = @($locations)
-        $result.Add([pscustomobject]$itemCopy)
-    }
-    return @($result)
-}
-
 $runtimeData = [ordered]@{}
-$catalogEntries = @{}
+$catalogEntries = Get-KuroPointCatalog (Join-Path $mapRoot 'catalogs')
 $allRuntimeIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $itemScenes = [ordered]@{}
 foreach ($stateId in $routes.Keys) {
@@ -100,7 +43,7 @@ foreach ($stateId in $routes.Keys) {
     if (-not (Test-Path -LiteralPath $statePath) -or -not (Test-Path -LiteralPath $catalogPath)) {
         throw "State $stateId is not archived locally; run the full synchronized snapshot before publishing it."
     }
-    $normalized = Convert-PositionsForRuntime @((Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json)) $stateId
+    $normalized = Convert-PositionsForRuntime @((Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json)) $stateId $catalogEntries
     $pointCount = @($normalized | ForEach-Object { @($_.location).Count } | Measure-Object -Sum).Sum
     if ($normalized.Count -ne $routes[$stateId].itemTypes -or [int]$pointCount -ne $routes[$stateId].points) {
         throw "State $stateId count changed: expected $($routes[$stateId].itemTypes)/$($routes[$stateId].points), got $($normalized.Count)/$pointCount. Refresh and review the snapshot first."
@@ -111,16 +54,15 @@ foreach ($stateId in $routes.Keys) {
         if (-not $itemScenes.Contains($itemId)) { $itemScenes[$itemId] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal) }
         $null = $itemScenes[$itemId].Add([string]$routes[$stateId].scene)
     }
-    Get-CatalogEntries @((Get-Content -LiteralPath $catalogPath -Raw | ConvertFrom-Json)) '' $catalogEntries
     $runtimeData[$routes[$stateId].scene] = $normalized
     Write-Host "Validated state $stateId ($($routes[$stateId].scene)): $($normalized.Count) item types, $pointCount points."
 }
 
 $filterItems = [ordered]@{}
 foreach ($id in @($allRuntimeIds | Sort-Object)) {
-    $entry = if ($catalogEntries.ContainsKey($id)) { $catalogEntries[$id] } else { $null }
-    $category = if ($null -ne $entry) { "Kuro Map New States - $($entry.category)" } else { 'Kuro Map New States - Uncategorized' }
-    $name = if ($null -ne $entry) { $entry.name } else { $id }
+    $entry = $catalogEntries[$id]
+    $category = "Kuro Map New States - $($entry.category)"
+    $name = $entry.name
     if (-not $filterItems.Contains($category)) { $filterItems[$category] = [ordered]@{} }
     $filterItems[$category][$id] = [ordered]@{ 'zh-CN' = $name; 'en-US' = $id }
 }

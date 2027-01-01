@@ -27,8 +27,8 @@
 # -Experiment roi-readback compares the full-frame capture readback against probing only the regions
 # ordinary exploration samples (mask 128). Keep the big map closed: its canvas is outside those regions.
 #
-# -Experiment full-client is the small-window question from
-# Docs/MiniMapMarkerRenderPerfPlan_zh-Hans.md: the same harness, run as A/B/A/B, where A is the default
+# -Experiment full-client compares window sizes as described in Docs/guides/PerformanceValidation.md.
+# Run the same harness as A/B/A/B, where A is the default
 # minimap-sized window and B sets 256, which forces a window the size of the whole game client.
 #
 # Before starting: game running, in the foreground, on one scene, and the tool already running the

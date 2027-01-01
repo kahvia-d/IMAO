@@ -13,6 +13,7 @@ struct MinimapHudObservation {
     bool templateReady = false;
     double foregroundRecall = 0.0;
     double shapeAgreement = 0.0;
+    bool contrastMatched = false;
 };
 
 // The task glyph is a fixed, opaque HUD shape over a changing game background.
@@ -83,6 +84,31 @@ public:
             cv::countNonZero(darkDetails_);
         result.shapeAgreement = std::min(result.foregroundRecall, darkRecall);
         result.visible = result.foregroundRecall >= 0.82 && darkRecall >= 0.78;
+        // A dimmed glyph can lose every pixel at the absolute white cutoff.
+        // Check the same learned strokes and dark holes against each other
+        // on this capture. Never learn from this result or extend visibility.
+        if (!result.visible) {
+            const double ink = cv::mean(gray, foreground_)[0];
+            const double detail = cv::mean(gray, darkDetails_)[0];
+            if (ink >= 105 && ink < 175 && ink - detail >= 65) {
+                const double threshold = (ink + detail) * 0.5;
+                int strokes = 0;
+                for (int y = 0; y < gray.rows; ++y) {
+                    for (int x = 0; x < gray.cols; ++x) {
+                        if (!foreground_.at<unsigned char>(y,x)) continue;
+                        const auto p = bgr.at<cv::Vec3b>(y,x);
+                        const int low = std::min({p[0],p[1],p[2]});
+                        if (low >= threshold && std::max({p[0],p[1],p[2]}) - low <= 50) ++strokes;
+                    }
+                }
+                cv::bitwise_and(gray < threshold, darkDetails_, presentDark);
+                const double shape = std::min(static_cast<double>(strokes) / cv::countNonZero(foreground_),
+                    static_cast<double>(cv::countNonZero(presentDark)) / cv::countNonZero(darkDetails_));
+                result.contrastMatched = shape >= 0.86;
+                result.shapeAgreement = std::max(result.shapeAgreement, shape);
+                result.visible = result.contrastMatched;
+            }
+        }
         result.usedTemplate = result.visible;
         return result;
     }

@@ -192,7 +192,7 @@ set_target_properties(${DEMO_NAME} PROPERTIES
 
 target_include_directories(${DEMO_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
-target_link_libraries(${DEMO_NAME} PRIVATE ${DEPS} windowscodecs ole32 shell32 winhttp gdi32 dwmapi bcrypt)
+target_link_libraries(${DEMO_NAME} PRIVATE ${DEPS} windowscodecs ole32 shell32 winhttp gdi32 dwmapi bcrypt dxgi d3dcompiler)
 
 # Keep the profiling host and its matching symbols out of normal builds and release payloads.
 option(IMAO_MEMORY_PROFILE "Build a separate optimized CoreHost with local allocation diagnostics" OFF)
@@ -508,15 +508,6 @@ target_compile_definitions(IMaoWindowTrackerTests PRIVATE NOMINMAX)
 target_include_directories(IMaoWindowTrackerTests PRIVATE IMao-Core/src)
 target_link_libraries(IMaoWindowTrackerTests PRIVATE IMaoAnchorVision ${OpenCV_LIBS})
 add_test(NAME IMaoWindowTrackerTests COMMAND IMaoWindowTrackerTests)
-add_executable(IMaoWindowReplay EXCLUDE_FROM_ALL tools/SpatialPoseLab/field/replay.cpp)
-target_compile_definitions(IMaoWindowReplay PRIVATE NOMINMAX)
-target_include_directories(IMaoWindowReplay PRIVATE IMao-Core/src)
-target_link_libraries(IMaoWindowReplay PRIVATE IMaoAnchorVision ${OpenCV_LIBS})
-add_executable(IMaoSceneReplay EXCLUDE_FROM_ALL tools/SpatialPoseLab/latency/scene_replay.cpp
-    IMao-Core/src/Coordinate/CameraHeading.cpp)
-target_compile_definitions(IMaoSceneReplay PRIVATE NOMINMAX)
-target_include_directories(IMaoSceneReplay PRIVATE IMao-Core/src)
-target_link_libraries(IMaoSceneReplay PRIVATE IMaoAnchorVision ${OpenCV_LIBS})
 
 add_executable(IMaoMarkerIdentityIndexTests IMao-Core/tests/MarkerIdentityIndexTests.cpp)
 set_target_properties(IMaoMarkerIdentityIndexTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
@@ -728,6 +719,13 @@ target_link_libraries(IMaoClientCaptureGeometryTests PRIVATE dwmapi user32)
 set_target_properties(IMaoClientCaptureGeometryTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
 add_test(NAME IMaoClientCaptureGeometryTests COMMAND IMaoClientCaptureGeometryTests)
 
+add_executable(IMaoWgcHdrTests IMao-Core/tests/WgcHdrTests.cpp
+    IMao-Core/src/WindowsCapture/WindowsGraphicsCapture/WgcHdr.cpp)
+target_include_directories(IMaoWgcHdrTests PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src)
+target_link_libraries(IMaoWgcHdrTests PRIVATE windowsapp d3d11 dxgi d3dcompiler user32)
+set_target_properties(IMaoWgcHdrTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
+add_test(NAME IMaoWgcHdrTests COMMAND IMaoWgcHdrTests)
+
 # Headless WARP texture roundtrip: verifies CPU owner release and exact font
 # pixels/geometry across renderer invalidation and recreation.
 add_executable(IMaoFontTextureMemoryTests IMao-Core/tests/FontTextureMemoryTests.cpp
@@ -739,7 +737,12 @@ add_executable(IMaoFontTextureMemoryTests IMao-Core/tests/FontTextureMemoryTests
 target_include_directories(IMaoFontTextureMemoryTests PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src ${CMAKE_SOURCE_DIR}/IMao-Core/src/Base/imgui_dx11)
 target_link_libraries(IMaoFontTextureMemoryTests PRIVATE d3d11.lib d3dcompiler.lib dxgi.lib)
 set_target_properties(IMaoFontTextureMemoryTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
-add_test(NAME IMaoFontTextureMemoryTests COMMAND IMaoFontTextureMemoryTests "${CMAKE_SOURCE_DIR}/x64/Release/Assets/Fonts/msyh.ttc")
+add_test(NAME IMaoFontAssets COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_SOURCE_DIR}/Tests/FontAssets.cmake")
+add_test(NAME IMaoFontTextureMemoryTests COMMAND IMaoFontTextureMemoryTests
+    "${CMAKE_SOURCE_DIR}/x64/$<CONFIG>/Assets/Fonts/NotoSansSC-Regular.otf")
+if(EXISTS "$ENV{SystemRoot}/Fonts/msyh.ttc")
+    add_test(NAME IMaoSystemFontTextureMemoryTests COMMAND IMaoFontTextureMemoryTests "$ENV{SystemRoot}/Fonts/msyh.ttc")
+endif()
 add_executable(IMaoFrameStorageAccountingTests IMao-Core/tests/FrameStorageAccountingTests.cpp)
 target_include_directories(IMaoFrameStorageAccountingTests PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(IMaoFrameStorageAccountingTests PRIVATE ${OpenCV_LIBS})
@@ -752,12 +755,13 @@ add_executable(IMaoWgcLifecycleProbe EXCLUDE_FROM_ALL
     IMao-Core/tests/WgcLifecycleProbe.cpp
     IMao-Core/src/WindowsCapture/WindowsGraphicsCapture/CaptureSnapshot.cpp
     IMao-Core/src/WindowsCapture/WindowsGraphicsCapture/SimpleCapture.cpp
+    IMao-Core/src/WindowsCapture/WindowsGraphicsCapture/WgcHdr.cpp
     IMao-Core/src/WindowsCapture/WindowsGraphicsCapture/DirtyRegionVisualizer.cpp
     IMao-Core/src/Runtime/StructuredLogger.cpp
     IMao-Core/src/Diagnostics/Diagnostics.cpp
     IMao-Core/src/Diagnostics/ReproCapture.cpp)
 target_include_directories(IMaoWgcLifecycleProbe PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src)
-target_link_libraries(IMaoWgcLifecycleProbe PRIVATE ${DEPS} dxgi.lib d2d1.lib psapi.lib)
+target_link_libraries(IMaoWgcLifecycleProbe PRIVATE ${DEPS} dxgi.lib d3dcompiler.lib d2d1.lib psapi.lib)
 target_link_options(IMaoWgcLifecycleProbe PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /INCREMENTAL:NO)
 
 add_executable(IMaoMappedDescriptorStorageTests IMao-Core/tests/MappedDescriptorStorageTests.cpp
@@ -809,6 +813,12 @@ target_compile_definitions(IMaoStateVisibilityTests PRIVATE NOMINMAX IMAO_SOURCE
 target_compile_options(IMaoStateVisibilityTests PRIVATE /source-charset:utf-8 /execution-charset:utf-8 /EHsc)
 target_link_libraries(IMaoStateVisibilityTests PRIVATE ${OpenCV_LIBS})
 add_test(NAME IMaoStateVisibilityTests COMMAND IMaoStateVisibilityTests)
+
+add_executable(IMaoMinimapPlacementTests IMao-Core/tests/MinimapPlacementTests.cpp IMao-Core/src/App/ScreenMotionTracker.cpp)
+target_include_directories(IMaoMinimapPlacementTests PRIVATE "IMao-Core/src" "IMao-Core/packages/nlohmann" ${OpenCV_INCLUDE_DIRS})
+target_compile_definitions(IMaoMinimapPlacementTests PRIVATE NOMINMAX)
+target_link_libraries(IMaoMinimapPlacementTests PRIVATE ${OpenCV_LIBS})
+add_test(NAME IMaoMinimapPlacementTests COMMAND IMaoMinimapPlacementTests)
 
 add_executable(IMaoPositionDisplayTests IMao-Core/tests/PositionDisplayTests.cpp)
 add_test(NAME IMaoPositionDisplayTests COMMAND IMaoPositionDisplayTests)

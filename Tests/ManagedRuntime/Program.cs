@@ -135,8 +135,6 @@ try
     GameToolPagesTests.Run(Check);
     GuideSkipHoldGestureTests.Run(Check);
     GuideFocusLatchTests.Run(Check);
-    GuideFocusHandoffTests.Run(Check);
-    GuidePictureAndFocusTests.Run(Check);
     GamepadDirectionSelectionTests.Run(Check);
     GamepadNavigationListTests.Run(Check);
     GuideSkipKeyConfigurationTests.Run(root, Check);

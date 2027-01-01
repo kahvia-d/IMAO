@@ -1,22 +1,30 @@
 namespace IMao_WinUI.Models;
 
 public enum GamepadInputMode { Disabled, Map, List, Detail, Menu, Image, Gameplay,
-    /// <summary>手柄开出的攻略窗口开着，但聚焦在游戏上：这段手柄输入全部留给游戏，只等 LS 的切换请求。</summary>
-    GuidePassive, EnemyFilter }
+    EnemyFilter,
+    /// <summary>大地图黑曜石测绘工作台模式：支持 LB/RB 顶栏切签、Y 主动作、X 短按次动作与长按清空。</summary>
+    Tools }
 public readonly record struct GamepadInputContext(GamepadInputMode Mode, string Token, bool CanComplete = false,
-    GamepadButtons EntryButton = GamepadButtons.LB, bool CanCollectAll = false, bool CanSkip = false);
+    GamepadButtons EntryButton = GamepadButtons.LB, bool CanCollectAll = false, bool CanSkip = false,
+    bool CanSwitchSubPage = false, GamepadButtons ImmediateButtons = GamepadButtons.None);
 public enum GamepadAction
 {
     OpenAssistant, Up, Down, Left, Right, Accept, Back, PreviousPage, NextPage,
-    OpenRouteMenu, Complete, ScrollUp, ScrollDown, ScrollLeft, ScrollRight,
+    Complete, ScrollUp, ScrollDown, ScrollLeft, ScrollRight,
     OpenToolbar, CompleteCurrent, ToggleGuide, SkipGuideStop,
+    // 攻略页长按完成/跳过已在 600ms 瞬间落盘生效，检测到该键松开后立即发送本指令关闭浮窗并干净归还游戏焦点。
+    FinishCommittedHold,
     // 手柄开出的攻略窗口与游戏之间切换聚焦（LS 单击）。
     ToggleGuideFocus,
-    // 攻略开着时单击 LB：收起这份攻略（大地图上的 LB 工具台入口只在大地图生效）。
+    // 攻略开着时单击 LB+X：收起这份攻略（大地图上的 LB 工具台入口只在大地图生效）。
     CloseGuide,
     // The nearby completion list: hold to collect every listed point; the guide detail
     // page: one press enlarges the picture; the enlarged picture: trigger zoom.
-    CompleteAll, ExpandImage, ZoomIn, ZoomOut, ResetEnemyFilters, ApplyEnemyFilters
+    CompleteAll, ExpandImage, ZoomIn, ZoomOut, ResetEnemyFilters, ApplyEnemyFilters,
+    // 黑曜石测绘工作台直达动作：Y 触发主推进，X 短按触发次操作，X 长按触发防误触清空
+    ToolsPrimary, ToolsSecondary, ToolsSecondaryHold,
+    // 路线列表页 LT/RT（PlayStation L2/R2）单次轻扣切换合集
+    PreviousSubPage, NextSubPage
 }
 
 [Flags]
@@ -151,41 +159,57 @@ public readonly record struct GamepadSample(bool Connected, int DeviceId, Gamepa
 }
 
 public readonly record struct GamepadInputUpdate(GamepadAction? Action = null, double HoldProgress = 0,
-    bool WaitingForRelease = false, GamepadAction? HoldAction = null);
+    bool WaitingForRelease = false, GamepadAction? HoldAction = null,
+    GamepadButtons PressedButton = GamepadButtons.None);
 
 // Pure state machine: an input belongs to one device and one UI/point context.
 // It never emits keyboard events, changes completion records, or claims to block the game.
 public sealed class GamepadInputInterpreter
 {
     public const int HoldMilliseconds = 600;
+    // 同键复用短按/长按的视觉起环静默期：前 110ms 仅显示按键压沉态不画进度环，杜绝短按闪弧噪音。
+    public const int HoldGraceMilliseconds = 110;
+    // 路线合集切换模拟扳机滞回阈值：压过 150 立即切合集一次，回落至 30 以下解锁下次触发，31..149 过渡带不连发不误取消。
+    public const byte TriggerReleaseThreshold = 30;
+    public const byte TriggerLatchThreshold = 150;
     private GamepadInputContext previousContext;
     private int previousDevice = -1;
     private long lastSample = -1;
     private bool waiting = true;
     private GamepadButtons pendingRelease;
+    private GamepadButtons latchedImmediate;
     private GamepadButtons gameplayChord;
     private GamepadAction? holdAction;
     private long holdStarted;
     private GamepadAction? repeating;
     private long repeatAt;
+    // LT/RT 单次扳机手势状态：0=空闲，1=左扳机，2=右扳机；triggerFired 表示本次已触发，回正 <=30 后解锁。
+    private byte triggerSide;
+    private bool triggerFired;
 
     public void Reset()
     {
-        waiting = true; pendingRelease = GamepadButtons.None; gameplayChord = GamepadButtons.None; holdAction = null;
-        repeating = null; lastSample = -1; previousDevice = -1; previousContext = default;
+        waiting = true; pendingRelease = GamepadButtons.None; latchedImmediate = GamepadButtons.None;
+        gameplayChord = GamepadButtons.None; holdAction = null;
+        repeating = null; triggerSide = 0; triggerFired = false;
+        lastSample = -1; previousDevice = -1; previousContext = default;
     }
 
     public GamepadInputUpdate Update(GamepadSample sample, GamepadInputContext context, long now)
     {
         // Retained in saved settings for compatibility; map entry now has fixed LB/RB roles.
         context = context with { EntryButton = GamepadButtons.LB };
-        bool changed = sample.DeviceId != previousDevice || context != previousContext ||
+        // 同页移动焦点仅改变当前项的 ImmediateButtons 掩码时，不视作上下文切换，避免打断方向键长按连发。
+        bool contextChanged = (context with { ImmediateButtons = GamepadButtons.None }) !=
+            (previousContext with { ImmediateButtons = GamepadButtons.None });
+        bool changed = sample.DeviceId != previousDevice || contextChanged ||
             (lastSample >= 0 && (now < lastSample || now - lastSample > 250));
         previousDevice = sample.DeviceId; previousContext = context; lastSample = now;
         if (!sample.Connected || context.Mode == GamepadInputMode.Disabled || changed)
         {
-            waiting = true; pendingRelease = GamepadButtons.None; gameplayChord = GamepadButtons.None;
-            holdAction = null; repeating = null;
+            waiting = true; pendingRelease = GamepadButtons.None; latchedImmediate = GamepadButtons.None;
+            gameplayChord = GamepadButtons.None;
+            holdAction = null; repeating = null; triggerSide = 0; triggerFired = false;
         }
         if (!sample.Connected || context.Mode == GamepadInputMode.Disabled)
             return new(WaitingForRelease: true);
@@ -207,40 +231,103 @@ public sealed class GamepadInputInterpreter
             if (sample.LeftTrigger > 30) return Repeat(GamepadAction.ZoomOut, now);
             if (sample.RightTrigger > 30) return Repeat(GamepadAction.ZoomIn, now);
         }
+
+        // 工具台路线列表页专属 LT/RT（PS 为 L2/R2）滞回触发状态机：
+        // 压入跨过 150 阈值瞬间立即切换一次合集，随后锁存直到回落至 <= 30 解锁，杜绝慢松延迟与长按连发；
+        // 中途混按按键/摇杆/双扳机立即取消至全回正。
+        if (context.Mode == GamepadInputMode.Tools && context.CanSwitchSubPage)
+        {
+            bool ltDown = sample.LeftTrigger > TriggerReleaseThreshold;
+            bool rtDown = sample.RightTrigger > TriggerReleaseThreshold;
+            if (triggerSide != 0 || ltDown || rtDown)
+            {
+                bool hasOtherInput = sample.Buttons != GamepadButtons.None || !SticksNeutral(sample) ||
+                    pendingRelease != GamepadButtons.None || latchedImmediate != GamepadButtons.None ||
+                    holdAction != null || repeating != null;
+                if (hasOtherInput || (ltDown && rtDown))
+                    return CancelGesture();
+
+                if (triggerSide == 0)
+                {
+                    triggerSide = ltDown ? (byte)1 : (byte)2;
+                    byte initialValue = ltDown ? sample.LeftTrigger : sample.RightTrigger;
+                    if (initialValue >= TriggerLatchThreshold)
+                    {
+                        triggerFired = true;
+                        return new(triggerSide == 1 ? GamepadAction.PreviousSubPage : GamepadAction.NextSubPage);
+                    }
+                    triggerFired = false;
+                    return default;
+                }
+
+                byte activeValue = triggerSide == 1 ? sample.LeftTrigger : sample.RightTrigger;
+                bool oppositeDown = triggerSide == 1 ? rtDown : ltDown;
+                if (oppositeDown) return CancelGesture();
+
+                if (activeValue <= TriggerReleaseThreshold)
+                {
+                    triggerSide = 0;
+                    triggerFired = false;
+                    return default;
+                }
+                if (!triggerFired && activeValue >= TriggerLatchThreshold)
+                {
+                    triggerFired = true;
+                    return new(triggerSide == 1 ? GamepadAction.PreviousSubPage : GamepadAction.NextSubPage);
+                }
+                return default;
+            }
+        }
+
         if (sample.LeftTrigger > 30 || sample.RightTrigger > 30 ||
             (sample.Buttons & (GamepadButtons.Menu | GamepadButtons.View | GamepadButtons.L3 | GamepadButtons.R3)) != 0)
         {
-            waiting = true; pendingRelease = GamepadButtons.None; holdAction = null; repeating = null;
-            return new(WaitingForRelease: true);
+            return CancelGesture();
         }
 
-        // Completing a point, collecting a group and skipping the eligible route target are
-        // deliberate holds rather than taps. The press stays a pending tap as well, so
-        // releasing early still emits the plain action (A accept / Y route menu) instead of
-        // being swallowed.
+        if (latchedImmediate != GamepadButtons.None)
+        {
+            if ((sample.Buttons & latchedImmediate) != 0)
+            {
+                // 已在上升沿立即触发过的按键按住期间绝不重复触发；若同时混按其它键则取消至全回正。
+                if (sample.Buttons != latchedImmediate) return CancelGesture();
+                return new(PressedButton: latchedImmediate);
+            }
+            latchedImmediate = GamepadButtons.None;
+        }
+
+        // 攻略详情页的「长按 A 完成」与「长按 Y 跳过」均为纯粹长按动作：未蓄满 600ms 提前松手即静默反悔
+        // （ReleaseAction 返回 null），同时借用 pendingRelease 守卫确保中途混按或误推摇杆必须全回正才重装，
+        // 绝不再发出空 Accept 或误弹已退役的「路线操作」菜单。
         if (sample.AxesNeutral && sample.Buttons == GamepadButtons.A &&
-            context.Mode == GamepadInputMode.Detail && context.CanComplete)
-        { pendingRelease = GamepadButtons.A; repeating = null; return Hold(GamepadAction.Complete, now); }
-        // Y only becomes a hold on a guide whose point is the current navigation target;
-        // everywhere else it keeps its short-press route-menu meaning.
+            context.Mode == GamepadInputMode.Detail && context.CanComplete &&
+            pendingRelease is GamepadButtons.None or GamepadButtons.A)
+        { pendingRelease = GamepadButtons.A; repeating = null; return Hold(GamepadAction.Complete, GamepadButtons.A, now); }
         if (sample.AxesNeutral && sample.Buttons == GamepadButtons.Y &&
-            context.Mode == GamepadInputMode.Detail && context.CanSkip)
-        { pendingRelease = GamepadButtons.Y; repeating = null; return Hold(GamepadAction.SkipGuideStop, now); }
+            context.Mode == GamepadInputMode.Detail && context.CanSkip &&
+            pendingRelease is GamepadButtons.None or GamepadButtons.Y)
+        { pendingRelease = GamepadButtons.Y; repeating = null; return Hold(GamepadAction.SkipGuideStop, GamepadButtons.Y, now); }
         if (sample.AxesNeutral && sample.Buttons == GamepadButtons.X &&
             context.Mode == GamepadInputMode.List && context.CanCollectAll)
-        { pendingRelease = GamepadButtons.X; repeating = null; return Hold(GamepadAction.CompleteAll, now); }
+        { pendingRelease = GamepadButtons.X; repeating = null; return Hold(GamepadAction.CompleteAll, GamepadButtons.X, now); }
         // Unlike a guide action, an early release of X in the filter has no tap fallback.
         if (context.Mode == GamepadInputMode.EnemyFilter && sample.AxesNeutral &&
             sample.Buttons == GamepadButtons.X && pendingRelease is GamepadButtons.None or GamepadButtons.X)
-        { pendingRelease = GamepadButtons.X; repeating = null; return Hold(GamepadAction.ResetEnemyFilters, now); }
+        { pendingRelease = GamepadButtons.X; repeating = null; return Hold(GamepadAction.ResetEnemyFilters, GamepadButtons.X, now); }
+        // 测绘工作台允许长按 X 清空（600ms 充能），提前松手仍回落为短按 X（撤销）
+        if (context.Mode == GamepadInputMode.Tools && context.CanCollectAll && sample.AxesNeutral &&
+            sample.Buttons == GamepadButtons.X && pendingRelease is GamepadButtons.None or GamepadButtons.X)
+        { pendingRelease = GamepadButtons.X; repeating = null; return Hold(GamepadAction.ToolsSecondaryHold, GamepadButtons.X, now); }
         holdAction = null;
 
-        // Discrete actions fire on release. A close/accept press cannot survive into
-        // the newly activated window. Mixed button presses are deliberately cancelled.
+        // 离散按键按上下文能力分层：
+        // - 在 ImmediateButtons 掩码内（纯窗内无冲突/不还焦点的操作）：按下上升沿即触发，锁存至该键松开；
+        // - 其余按键（跨窗还焦点、高危确认、和弦消歧）：保持弹起触发，并透传 PressedButton 供 UI 即刻渲染按压态。
         // X joins them on a detail page, where one press enlarges the guide picture.
-        GamepadButtons discrete = GamepadButtons.A | GamepadButtons.B | GamepadButtons.Y |
-            GamepadButtons.LB | GamepadButtons.RB;
-        if (context.Mode is GamepadInputMode.Detail or GamepadInputMode.EnemyFilter) discrete |= GamepadButtons.X;
+        GamepadButtons discrete = GamepadButtons.B | GamepadButtons.LB | GamepadButtons.RB;
+        if (context.Mode != GamepadInputMode.Detail) discrete |= GamepadButtons.A;
+        if (context.Mode is GamepadInputMode.EnemyFilter or GamepadInputMode.Tools) discrete |= GamepadButtons.Y;
+        if (context.Mode is GamepadInputMode.Detail or GamepadInputMode.EnemyFilter or GamepadInputMode.Tools) discrete |= GamepadButtons.X;
         if (pendingRelease != GamepadButtons.None)
         {
             if (sample.Neutral)
@@ -252,16 +339,27 @@ public sealed class GamepadInputInterpreter
             if (sample.Buttons != pendingRelease || !sample.AxesNeutral)
             {
                 pendingRelease = GamepadButtons.None; waiting = true;
+                return new(WaitingForRelease: true);
             }
-            return new(WaitingForRelease: waiting);
+            return new(PressedButton: pendingRelease);
         }
         var pressed = sample.Buttons & discrete;
         if (pressed != GamepadButtons.None)
         {
-            if (sample.Buttons == pressed && sample.AxesNeutral && IsSingle(pressed)) pendingRelease = pressed;
-            else waiting = true;
+            if (sample.Buttons == pressed && sample.AxesNeutral && IsSingle(pressed))
+            {
+                repeating = null;
+                if ((pressed & context.ImmediateButtons) != 0)
+                {
+                    latchedImmediate = pressed;
+                    return new(ReleaseAction(pressed, context.Mode), PressedButton: pressed);
+                }
+                pendingRelease = pressed;
+                return new(PressedButton: pressed);
+            }
+            waiting = true;
             repeating = null;
-            return new(WaitingForRelease: waiting);
+            return new(WaitingForRelease: true);
         }
 
         var direction = Direction(sample, context.Mode);
@@ -348,10 +446,15 @@ public sealed class GamepadInputInterpreter
 
     private GamepadInputUpdate CancelGesture()
     {
-        waiting = true; pendingRelease = gameplayChord = GamepadButtons.None;
+        waiting = true; pendingRelease = latchedImmediate = gameplayChord = GamepadButtons.None;
         holdAction = null; repeating = null;
+        triggerSide = 0; triggerFired = false;
         return new(WaitingForRelease: true);
     }
+
+    private static bool SticksNeutral(GamepadSample sample) =>
+        Math.Abs((int)sample.LeftX) < GamepadSample.DeadZone && Math.Abs((int)sample.LeftY) < GamepadSample.DeadZone &&
+        Math.Abs((int)sample.RightX) < GamepadSample.DeadZone && Math.Abs((int)sample.RightY) < GamepadSample.DeadZone;
 
     private static GamepadAction? GameplayChordAction(GamepadButtons buttons) => buttons switch
     {
@@ -363,18 +466,25 @@ public sealed class GamepadInputInterpreter
     private static bool GameplayReleased(GamepadSample sample) => sample.Buttons == GamepadButtons.None &&
         sample.LeftTrigger <= 30 && sample.RightTrigger <= 30;
 
-    private GamepadInputUpdate Hold(GamepadAction action, long now)
+    private GamepadInputUpdate Hold(GamepadAction action, GamepadButtons button, long now)
     {
         if (holdAction != action) { holdAction = action; holdStarted = now; }
-        double progress = Math.Clamp((now - holdStarted) / (double)HoldMilliseconds, 0, 1);
+        long elapsed = now - holdStarted;
+        if (elapsed >= HoldMilliseconds)
+        {
+            // The neutral sample after a completed hold clears the barrier. No tap
+            // may survive it and swallow the next button (e.g. X reset then Y apply).
+            pendingRelease = GamepadButtons.None;
+            holdAction = null; waiting = true;
+            return new(action, 1, true, action, button);
+        }
+        // 前 110ms 短按静默期不画进度环（仅透传 PressedButton 给按压态），避免每次短按闪出一段进度弧。
+        double visualProgress = elapsed < HoldGraceMilliseconds
+            ? 0.0
+            : Math.Clamp((elapsed - HoldGraceMilliseconds) / (double)(HoldMilliseconds - HoldGraceMilliseconds), 0, 0.999);
         // HoldAction 必须一路带着：攻略窗口用它区分"长按 A 完成"和"长按 Y 跳过"，
         // 两者共用同一条进度通道，丢了动作就会把跳过进度画到完成条上。
-        if (progress < 1) return new(HoldProgress: progress, HoldAction: action);
-        // The neutral sample after a completed hold clears the barrier. No tap
-        // may survive it and swallow the next button (e.g. X reset then Y apply).
-        pendingRelease = GamepadButtons.None;
-        holdAction = null; waiting = true;
-        return new(action, 1, true, action);
+        return new(HoldProgress: visualProgress, HoldAction: action, PressedButton: button);
     }
 
     /// <summary>An analog control used as a repeated discrete step (the zoom triggers).</summary>
@@ -392,20 +502,30 @@ public sealed class GamepadInputInterpreter
 
     private static GamepadAction? ReleaseAction(GamepadButtons button, GamepadInputMode mode) => button switch
     {
-        GamepadButtons.A => GamepadAction.Accept,
+        GamepadButtons.A when mode != GamepadInputMode.Detail => GamepadAction.Accept,
         GamepadButtons.B => GamepadAction.Back,
         GamepadButtons.Y when mode == GamepadInputMode.EnemyFilter => GamepadAction.ApplyEnemyFilters,
-        GamepadButtons.Y when mode is GamepadInputMode.List or GamepadInputMode.Detail => GamepadAction.OpenRouteMenu,
         GamepadButtons.X when mode == GamepadInputMode.Detail => GamepadAction.ExpandImage,
-        GamepadButtons.LB when mode is GamepadInputMode.Detail or GamepadInputMode.Image => GamepadAction.PreviousPage,
-        GamepadButtons.RB when mode is GamepadInputMode.Detail or GamepadInputMode.Image => GamepadAction.NextPage,
+        GamepadButtons.Y when mode == GamepadInputMode.Tools => GamepadAction.ToolsPrimary,
+        GamepadButtons.X when mode == GamepadInputMode.Tools => GamepadAction.ToolsSecondary,
+        GamepadButtons.LB when mode is GamepadInputMode.Detail or GamepadInputMode.Image or GamepadInputMode.Tools => GamepadAction.PreviousPage,
+        GamepadButtons.RB when mode is GamepadInputMode.Detail or GamepadInputMode.Image or GamepadInputMode.Tools => GamepadAction.NextPage,
         _ => null
     };
 
-    private static GamepadAction? Direction(GamepadSample sample, GamepadInputMode mode)
+    private GamepadAction? Direction(GamepadSample sample, GamepadInputMode mode)
     {
         const GamepadButtons directions = GamepadButtons.Up | GamepadButtons.Down | GamepadButtons.Left | GamepadButtons.Right;
         if ((sample.Buttons & ~directions) != 0) return null;
+        if (sample.Buttons != GamepadButtons.None)
+        {
+            return sample.Buttons switch
+            {
+                GamepadButtons.Up => GamepadAction.Up, GamepadButtons.Down => GamepadAction.Down,
+                GamepadButtons.Left => GamepadAction.Left, GamepadButtons.Right => GamepadAction.Right,
+                _ => null
+            };
+        }
         if (mode is GamepadInputMode.Detail or GamepadInputMode.Image)
         {
             if (Math.Abs((int)sample.RightY) >= GamepadSample.DeadZone)
@@ -413,10 +533,17 @@ public sealed class GamepadInputInterpreter
             if (Math.Abs((int)sample.RightX) >= GamepadSample.DeadZone)
                 return sample.RightX > 0 ? GamepadAction.ScrollRight : GamepadAction.ScrollLeft;
         }
-        if (sample.Buttons == GamepadButtons.Up || sample.LeftY >= GamepadSample.DeadZone) return GamepadAction.Up;
-        if (sample.Buttons == GamepadButtons.Down || sample.LeftY <= -GamepadSample.DeadZone) return GamepadAction.Down;
-        if (sample.Buttons == GamepadButtons.Left || sample.LeftX <= -GamepadSample.DeadZone) return GamepadAction.Left;
-        if (sample.Buttons == GamepadButtons.Right || sample.LeftX >= GamepadSample.DeadZone) return GamepadAction.Right;
-        return null;
+        // Lock to the dominant menu axis until the stick recenters or crosses a deliberate diagonal.
+        int x = sample.LeftX, y = sample.LeftY;
+        int ax = Math.Abs(x), ay = Math.Abs(y);
+        const int enter = GamepadSample.DeadZone, release = enter * 2 / 3, margin = 4500;
+        bool holdX = repeating is GamepadAction.Left or GamepadAction.Right;
+        bool holdY = repeating is GamepadAction.Up or GamepadAction.Down;
+        var horizontal = x > 0 ? GamepadAction.Right : GamepadAction.Left;
+        var vertical = y > 0 ? GamepadAction.Up : GamepadAction.Down;
+        if (holdX && repeating == horizontal && ax >= release && ay < ax + margin) return horizontal;
+        if (holdY && repeating == vertical && ay >= release && ax < ay + margin) return vertical;
+        if (Math.Max(ax, ay) < enter) return null;
+        return ax > ay ? horizontal : vertical;
     }
 }

@@ -23,6 +23,12 @@ try {
     throw 'Unknown generation was accepted'
 } catch { if ($_.Exception.Message -notlike 'Unreviewed Kuro map generation*') { throw } }
 
+# 4.0 also has a separately reviewed, same-generation World refresh.
+$refreshed = Get-KuroMapSnapshotBaseline '3538E23D9AF44531BB17D2486E8DF487' '7b658a50d92ad81b443d330be0edf48731a1d498be86b432fde9de8c01a0f759'
+if ($refreshed.WorldPoints -ne 22179 -or $refreshed.MengshuPoints -ne 473 -or $refreshed.RegionCount -ne 15 -or $refreshed.AreaCount -ne 59) {
+    throw 'Wrong snapshot counts for the 4.0 World refresh'
+}
+
 $map = Join-Path $PSScriptRoot '../Assets/KuroMap'
 $verified = Assert-KuroMapSnapshotBaseline $map
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('imao-verify-' + [guid]::NewGuid().ToString('N'))
@@ -42,4 +48,4 @@ try {
 } finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
 }
-Write-Host "Four historical/current snapshots, unknown generation and modified input checks passed ($($verified.WorldPoints) world points)."
+Write-Host "Five historical/current snapshots, unknown generation and modified input checks passed ($($verified.WorldPoints) world points)."

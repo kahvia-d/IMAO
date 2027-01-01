@@ -36,6 +36,19 @@ internal static class GamepadDirectionSelectionTests
         check(right == 3, $"a right press picks the button on the right in the same row (got {right}, expected 3)");
         check(down == 4, $"a down press picks the button below (got {down}, expected 4)");
 
+        double? aimX = null;
+        int Step(int index, GamepadAction action) => GamepadDirectionSelection.InRows(layout, action, index, ref aimX);
+        check(Step(3, GamepadAction.Right) == 3 && Step(2, GamepadAction.Left) == 2,
+            "the edge of a visual row cannot jump to a distant header");
+        check(Step(7, GamepadAction.Up) == 3 && Step(3, GamepadAction.Down) == 7,
+            "adjacent rows win even with a distant center, and a short row retains the column");
+        int col = -1;
+        int Grid(int i, GamepadAction direction) => GamepadDirectionSelection.InGrid(i, 6, 4, direction, ref col);
+        check(Grid(3, GamepadAction.Right) == 3 && Grid(3, GamepadAction.Down) == 5 &&
+            Grid(5, GamepadAction.Up) == 3 && Grid(4, GamepadAction.Left) == 4 &&
+            Grid(4, GamepadAction.Down) == 4 && Grid(0, GamepadAction.Up) == -1,
+            "grid boundaries and a partial last row preserve the intended column");
+
         var fromSecondRow = RelativeTo(layout, 4);
         check(GamepadDirectionSelection.Select(fromSecondRow, GamepadAction.Right, 4) == 5,
             "moving right inside the second row reaches the next button, not the nearest one below");

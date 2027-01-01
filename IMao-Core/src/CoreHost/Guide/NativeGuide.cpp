@@ -149,11 +149,27 @@ bool CanReportEmptyRoute(const Json& target, const Json& request) {
 struct NativeGuide::State {
     HWND owner;
     FocusApi focus;
+    mutable std::mutex fallbackMutex;
     Fallback fallback;
     std::function<Json()> context;
     std::mutex mutex;
     std::deque<Json> queue;
     bool suspended=false;
+    // 线程安全的手柄上下文快照：UI 线程在 Pump/Suspend 更新，任意 IPC 线程读取。
+    struct PadSnapshot {
+        bool active = false;
+        bool isList = false;
+        uint64_t token = 0;
+        uint64_t hwnd = 0;
+        uint64_t gameHwnd = 0;
+        std::string profileId;
+        bool bigMapRequired = false;
+        uint64_t contextGeneration = 0;
+        bool collect = false, assistant = false;
+        bool picture = false, canSkip = false, completed = false;
+    };
+    mutable std::mutex padSnapshotMutex;
+    PadSnapshot padSnapshot;
     ContentJobs jobs, nextPhoto, targetPhoto;
     std::string nextUrl;
     uint64_t warmAt=0;
@@ -162,8 +178,7 @@ struct NativeGuide::State {
     std::unique_ptr<Window> card;
     std::unique_ptr<GameChoices> list;
     std::function<Json(const Json&)> targets;
-    Json detailReturn;
-    bool Listing() const { return list && (!card || list->standalone); }
+    bool Listing() const { return list && !card; }
     enum class Return { Passive, Close };
     struct Handoff { HWND source; Return action; ULONGLONG started; bool retried; };
     std::optional<Handoff> returning;
@@ -173,6 +188,9 @@ struct NativeGuide::State {
     HWND game{};
     DWORD gamePid=0;
     bool closing=false, playStation=false;
+    // 手柄长按完成/跳过已在 600ms 瞬间落盘保存；窗口短暂多留 ~150ms 等待该键松开再关窗还焦点，防 A/Y 漏进游戏。
+    bool awaitingPadRelease=false;
+    ULONGLONG awaitingPadReleaseAt=0;
     State(HWND owner,Fallback f,std::function<Json()> c):
         owner(owner),fallback(std::move(f)),context(std::move(c)),jobs(owner),nextPhoto(owner),targetPhoto(owner) {}
 
@@ -205,7 +223,6 @@ struct NativeGuide::State {
         if (!list) return;
         if (!card) DrawItemBase::SetGuideWindow(nullptr);
         list.reset();
-        detailReturn=nullptr;
         ++interaction;
     }
     // SetForegroundWindow may finish on the game queue after we return. Keep
@@ -255,6 +272,8 @@ struct NativeGuide::State {
         Notification::AddError(NotificationDatas(Choose("未能切回游戏，已保留攻略。可按左摇杆重试。","The guide is still open. Press the left stick to return to the game."),4));
     }
     void Close(bool restore=true) {
+        awaitingPadRelease=false;
+        awaitingPadReleaseAt=0;
         if (restore && returning) { returning->action=Return::Close; closing=false; return; }
         returning.reset();
         const auto source=Listing()?list->window.hwnd:card?card->hwnd:nullptr;
@@ -274,20 +293,13 @@ struct NativeGuide::State {
     }
     // A detail opened from the map assistant returns to the same registered
     // list. Re-read fresh evidence before accepting another selection.
-    void BackToList(bool menu=false) {
+    void BackToList() {
+        awaitingPadRelease=false;
+        awaitingPadReleaseAt=0;
         if (!card || !list || !Focused() || !list->Current(context())) { Close(); return; }
-        if (menu) {
-            // Y on a detail must not close it when no route is available.
-            if (!list->OpenMenu()) {
-                card->detail.status=list->window.notice;
-                card->Draw();
-                return;
-            }
-            detailReturn=point;
-        } else detailReturn=nullptr;
         jobs.Reset();
         nextPhoto.Reset();
-        ShowWindow(list->window.hwnd,SW_SHOWNOACTIVATE);
+        list->window.ShowImmediate();
         list->Register();
         Focus(list->window.hwnd,card->hwnd);
         card.reset();
@@ -296,41 +308,56 @@ struct NativeGuide::State {
         route=nullptr;
         ++interaction;
         if (focus.current()!=list->window.hwnd) { Close(); return; }
-        if (!menu) list->Refresh();
-    }
-    void GuideMenu() {
-        auto menu=std::make_unique<GameChoices>(Json{{"action","GuideRouteMenu"},
-            {"gameHwnd",Handle(game)},{"profileId",point.at("profileId")}},generation,targets,focus.current);
-        if (!menu->OpenMenu()) {
-            card->detail.status=menu->window.notice;
-            card->Draw();
-            return;
-        }
-        RECT bounds{};
-        Need(GetClientRect(game,&bounds)!=FALSE);
-        MapWindowPoints(game,nullptr,reinterpret_cast<POINT*>(&bounds),2);
-        auto& panel=menu->window;
-        panel.padLabels.playStation=playStation;
-        panel.Place(bounds);
-        ShowWindow(panel.hwnd,SW_SHOWNOACTIVATE);
-        Focus(panel.hwnd,card->hwnd);
-        if (focus.current()!=panel.hwnd) return;
-        list=std::move(menu);
-        list->Register();
-        card->Hold(false);
-        card->padProgress=0;
-        ShowWindow(card->hwnd,SW_HIDE);
-        ++interaction;
+        list->Refresh();
     }
     void Finish() {
         if (card && list && list->assistant) {
             try { BackToList(); } catch (...) { Close(); Note("choices-return-failed"); }
         } else Close();
     }
+    void UpdatePadSnapshot() {
+        PadSnapshot next{};
+        if (!returning) {
+            if (Listing() && list->pad && LiveGame()) {
+                next.active = true;
+                next.isList = true;
+                next.token = interaction;
+                next.hwnd = Handle(list->window.hwnd);
+                next.gameHwnd = list->request.value("gameHwnd", uint64_t{});
+                next.profileId = Text(list->request, "profileId");
+                next.bigMapRequired = list->assistant;
+                next.contextGeneration = list->request.value("contextGeneration", uint64_t{});
+                next.collect = list->collect;
+                next.assistant = list->assistant;
+            } else if (card && card->pad && !closing && LiveGame()) {
+                next.active = true;
+                next.isList = false;
+                next.token = interaction;
+                next.hwnd = Handle(card->hwnd);
+                next.gameHwnd = Handle(game);
+                next.profileId = Text(point, "profileId");
+                next.picture = card->expanded;
+                next.canSkip = card->skip;
+                next.completed = card->completed;
+                next.assistant = card->assistant;
+            }
+        }
+        std::scoped_lock lock(padSnapshotMutex);
+        padSnapshot = std::move(next);
+    }
+    void InvokeFallback(const Json& request) const {
+        Fallback cb;
+        { std::scoped_lock lock(fallbackMutex); cb = fallback; }
+        if (cb) cb(request);
+    }
     void Recover(Json request) {
         Close();
         Note("native-fallback");
-        if (IsGuideRequest(request)) fallback(request);
+        Fallback cb;
+        { std::scoped_lock lock(fallbackMutex); cb = fallback; }
+        if (IsGuideRequest(request) && cb) cb(request);
+        else if (IsGuideRequest(request))
+            Notification::AddError(NotificationDatas(Choose("攻略窗口暂时不可用，请重新打开点位重试。", "Guide window unavailable. Please select the marker again."), 4));
     }
     bool Current() const {
         if (!card || closing || DrawItemBase::MarkerProfile()!=Text(point,"profileId")) return false;
@@ -350,6 +377,7 @@ struct NativeGuide::State {
         return response.value("accepted",false)?response.at("data"):Json::object();
     }
     void UpdateRoute() {
+        if (awaitingPadRelease) return;
         auto fresh=Target(point);
         routeRevision=fresh.value("revision",uint64_t{});
         const bool canSkip=!card->completed && Guiding(fresh) && !Text(fresh,"routeId").empty() &&
@@ -365,6 +393,8 @@ struct NativeGuide::State {
         }
     }
     void Open(Json selection, bool pad, bool fromList=false) {
+        awaitingPadRelease=false;
+        awaitingPadReleaseAt=0;
         if (!fromList) Close(false);
         if (Text(selection,"profileId")!=DrawItemBase::MarkerProfile()) return;
         Need(selection.at("stateId").get<int>()>0 && !Text(selection,"pointId").empty() &&
@@ -390,6 +420,7 @@ struct NativeGuide::State {
         card->action=[this](Action op) { Act(op); };
         card->completed=point.value("completed",false);
         card->free=Text(point,"stopKind")=="free";
+        card->iconPath=card->free ? std::string{} : DrawItemBase::GetExternalIconPath(Text(point,"nameId"));
         card->pad=pad;
         card->padLabels.playStation=playStation;
         card->detail.description=Choose(L"正在读取点位说明…",L"Reading marker details…");
@@ -436,7 +467,7 @@ struct NativeGuide::State {
         auto h=list->window.hwnd;
         list->window.Place(bounds);
         if (!LiveGame() || focus.current()!=game || !list->Current(context())) { DropList(); return; }
-        ShowWindow(h,SW_SHOWNOACTIVATE);
+        list->window.BeginEnterMotion();
         list->Register();
         Focus(h);
         if (focus.current()!=h) {
@@ -463,17 +494,6 @@ struct NativeGuide::State {
             ++interaction;
             Json selection=list->Act(op);
             if (list->close) { Close(); return; }
-            if (list->standalone && list->returnToDetail) {
-                ShowWindow(card->hwnd,SW_SHOWNOACTIVATE);
-                Register();
-                Focus(card->hwnd,panel.hwnd);
-                DropList();
-                UpdateRoute();
-                return;
-            }
-            if (list->returnToDetail && !detailReturn.is_null()) selection=std::exchange(detailReturn,nullptr);
-            list->returnToDetail=false;
-            if (!list->InMenu()) detailReturn=nullptr;
             if (selection.is_object() && list->Current(context())) Open(std::move(selection),list->pad,true);
         } catch (...) {
             if (!Listing()) throw;
@@ -487,7 +507,8 @@ struct NativeGuide::State {
         const auto type=Text(event,"type");
         if (Text(event,"profileId")!=DrawItemBase::MarkerProfile()) return;
         if (type=="markerSelected") { Open(event,false); return; }
-        if (type=="markerGuideShortcut" && card) { Close(); return; }
+        // 按 F8 再次触发时，无论当前前台是详情卡、多候选窗还是点位助手，均先统一关闭并释放旧候选会话。
+        if (type=="markerGuideShortcut" && (card || list)) { Close(); return; }
         const bool pad=event.value("gamepad",false);
         if (pad && event.value("gameHwnd",uint64_t{})!=Handle(focus.current())) return;
         if (!pad || type=="markerCandidates") {
@@ -532,7 +553,7 @@ struct NativeGuide::State {
             Notification::AddError(NotificationDatas(Choose("暂时无法确认路线目标，请稍后重试。","Could not verify the route target. Please try again."),4));
         }
     }
-    void Save(bool value) {
+    void Save(bool value, bool deferCloseForPadRelease=false) {
         if (!Current() || card->expanded || card->completed==value) return;
         auto cmd=point;
         cmd["type"]="markerSetCompletion";
@@ -544,11 +565,31 @@ struct NativeGuide::State {
             Need(result.value("accepted",false));
             card->completed=value;
             card->detail.status=value?Choose(L"已标记完成",L"Marked as done"):Choose(L"已撤销完成",L"Marked as incomplete");
-            if (value) closing=true;
-        } catch (...) { Note("native-completion-rejected"); card->detail.status=Choose(L"完成状态未保存，请重试",L"Could not save. Please try again."); }
+            if (value) {
+                if (deferCloseForPadRelease) {
+                    card->padCommitted=true;
+                    card->padProgress=1.0;
+                    card->padHoldAction="Complete";
+                    awaitingPadRelease=true;
+                    awaitingPadReleaseAt=GetTickCount64();
+                } else {
+                    closing=true;
+                }
+            } else {
+                card->padCommitted=false;
+                card->padProgress=0;
+                card->padHoldAction.clear();
+            }
+        } catch (...) {
+            card->padCommitted=false;
+            card->padProgress=0;
+            card->padHoldAction.clear();
+            Note("native-completion-rejected");
+            card->detail.status=Choose(L"完成状态未保存，请重试",L"Could not save. Please try again.");
+        }
         card->Draw();
     }
-    void Skip() {
+    void Skip(bool deferCloseForPadRelease=false) {
         if (!Current() || !card->skip || card->expanded || !Focused()) return;
         const auto approved=route;
         UpdateRoute();
@@ -557,8 +598,26 @@ struct NativeGuide::State {
             (card->free ? "free-route:"+Text(point,"routeId")+":" : "")+Text(point,"pointId");
         auto result=RoutePlanningService::Command({{"action","skip"},{"profileId",point.at("profileId")},
             {"routeId",route.at("routeId")},{"key",id},{"expectedRevision",route.at("revision")}});
-        if (result.value("accepted",false)) closing=true;
-        else { Note("native-skip-rejected"); card->detail.status=Choose(L"跳过未成功，请重试",L"Could not skip. Try again."); card->Draw(); }
+        if (result.value("accepted",false)) {
+            if (deferCloseForPadRelease) {
+                card->padCommitted=true;
+                card->padProgress=1.0;
+                card->padHoldAction="SkipGuideStop";
+                awaitingPadRelease=true;
+                awaitingPadReleaseAt=GetTickCount64();
+                card->detail.status=Choose(L"已跳过当前目标",L"Target skipped");
+                card->Draw();
+            } else {
+                closing=true;
+            }
+        } else {
+            card->padCommitted=false;
+            card->padProgress=0;
+            card->padHoldAction.clear();
+            Note("native-skip-rejected");
+            card->detail.status=Choose(L"跳过未成功，请重试",L"Could not skip. Try again.");
+            card->Draw();
+        }
     }
     void Photo() {
         card->ClearPhoto();
@@ -622,24 +681,30 @@ struct NativeGuide::State {
         const auto op=Text(event,"action");
         bool focused=focus.current()==card->hwnd;
         if (list && focused && !card->expanded && (op=="Back" || op=="CloseGuide")) closing=true;
-        else if (list && focused && !card->expanded && op=="OpenRouteMenu") BackToList(true);
-        else if (!list && focused && !card->expanded && op=="OpenRouteMenu") GuideMenu();
         else if (list && op=="ToggleGuideFocus") return;
         else if (op=="CloseGuide") closing=true;
+        else if (op=="FinishCommittedHold") {
+            if (awaitingPadRelease) { awaitingPadRelease=false; closing=true; }
+        }
         else if (op=="ToggleGuideFocus" || (op=="Back" && !card->expanded && focused)) {
+            if (awaitingPadRelease) { awaitingPadRelease=false; closing=true; return; }
             if (focused) ReturnGame(card->hwnd,Return::Passive);
             else Focus(card->hwnd);
             if (!card) return;
+            card->padCommitted=false;
             card->padProgress=0;
+            card->padHoldAction.clear();
             card->Draw();
             ++interaction;
         } else if (!focused) return;
         else if (op=="Hold") {
+            if (awaitingPadRelease) return;
             card->padProgress=std::clamp(event.value("progress",0.),0.,1.);
+            card->padHoldAction=card->padProgress > 0.001 ? Text(event,"holdAction") : std::string{};
             card->Draw();
         }
-        else if (op=="Complete") Act(Action::Complete);
-        else if (op=="SkipGuideStop") Act(Action::Skip);
+        else if (op=="Complete") Save(!card->completed, !card->completed);
+        else if (op=="SkipGuideStop") Skip(true);
         else if (op=="Back") Act(Action::Dismiss);
         else if (op=="ExpandImage") Act(Action::Enlarge);
         else if (op=="PreviousPage") Act(Action::Back);
@@ -652,7 +717,31 @@ struct NativeGuide::State {
         else if (op=="Right" || op=="ScrollRight") card->ScrollPad(80,0);
     }
     void Event(const Json& event) {
-        if (returning && Text(event,"type")=="serviceGuide") return;
+        const auto eventType = Text(event, "type");
+        // 控制事件：取消未完成长按跳过，或手柄断连/禁用时立即撤回手柄打开的助手/候选/进度。
+        if (eventType == "serviceCancelSkip") {
+            if (card) card->Hold(false);
+            return;
+        }
+        if (eventType == "serviceCancelPad") {
+            if (awaitingPadRelease) {
+                awaitingPadRelease = false;
+                closing = true;
+                return;
+            }
+            if (card && card->pad) {
+                card->padCommitted = false;
+                card->padProgress = 0;
+                card->padHoldAction.clear();
+            }
+            if ((list && list->pad) || (card && card->pad && card->assistant)) {
+                Close(true);
+            } else if (card && card->pad) {
+                card->Draw();
+            }
+            return;
+        }
+        if (returning && eventType == "serviceGuide") return;
         if (Text(event,"type")=="servicePadLayout") {
             playStation=event.at("playStation").get<bool>();
             if (card) { card->padLabels.playStation=playStation; card->Draw(); }
@@ -714,6 +803,8 @@ struct NativeGuide::State {
                 (event.at("guideSelectionGeneration")!=generation || event.value("guideWindowHwnd",uint64_t{})!=Handle(card->hwnd))) return;
             const Json* change=event.contains("point")?&event.at("point"):&event;
             if (change->contains("pointId") && Same(*change,point)) {
+                // 手柄长按 600ms 已落盘并等待松键归还焦点期间，忽略本地完成回显避免提前关窗漏键或改写 token。
+                if (awaitingPadRelease && change->at("completed").get<bool>()) return;
                 card->completed=change->at("completed").get<bool>();
                 if (card->completed && Text(event,"source")=="local") closing=true;
                 ++interaction;
@@ -782,13 +873,20 @@ struct NativeGuide::State {
     void Tick() {
         try { WarmNavigation(); } catch (...) { Note("route-preview-unavailable"); }
         if (returning) { PollReturn(); if (returning) return; }
-        if (Listing()) { TickList(); return; }
+        if (Listing()) { list->window.SyncScale(); TickList(); return; }
         if (!card) return;
+        card->SyncScale();
         if (list && !list->Current(context())) { Close(false); return; }
         if (!Current() || (game && !IsWindow(game)) || RuntimeStatus::Snapshot().coreState!="running") {
             Close(); return;
         }
         if (card->failed) { Recover(point); return; }
+        // 兜底保护：若已提交完成/跳过但超过 1.5s 仍未收到松键收尾事件（如断连/IPC 异常），自动安全关窗。
+        if (awaitingPadRelease && GetTickCount64() - awaitingPadReleaseAt >= 1500) {
+            awaitingPadRelease = false;
+            closing = true;
+            return;
+        }
         if (!Focused()) card->Hold(false);
         if (GetTickCount64()>=checkAt) {
             if (!checkAt || RoutePlanningService::GuideRevision()!=routeRevision) UpdateRoute();
@@ -822,13 +920,21 @@ NativeGuide::NativeGuide(HWND owner,Fallback f,std::function<Json()> context,std
 NativeGuide::~NativeGuide() { state->Close(false); }
 bool NativeGuide::Enqueue(const Json& event) {
     const auto type=Text(event,"type");
-    if (!IsGuideRequest(event) && !IsChoice(event) && type!="servicePadLayout" && type!="serviceRouteGuide" && !type.starts_with("markerGuide") && type!="serviceGuide" &&
-        type!="markerProfileChanged" && type!="markerSelectionCleared" && !type.ends_with("CompletionChanged")) return false;
+    const bool isControl = type == "serviceCancelSkip" || type == "serviceCancelPad" ||
+        type == "servicePadLayout" || type == "markerProfileChanged" ||
+        type == "markerSelectionCleared" ||
+        (type == "markerGuideSkip" && !event.value("down", true));
+    if (!isControl && !IsGuideRequest(event) && !IsChoice(event) && type!="serviceRouteGuide" &&
+        !type.starts_with("markerGuide") && type!="serviceGuide" && !type.ends_with("CompletionChanged")) return false;
     std::scoped_lock lock(state->mutex);
-    if (state->suspended || state->queue.size()>=128) return false;
+    // 松键、取消与状态清理等控制事件免受普通队列上限截断，避免长按松键丢失。
+    if (state->suspended || (!isControl && state->queue.size()>=128)) return false;
     state->queue.push_back(event);
     PostMessageW(state->owner,WM_NULL,0,0);
     return true;
+}
+void NativeGuide::CancelPendingSkip() {
+    Enqueue(Json{{"type", "serviceCancelSkip"}});
 }
 void NativeGuide::Pump() {
     std::deque<Json> pending;
@@ -847,6 +953,7 @@ void NativeGuide::Pump() {
     if (state->closing) state->Finish();
     try { state->Tick(); }
     catch (...) { state->Recover(state->point); }
+    state->UpdatePadSnapshot();
 }
 void NativeGuide::Suspend(bool value) {
     std::deque<Json> pending;
@@ -856,18 +963,29 @@ void NativeGuide::Suspend(bool value) {
         if (value) pending.swap(state->queue);
     }
     if (value) { state->StopPrefetch(); state->Close(false); }
-    for (const auto& event:pending) if (IsGuideRequest(event)) state->fallback(event);
+    state->UpdatePadSnapshot();
+    for (const auto& event:pending) if (IsGuideRequest(event)) state->InvokeFallback(event);
+}
+void NativeGuide::SetFallback(std::function<void(const Json&)> fallback) {
+    std::scoped_lock lock(state->fallbackMutex);
+    state->fallback = std::move(fallback);
 }
 void NativeGuide::AppendPadContext(Json& data) const {
-    const auto& s=*state;
-    if (s.returning) return;
-    if (s.Listing() && s.list->pad && s.LiveGame() && s.list->Current(data)) {
-        data["nativeGuide"]={{"token",s.interaction},{"hwnd",Handle(s.list->window.hwnd)},
-            {"list",true},{"menu",s.list->InMenu()},{"collect",s.list->collect},{"assistant",s.list->assistant}};
-    } else if (s.card && s.card->pad && !s.closing && s.LiveGame() &&
-        data.value("gameHwnd",uint64_t{})==Handle(s.game) && Text(data,"profileId")==Text(s.point,"profileId")) {
-        data["nativeGuide"]={{"token",s.interaction},{"hwnd",Handle(s.card->hwnd)},
-            {"picture",s.card->expanded},{"canSkip",s.card->skip},{"assistant",s.card->assistant}};
+    State::PadSnapshot snap;
+    {
+        std::scoped_lock lock(state->padSnapshotMutex);
+        snap = state->padSnapshot;
+    }
+    if (!snap.active) return;
+    if (Text(data, "profileId") != snap.profileId || data.value("gameHwnd", uint64_t{}) != snap.gameHwnd) return;
+    if (snap.isList) {
+        if (snap.bigMapRequired && (!data.value("bigMap", false) || data.value("contextGeneration", uint64_t{}) != snap.contextGeneration))
+            return;
+        data["nativeGuide"] = {{"token", snap.token}, {"hwnd", snap.hwnd},
+            {"list", true}, {"collect", snap.collect}, {"assistant", snap.assistant}};
+    } else {
+        data["nativeGuide"] = {{"token", snap.token}, {"hwnd", snap.hwnd},
+            {"picture", snap.picture}, {"canSkip", snap.canSkip}, {"completed", snap.completed}, {"assistant", snap.assistant}};
     }
 }
 } // namespace guide

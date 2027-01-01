@@ -1,7 +1,6 @@
 using IMao_WinUI.Core.Helpers;
 using IMao_WinUI.Models;
 #if !GAME_SERVICES
-using IMao_WinUI.Views;
 using Microsoft.UI.Dispatching;
 #endif
 using System.ComponentModel;
@@ -74,7 +73,7 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     /// again should land where the player left off — walking back through the outer menu every time
     /// is exactly the annoyance this avoids. The canvas tool is deliberately not remembered.
     /// </summary>
-    private string lastPage = "home";
+    private string lastPage = "route";
     internal bool NeedsShell => opening || closing || window is not null || handoff;
     public bool IsOpen => window is not null;
     public bool IsReturning => closing;
@@ -85,10 +84,10 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
 
 #if GAME_SERVICES
     internal MapToolsController(CoreHostService core, FilterSelectionService filters)
-        : this(core, () => filters, "home") { _ = this.filters; }
+        : this(core, () => filters, "route") { _ = this.filters; }
     internal MapToolsController(CoreHostService core, Func<FilterSelectionService> loadFilters, string page)
     {
-        this.core=core; this.loadFilters=loadFilters; lastPage=page;
+        this.core=core; this.loadFilters=loadFilters; lastPage=NormalizePage(page);
 #else
     public MapToolsController(CoreHostService core, MarkerGuideCoordinator guides, FilterSelectionService filters)
     {
@@ -108,7 +107,7 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
         core.PropertyChanged += OnCoreChanged;
 #if GAME_SERVICES
     }
-    private IMapToolsSurface CreateSurface() => new GameToolsWindow(()=>filters, core, CommandAsync, lastPage);
+    private IMapToolsSurface CreateSurface() => new GameToolsWindow(()=>filters, core, CommandAsync, NormalizePage(lastPage));
 #else
         filters.SelectionChanged += OnFilterChanged;
         timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
@@ -119,18 +118,15 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
 
     private IMapToolsSurface CreateSurface()
     {
-        return CreateDesktopSurface(guides);
-    }
-    private IMapToolsSurface CreateDesktopSurface(MarkerGuideCoordinator coordinator)
-    {
-        var view = new MapToolsWindow(filters, core, CommandAsync, lastPage, coordinator.FormatGamepadButtons);
-        view.DirectionDiagnostic = detail => core.ReportGamepadDiagnostic("map-tools-direction", detail);
-        view.KindDiagnostic = detail => core.ReportGamepadDiagnostic("map-tools-route-kind", detail);
-        view.Closed += (_, _) => { if (ReferenceEquals(window, view)) _ = RetireAsync(); };
+        // 桌面模式与轻量后台统一使用原生轻量黑曜石 GameToolsWindow，彻底消除 WinUI 局内双端漂移
+        var view = new GameToolsWindow(() => filters, core, CommandAsync, NormalizePage(lastPage), guides.FormatGamepadButtons);
+        view.Closed += () => { if (ReferenceEquals(window, view)) _ = RetireAsync(); };
         return view;
     }
 
 #endif
+    private static string NormalizePage(string page) =>
+        page is "route" or "nav" or "routes" or "filter" or "hand" ? page : "route";
     private void Report(string message)
     { StatusChanged?.Invoke(message); window?.SetNotice(message); }
 
@@ -247,7 +243,7 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
         {
             var created = window = CreateSurface();
             created.GeometryChanged += () => { ++layoutRevision; geometryDirty = true; };
-            created.Prepare(game);
+            created.Prepare(game, context.TryGetProperty("screenX", out _));
             var prepared = await core.ExecuteConnectedMarkerAsync("markerMapToolsRegister", new
             {
                 hostHwnd = unchecked((ulong)created.Handle.ToInt64()), gameHwnd = unchecked((ulong)game.ToInt64()),
@@ -275,15 +271,22 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
                     cancellation.Token);
                 created.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
             }
-            await UpdateAsync(interactive: true);
+            // 先聚焦并解除 opening 门禁，再向核心通告 interactive=true，
+            // 杜绝核心刚放行交互后的毫秒级窗口内玩家按键/点击被 opening==true 静默吞掉。
             created.FocusCurrent();
-            core.ReportGamepadDiagnostic("map-tools-opened", $"session={sessionId} game={identity} host={created.Handle}");
+            opening = false;
+            await UpdateAsync(interactive: true);
+            if (operation == generation && ReferenceEquals(window, created) && !closing)
+                core.ReportGamepadDiagnostic("map-tools-opened", $"session={sessionId} game={identity} host={created.Handle}");
         }
         catch (Exception e)
         {
-            core.ReportGamepadDiagnostic("map-tools-open-failed", e.Message);
-            if (operation == generation)
-            { Report(UiText.Get("地图工具未打开：") + e.Message); await CloseAsync(UiText.Get("打开工具台失败"), true); }
+            if (operation == generation && !closing)
+            {
+                core.ReportGamepadDiagnostic("map-tools-open-failed", e.Message);
+                Report(UiText.Get("地图工具未打开：") + e.Message);
+                await CloseAsync(UiText.Get("打开工具台失败"), true);
+            }
         }
         finally
         {
@@ -395,9 +398,22 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     private void FeedMenu(IMapToolsSurface surface, GamepadSample sample, long now)
     {
         bool editing = surface.EditingEnemy;
-        var mode = editing ? GamepadInputMode.EnemyFilter : GamepadInputMode.Menu;
-        var update = navigation.Update(sample, new(mode, $"tools:{generation}:{surface.Page}:{returnFailed}:{surface.SelectionVersion}"), now);
+        bool useToolsMode = !editing && !returnFailed && !surface.HandFarmDialogOpen;
+        var mode = editing ? GamepadInputMode.EnemyFilter : useToolsMode ? GamepadInputMode.Tools : GamepadInputMode.Menu;
+        bool canSwitchSub = useToolsMode && surface.CanSwitchSubPage;
+        // 绑定完整有序合集 ID 序列：LT/RT 锁存期间即便合集数量不变但顺序/成员发生变化，也立即作废旧手势。
+        string subToken = canSwitchSub
+            ? $":{core.RoutePlanning.CurrentCollection}:{core.RoutePlanning.CollectionOrderRevision}:{string.Join(",", core.RoutePlanning.Collections.Select(c => c.Id))}"
+            : "";
+        var update = navigation.Update(sample, new(mode, $"tools:{generation}:{surface.Page}:{returnFailed}:{surface.SelectionVersion}{subToken}",
+            CanCollectAll: useToolsMode && surface.CanHoldClear,
+            CanSwitchSubPage: canSwitchSub,
+            ImmediateButtons: surface.ImmediatePadButtons), now);
+        surface.SetPadPressedButton(update.PressedButton);
         if (update.Action is { } action) _ = surface.HandleGamepadAsync(action);
+
+        // 实时推送选点页「长按 X 清空」的香槟金外环充能进度
+        surface.SetClearHoldProgress(update.HoldAction == GamepadAction.ToolsSecondaryHold ? update.HoldProgress : 0);
 
         if (!editing && enemyFeedback == default) return;
         if (update.Action == GamepadAction.ResetEnemyFilters)
@@ -416,10 +432,12 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     public void Feed(GamepadSample sample, long now)
     {
         if (window is null || opening || closing || handoff || !OwnsForeground())
-        { navigation.Reset(); SetEnemyFeedback(default, now); return; }
+        { navigation.Reset(); SetEnemyFeedback(default, now); window?.SetClearHoldProgress(0); window?.SetPadPressedButton(GamepadButtons.None); return; }
         if (!sample.Connected)
         {
             SetEnemyFeedback(default, now);
+            window.SetClearHoldProgress(0);
+            window.SetPadPressedButton(GamepadButtons.None);
             navigation.Reset(); samples.Clear();
             bool cancel = controllerConnected && canvasControllerOwned;
             controllerConnected = canvasControllerOwned = false; lastSampleAt = 0;
@@ -428,11 +446,13 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
         }
         controllerConnected = true;
         if(window.HandFarmDialogOpen) {
+            window.SetClearHoldProgress(0);
             var update=navigation.Update(sample,new(GamepadInputMode.Menu,$"tools:{generation}:hand-farm"),now);
+            window.SetPadPressedButton(update.PressedButton);
             if(update.Action is { } action)window.HandleHandFarmGamepad(action);
             return;
         }
-        if (!window.CanInteract || commandBusy) { navigation.Reset(); SetEnemyFeedback(default, now); return; }
+        if (!window.CanInteract || commandBusy) { navigation.Reset(); SetEnemyFeedback(default, now); window.SetClearHoldProgress(0); window.SetPadPressedButton(GamepadButtons.None); return; }
         if (window.CanvasTool == "pan")
         {
             FeedMenu(window, sample, now);
@@ -514,118 +534,210 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
         {
             core.ReportGamepadDiagnostic("map-tools-back", $"page={window.Page} canvas={window.CanvasTool} foreground={GetForegroundWindow()}");
             if (window.CanvasTool != "pan") await CancelCanvasAsync(UiText.Get("已取消绘制，保留已确认选点"));
-            else if (window.Page != "home") { ShowPage("home"); navigation.Reset(); await UpdateAsync(true); }
+            else if (window.Page == "hand") { ShowPage("routes"); navigation.Reset(); await UpdateAsync(true); }
             else await CloseAsync(UiText.Get("已返回游戏"), true);
             return;
         }
         if (action.StartsWith("page:", StringComparison.Ordinal))
-        { ShowPage(action[5..]); navigation.Reset(); await UpdateAsync(true); return; }
+        {
+            string previousPage = window.Page;
+            string previousLastPage = lastPage;
+            string target = action[5..];
+            try
+            {
+                if (target == "routes")
+                {
+                    ShowPage("routes"); navigation.Reset();
+                    commandBusy = true; window.SetBusy(true); samples.Clear();
+                    try
+                    {
+                        await core.ExecuteRoutePlanningAsync("list", new Dictionary<string, object?> { ["profileId"] = profile },
+                            sessionCancellation?.Token ?? default);
+                        window.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
+                    }
+                    finally { commandBusy = false; window?.SetBusy(false); }
+                    await UpdateAsync(true);
+                    return;
+                }
+                ShowPage(target); navigation.Reset(); await UpdateAsync(true);
+            }
+            catch (Exception e)
+            {
+                // 切页同步失败时回滚到上一有效页面，避免 lastPage 卡在被拒页导致重开继续失败。
+                lastPage = previousLastPage;
+                window?.ShowPage(previousPage);
+                Report(UiText.Get("操作未完成：") + e.Message);
+            }
+            return;
+        }
         commandBusy = true; window.SetBusy(true); samples.Clear();
         long operation = generation;
         try
         {
-            if (action == "routes")
+            bool IsSameActiveSession(IMapToolsSurface? owner, CancellationToken token) =>
+                owner is not null && !closing && !handoff && operation == generation &&
+                ReferenceEquals(window, owner) && !token.IsCancellationRequested;
+            if (action == "saveCurrent" || action.StartsWith("delete:", StringComparison.Ordinal))
             {
-                // The list is a page, not a data fetch: enter it and ask the core for the rows.
-                ShowPage("routes"); navigation.Reset();
-                await core.ExecuteRoutePlanningAsync("list", new Dictionary<string, object?> { ["profileId"] = profile },
-                    sessionCancellation?.Token ?? default);
-                window.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
-                return;
-            }
-            if (action == "filterByRoute")
-            {
-                // The filter follows the navigation: there is nothing to undo by hand, because
-                // leaving the navigation is what gives the map back. Only explain when asked.
-                Report(RouteFilterActive
-                    ? UiText.Get("当前处于路线导航中，点位筛选会随导航自动切换，退出导航后自动恢复")
-                    : UiText.Get("当前没有正在导航的路线，点位筛选由你自己设置"));
-                return;
-            }
-            if (action is "saveCurrent" or "deleteCurrent")
-            {
+                var owner = window;
+                var token = sessionCancellation?.Token ?? default;
+                if (action.StartsWith("delete:", StringComparison.Ordinal))
+                {
+                    var deleteId = action["delete:".Length..];
+                    var before = core.RoutePlanning;
+                    var matchingBefore = before.SavedRoutes.Where(row => string.Equals(row.Id, deleteId, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if (matchingBefore.Length > 1) { Report(UiText.Get("存在重复路线 ID 冲突，已取消删除，请刷新列表核对")); return; }
+                    var targetRow = matchingBefore.FirstOrDefault(row => row.Collection == before.CurrentCollection);
+                    if (targetRow is null) { Report(UiText.Get("未找到要删除的路线")); return; }
+                    if (!await owner.ConfirmDeleteSavedAsync(targetRow) || !IsSameActiveSession(owner, token)) return;
+                    var latest = core.RoutePlanning;
+                    var matchingLatest = latest.SavedRoutes.Where(row => string.Equals(row.Id, targetRow.Id, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if (before.Revision != latest.Revision || before.Generation != latest.Generation ||
+                        before.ProfileId != latest.ProfileId || before.CurrentCollection != latest.CurrentCollection ||
+                        matchingLatest.Length != 1 || matchingLatest[0].Name != targetRow.Name ||
+                        matchingLatest[0].Collection != targetRow.Collection ||
+                        matchingLatest[0].HandDrawn != targetRow.HandDrawn ||
+                        matchingLatest[0].StopCount != targetRow.StopCount)
+                    {
+                        Report(UiText.Get("当前路线列表已变化，请重新选择。"));
+                        return;
+                    }
+                    await core.ExecuteRoutePlanningAsync("delete",
+                        new Dictionary<string, object?>
+                        {
+                            ["profileId"] = profile,
+                            ["routeId"] = targetRow.Id,
+                            ["expectedRevision"] = before.Revision,
+                            ["expectedGeneration"] = before.Generation,
+                            ["expectedCollection"] = targetRow.Collection,
+                            ["expectedHandDrawn"] = targetRow.HandDrawn,
+                            ["expectedStopCount"] = targetRow.StopCount,
+                            ["expectedName"] = targetRow.Name
+                        },
+                        token);
+                    EndRouteFilterLoanIfNavigationEnded();
+                    if (!IsSameActiveSession(owner, token)) return;
+                    try
+                    {
+                        await core.ExecuteRoutePlanningAsync("list", new Dictionary<string, object?> { ["profileId"] = profile }, token);
+                        if (!IsSameActiveSession(owner, token)) return;
+                        owner.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
+                        Report(core.RoutePlanning.Message);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                    catch (Exception refreshEx)
+                    {
+                        core.ReportGamepadDiagnostic("map-tools-delete-list-failed", refreshEx.Message);
+                        if (IsSameActiveSession(owner, token))
+                        {
+                            owner.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
+                            Report(UiText.Get("路线已删除，列表刷新失败，请稍后手动刷新。"));
+                        }
+                    }
+                    return;
+                }
                 var current = core.RoutePlanning.CurrentRoute;
                 if (current is null) { Report(UiText.Get("当前没有可操作的路线")); return; }
-                var savedRow = core.RoutePlanning.SavedRoutes.FirstOrDefault(row => row.Id == current.Id);
-                if (action == "saveCurrent")
-                {
-                    // An unsaved drawing is saved through its own command: the generic "save" only
-                    // knows about planned previews and the active route.
-                    if (core.RoutePlanning.HandDrawnCount > 0 && savedRow is null && current.Id == HandDraftRouteId)
-                        await core.ExecuteRoutePlanningAsync("handCommit",
-                            new Dictionary<string, object?> { ["profileId"] = profile, ["name"] = current.Name },
-                            sessionCancellation?.Token ?? default);
-                    else
-                        await core.ExecuteRoutePlanningAsync("save",
-                            new Dictionary<string, object?> { ["profileId"] = profile, ["target"] = "preview", ["name"] = current.Name },
-                            sessionCancellation?.Token ?? default);
-                }
-                else if (savedRow is null) { Report(UiText.Get("这条路线还没有保存")); return; }
+                var savedRow = core.RoutePlanning.SavedRoutes.FirstOrDefault(row => string.Equals(row.Id, current.Id, StringComparison.OrdinalIgnoreCase));
+                // 未保存的手绘草稿走 handCommit，规划预览走通用 save。
+                if (core.RoutePlanning.HandDrawnCount > 0 && savedRow is null && current.Id == HandDraftRouteId)
+                    await core.ExecuteRoutePlanningAsync("handCommit",
+                        new Dictionary<string, object?> { ["profileId"] = profile, ["name"] = current.Name },
+                        token);
                 else
-                {
-                    await core.ExecuteRoutePlanningAsync("delete",
-                        new Dictionary<string, object?> { ["profileId"] = profile, ["routeId"] = current.Id },
-                        sessionCancellation?.Token ?? default);
-                    // Deleting the route ends its navigation, so its loan ends with it.
-                    EndRouteFilterLoanIfNavigationEnded();
-                }
-                await core.ExecuteRoutePlanningAsync("list", new Dictionary<string, object?> { ["profileId"] = profile },
-                    sessionCancellation?.Token ?? default);
-                window.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
+                    await core.ExecuteRoutePlanningAsync("save",
+                        new Dictionary<string, object?> { ["profileId"] = profile, ["target"] = "preview", ["name"] = current.Name },
+                        token);
+                if (!IsSameActiveSession(owner, token)) return;
+                await core.ExecuteRoutePlanningAsync("list", new Dictionary<string, object?> { ["profileId"] = profile }, token);
+                if (!IsSameActiveSession(owner, token)) return;
+                owner.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
                 Report(core.RoutePlanning.Message);
                 return;
             }
             if(action=="autoRotate") {
+                var owner = window;
+                var token = sessionCancellation?.Token ?? default;
                 var collection=core.RoutePlanning.Collections.FirstOrDefault(c=>c.Id==core.RoutePlanning.CurrentCollection);
                 await core.ExecuteRoutePlanningAsync("collectionAutoRotate",new Dictionary<string,object?> {
                     ["profileId"]=profile,["collectionId"]=core.RoutePlanning.CurrentCollection,["enabled"]=!(collection?.AutoRotate??false)
-                },sessionCancellation?.Token??default);Report(core.RoutePlanning.Message);return;
+                },token);
+                if (IsSameActiveSession(owner, token)) Report(core.RoutePlanning.Message);
+                return;
             }
             if (action.StartsWith("collection:", StringComparison.Ordinal))
             {
-                // Entering a collection from the in-game list. It is the same command the desktop page
-                // sends: which collection the player is in is one piece of state, not two.
+                // 切合集与桌面端共用同一份持久化状态；捕获当前窗口、代际与取消令牌，避免关闭或跨会话回刷空引用。
+                var owner = window;
+                var token = sessionCancellation?.Token ?? default;
                 await core.ExecuteRoutePlanningAsync("collectionCurrent",
                     new Dictionary<string, object?> { ["profileId"] = profile, ["collectionId"] = action["collection:".Length..] },
-                    sessionCancellation?.Token ?? default);
-                await core.ExecuteRoutePlanningAsync("list", new Dictionary<string, object?> { ["profileId"] = profile },
-                    sessionCancellation?.Token ?? default);
-                window.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
-                Report(core.RoutePlanning.Message);
+                    token);
+                if (!IsSameActiveSession(owner, token)) return;
+                try
+                {
+                    await core.ExecuteRoutePlanningAsync("list", new Dictionary<string, object?> { ["profileId"] = profile }, token);
+                    if (!IsSameActiveSession(owner, token)) return;
+                    owner.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
+                    // 切换合集本身已有强视觉高亮与卡片刷新反馈，不再向路线页推送冗余提示条，避免噪音与干扰。
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                catch (Exception refreshEx)
+                {
+                    core.ReportGamepadDiagnostic("map-tools-collection-list-failed", refreshEx.Message);
+                    if (IsSameActiveSession(owner, token))
+                    {
+                        owner.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
+                        Report(UiText.Get("已切换合集，但路线列表刷新失败，请稍后手动刷新。"));
+                    }
+                }
                 return;
             }
             if (action.StartsWith("switch:", StringComparison.Ordinal))
             {
+                var owner = window;
+                var token = sessionCancellation?.Token ?? default;
                 var routeId = action["switch:".Length..];
-                var row = core.RoutePlanning.SavedRoutes.FirstOrDefault(saved => saved.Id == routeId);
                 // Switching applies the route AND starts guiding it: that is what choosing a route
                 // from the in-game list means. Leaving the list still happens with 退出导航.
                 await core.ExecuteRoutePlanningAsync("switch",
                     new Dictionary<string, object?> { ["profileId"] = profile, ["routeId"] = routeId, ["start"] = true,
                         ["expectedSceneId"] = core.RoutePlanning.SceneId, ["expectedGeneration"] = core.RoutePlanning.Generation },
-                    sessionCancellation?.Token ?? default);
-                // Borrow the filter for this navigation. A route with no catalogue points (a drawing made
-                // only of free points) has nothing to narrow to, so it leaves the map as it is.
+                    token);
+                // 核心已切换导航状态，优先同步借用筛选（即使窗口随后退场）；界面回刷仅在仍属同一会话时执行。
+                bool hadLoanBefore = RouteFilterActive && FilteredKindCount > 0;
                 SynchronizeRouteFilter(core.RoutePlanning);
-                await core.ExecuteRoutePlanningAsync("list", new Dictionary<string, object?> { ["profileId"] = profile },
-                    sessionCancellation?.Token ?? default);
-                window.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
-                Report(core.RoutePlanning.Message);
+                if (!IsSameActiveSession(owner, token)) return;
+                await core.ExecuteRoutePlanningAsync("list", new Dictionary<string, object?> { ["profileId"] = profile }, token);
+                if (!IsSameActiveSession(owner, token)) return;
+                owner.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
+                // 路线触发借用筛选时在底栏状态槽合并展示 3.2s 轻提示，不被通用切换消息覆盖；
+                // 若切换至已完成路线触发了筛选恢复，也保留刚才的恢复提示不被空/通用文案冲掉。
+                if (RouteFilterActive && FilteredKindCount > 0 && !string.IsNullOrWhiteSpace(FilteredRouteName))
+                    Report(UiText.Format($"已开始指引 · 暂仅显示路线用到的 {FilteredKindCount} 种点位，退出导航自动恢复"));
+                else if (!(hadLoanBefore && !RouteFilterActive))
+                    Report(core.RoutePlanning.Message);
                 return;
             }
             if(action.StartsWith("edit:",StringComparison.Ordinal)) {
+                var owner = window;
+                var token = sessionCancellation?.Token ?? default;
                 await core.ExecuteRoutePlanningAsync("handEdit",new Dictionary<string,object?> {
                     ["profileId"]=profile,["routeId"]=action["edit:".Length..],
                     ["expectedSceneId"]=core.RoutePlanning.SceneId,["expectedGeneration"]=core.RoutePlanning.Generation
-                },sessionCancellation?.Token??default);
-                window.RenderRoutes(core.RoutePlanning,RouteFilterActive,FilteredRouteName,FilteredKindCount);
+                },token);
+                if (!IsSameActiveSession(owner, token)) return;
+                ShowPage("hand");
+                owner.RenderRoutes(core.RoutePlanning,RouteFilterActive,FilteredRouteName,FilteredKindCount);
                 Report(core.RoutePlanning.Message);return;
             }
             string? handCategory=null;
             if(action.StartsWith("handStart:",StringComparison.Ordinal)){handCategory=action["handStart:".Length..];action="handStart";}
             if (action is "handStart" or "handUndo" or "handCancel" or "handCommit" or "handFinish" or "handDiscard")
             {
-                var name = string.IsNullOrWhiteSpace(window.HandRouteName) ? UiText.Get("我的路线") : window.HandRouteName.Trim();
+                var owner = window;
+                var token = sessionCancellation?.Token ?? default;
+                var name = string.IsNullOrWhiteSpace(owner.HandRouteName) ? UiText.Get("我的路线") : owner.HandRouteName.Trim();
                 var handArguments = new Dictionary<string, object?>
                     {
                         ["profileId"] = profile,
@@ -633,55 +745,77 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
                         ["name"] = name
                     };
                 if(handCategory is not null)handArguments["category"]=handCategory;
+                if (action == "handDiscard" && (core.RoutePlanning.HandDrawnCount > 0 || core.RoutePlanning.HandCanUndo ||
+                    core.RoutePlanning.HandDrawnActive || core.RoutePlanning.HandDrawnPending))
+                {
+                    var before = core.RoutePlanning;
+                    bool editingExisting = before.HandEditingRouteId.Length > 0;
+                    if (!await owner.ConfirmHandDiscardAsync(editingExisting, before.HandDrawnCount) ||
+                        !IsSameActiveSession(owner, token)) return;
+                    var latest = core.RoutePlanning;
+                    if (before.Generation != latest.Generation || before.ProfileId != latest.ProfileId ||
+                        before.HandRevision != latest.HandRevision)
+                    {
+                        Report(UiText.Get("当前手绘草稿状态已变化，请重新确认。"));
+                        return;
+                    }
+                    handArguments["expectedHandRevision"] = before.HandRevision;
+                }
+                else if (action == "handCommit")
+                {
+                    handArguments["expectedHandRevision"] = core.RoutePlanning.HandRevision;
+                }
                 if(action=="handStart"&&handCategory=="daily"&&!core.RoutePlanning.HandDrawnActive&&!core.RoutePlanning.HandDrawnPending) {
-                    var owner=window;
                     var context=core.RoutePlanning;
                     var choice=await owner.ChooseFarmAsync();
-                    if(operation!=generation||!ReferenceEquals(window,owner)||closing||handoff||
-                        choice is null)return;
+                    if(!IsSameActiveSession(owner, token) || choice is null)return;
                     handArguments["farmMode"]=choice.Value;
                     handArguments["expectedSceneId"]=context.SceneId;
                     handArguments["expectedGeneration"]=context.Generation;
                 }
-                await core.ExecuteRoutePlanningAsync(action,handArguments,sessionCancellation?.Token ?? default);
-                await core.ExecuteRoutePlanningAsync("list", new Dictionary<string, object?> { ["profileId"] = profile },
-                    sessionCancellation?.Token ?? default);
-                window.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
+                await core.ExecuteRoutePlanningAsync(action,handArguments,token);
+                if (!IsSameActiveSession(owner, token)) return;
+                await core.ExecuteRoutePlanningAsync("list", new Dictionary<string, object?> { ["profileId"] = profile }, token);
+                if (!IsSameActiveSession(owner, token)) return;
+                // 手绘提交或放弃后自动回到路线列表，方便立即查看或启用刚保存的路线
+                if (action is "handCommit" or "handDiscard" && !core.RoutePlanning.HandDrawnActive && !core.RoutePlanning.HandDrawnPending)
+                    ShowPage("routes");
+                owner.RenderRoutes(core.RoutePlanning, RouteFilterActive, FilteredRouteName, FilteredKindCount);
                 Report(core.RoutePlanning.Message);
                 return;
             }
             if (action == "guide")
             {
+                // 桌面与轻量后台统一由核心常驻 C++ NativeGuide 打开当前目标攻略。
+                // 必须在 CloseAsync（其会销毁窗口）之前按本次工具台实际输入来源判定，避免插着手柄用鼠标点开被强切手柄态。
+                bool fromGamepad = window.UsingGamepadInput;
                 await UpdateAsync(false);
-#if !GAME_SERVICES
-                await guides.OpenRouteGuideFromToolsAsync(profile, gameIdentity.Handle, window.Handle);
-#else
-                {
-                    var target = core.RoutePlanning;
-                    if (!target.Guiding || target.CurrentTarget is null || target.Active is null)
-                    { Report(UiText.Get("当前没有正在导航的路线目标")); return; }
-                    var game = unchecked((ulong)gameIdentity.Handle.ToInt64());
-                    await CloseAsync(UiText.Get("查看目标攻略"), true);
-                    if (window is null && gameIdentity.IsCurrent && GetForegroundWindow() == gameIdentity.Handle)
-                        await core.SendServiceCommandAsync("serviceRouteGuide", new()
-                        {
-                            ["gameHwnd"] = game, ["profileId"] = target.ProfileId, ["routeId"] = target.Active.Id,
-                            ["revision"] = target.Revision, ["key"] = target.CurrentTarget.Key
-                        }, CancellationToken.None);
-                }
-#endif
+                var target = core.RoutePlanning;
+                if (!target.Guiding || target.CurrentTarget is null || target.Active is null)
+                { Report(UiText.Get("当前没有正在导航的路线目标")); return; }
+                var game = unchecked((ulong)gameIdentity.Handle.ToInt64());
+                await CloseAsync(UiText.Get("查看目标攻略"), true);
+                if (window is null && gameIdentity.IsCurrent && GetForegroundWindow() == gameIdentity.Handle)
+                    await core.SendGuideCommandAsync("serviceRouteGuide", new()
+                    {
+                        ["gameHwnd"] = game, ["profileId"] = target.ProfileId, ["routeId"] = target.Active.Id,
+                        ["revision"] = target.Revision, ["key"] = target.CurrentTarget.Key,
+                        ["gamepad"] = fromGamepad
+                    }, CancellationToken.None);
                 return;
             }
             if (action == "resetDaily")
             {
-                var owner=window;var context=core.RoutePlanning;var current=context.CurrentRoute;
+                var owner=window;var token = sessionCancellation?.Token ?? default;
+                var context=core.RoutePlanning;var current=context.CurrentRoute;
                 if(current is null||context.CurrentRouteIsPreview||current.RefreshableCount<=0)return;
                 var choice=await owner.ConfirmDailyAsync(current);
-                if(!choice||operation!=generation||!ReferenceEquals(window,owner)||closing||handoff)return;
+                if(!choice||!IsSameActiveSession(owner, token))return;
                 await core.ExecuteRoutePlanningAsync("resetDaily",new Dictionary<string,object?> {
                     ["profileId"]=profile,["routeId"]=current.Id,["expectedGeneration"]=context.Generation,["confirmed"]=true
-                },sessionCancellation?.Token??default);
-                window.RenderRoutes(core.RoutePlanning,RouteFilterActive,FilteredRouteName,FilteredKindCount);
+                },token);
+                if (!IsSameActiveSession(owner, token)) return;
+                owner.RenderRoutes(core.RoutePlanning,RouteFilterActive,FilteredRouteName,FilteredKindCount);
                 Report(core.RoutePlanning.Message);return;
             }
             if (action == "gapFill")
@@ -761,7 +895,8 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
     /// <summary>Shows a page and remembers it, so reopening the window lands where the player left.</summary>
     private void ShowPage(string page)
     {
-        lastPage = page;
+        page = NormalizePage(page);
+        if (page != "hand") lastPage = page;
         window?.ShowPage(page);
     }
 
@@ -926,7 +1061,7 @@ public sealed class MapToolsController : IMapToolsController, IDisposable
         cancellation?.Cancel(); cancellation?.Dispose();
         samples.Clear(); navigation.Reset(); opening = handoff = returnFailed = closing = querying = sending = commandBusy = false;
         controllerConnected = canvasControllerOwned = false;
-        if (retired is not null && !retired.IsClosed) retired.Close();
+        if (retired is not null && !retired.IsClosed) { retired.SetClearHoldProgress(0); retired.Close(); }
         Ended?.Invoke();
         await UnregisterAsync(session);
     }

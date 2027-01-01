@@ -1,26 +1,17 @@
-# 新地区四点校准样本
+# 独立场景的坐标校准
 
-每个新地区必须有四个位置。每个位置连续采集两张图：第一张是正常游戏画面，要求小地图和游戏内位置数字清楚；第二张是打开大地图且玩家箭头可见。两张图之间人物不能移动，也不能被界面遮挡。本流程把位置数字用于离线校准；当前运行时另有 YOLO 坐标识别与视觉定位协同，不能把校准流程的用途理解为禁用运行时读数。
+场景校准求出两项信息。游戏坐标的原点落在地图上的哪里，以及一个游戏单位对应多少地图像素。这一步需要四个不同位置，每个位置一张正常游戏截图和一张大地图截图。
 
-截至 2026-11-12，四个新场景在 `scene-validation.json` 中均已按 `local-capture-trial` 开放。下面的采集、严格审批步骤仍用于补证和后续新区；现有批准记录不证明四项实机验证与 113 样本回归已经全部完成。
+在仓库根目录用 PowerShell 7 操作。以“下层金库”为例，采集与校准按场景名 `-Scene LowerVault` 查找样本，审批按地区编号 `-Region lowervault` 查找资源包。证据中的 `scene` 仍填 `LowerVault`，`state` 填地图编号 `902`。
 
-## 快捷键采集助手
+## 采集四个位置
 
-构建后的 `x64\\Release\\IMaoCaptureAssistant.exe` 可以采集这些资料，而不会向游戏发送按键、鼠标或读取游戏内存。它只截取可见且未最小化的 `Client-Win64-Shipping.exe` 窗口，使用的截图路径与覆盖层一致。
-
-在仓库根目录打开终端后，每个采样点启动一次。最简单的是使用启动脚本；以下命令会把该点放入一个单独、带时间戳的目录，避免覆盖之前的采集：
+选取分布在地图各方向的地点，避免四个点都在一条道路上。每处停稳后采集，打开大地图前后保持人物位置不变。
 
 ```powershell
-.\\scripts\\Start-KuroCaptureAssistant.ps1 -Scene LowerVault -Sample 01
+. .\scripts\Enter-DevEnvironment.ps1
+.\scripts\Start-KuroCaptureAssistant.ps1 -Scene LowerVault -Sample 01
 ```
-
-也可以直接运行程序并自定义保存位置：
-
-```powershell
-.\\x64\\Release\\IMaoCaptureAssistant.exe --scene LowerVault --sample 01 --output .\\Assets\\KuroMap\\captures --max-seconds 10
-```
-
-助手运行期间可把焦点留在游戏里：
 
 | 快捷键 | 保存内容 | 什么时候按 |
 | --- | --- | --- |
@@ -28,88 +19,29 @@
 | `Ctrl+Alt+F10` | `map.png` | 按 `M` 后，大地图玩家箭头清晰时。人物在两张图之间不要移动。 |
 | `Ctrl+Alt+F11` | `move.mp4` | 开始/停止 15 FPS 无声录像；忘记停止时最多自动录制 `--max-seconds` 秒。 |
 
-录像用于正常移动验证，建议单独启动一次助手并录 5–10 秒。`move.mp4` 使用 Windows 自带 H.264 编码，不需要额外下载录像工具。若快捷键无响应，通常是别的软件占用了组合键；若游戏以管理员权限运行，也请以管理员权限运行助手。
+第二至第四处分别使用 `02`、`03`、`04`。助手将原始画面保存在本机 `out/kuro-captures/`。保留包含小地图、位置读数和大地图箭头的原始画面。单独录一段 5–10 秒正常移动，用于验证连续跟踪。
 
-| 场景 | state | 四个采样位置 |
-| --- | ---: | --- |
-| `LowerVault` | 902 | 声骸站台、贵金属与艺术品藏馆、人才藏馆、费舍塔 |
-| `Darkplain` | 909 | 落日堤屿、封存地、寂静断崖、恒黯之原 |
-| `TimeRiftRuins` | 910 | 时隙废都、细波大道、幸缘喷泉广场、列车长咖啡厅 |
-| `MengshuTianluo` | 912 | **已采集**（2026-09-30 19:03–19:06，四组）：游戏平面坐标 (-413, -209)、(-179, 281)、(409, 390)、(490, -124)。样本在 `map-regions/samples/mengshutianluo.json`，`map` 由大地图视口定位给出。 |
+## 从两张图取数
 
-采集命令（`-Scene` 已接受 `MengshuTianluo`）：
+每个样本包含 `game`、`map` 和 `capture`。`game` 取正常画面的平面坐标，保留负号。`capture` 使用可识别的文件名或相对路径。原始素材和本机绝对路径留在本地。`map` 取大地图中玩家所在位置对应的内部地图像素。
 
-```powershell
-.\scripts\Start-KuroCaptureAssistant.ps1 -Scene MengshuTianluo -Sample 01
+### 用大地图确定地图像素
+
+用 [IMaoVisualRegression](../../IMao-Core/tools/VisualRegression) 对大地图截图做离线视口匹配。诊断包需明确列在本次回放使用的清单内，不要为测量临时开放生产场景。
+
+匹配得到视口中心与裁剪区四角 `captureCorners`。如果开图时人物在窗口中心，采用视口中心。拖动过地图时按箭头相对中心的偏移修正。屏幕 Y 轴向下，地图 Y 轴向上。
+
+```text
+每地图像素的屏幕宽度 = 裁剪宽度 / (右下角地图 X − 左上角地图 X)
+mapX = 中心地图 X + (箭头屏幕 X − 窗口中心 X) / 每地图像素的屏幕宽度
+mapY = 中心地图 Y − (箭头屏幕 Y − 窗口中心 Y) / 每地图像素的屏幕宽度
 ```
 
-> **这个 frame 的原点已实测证实**：拟合结果是 `origin = (-0.127, -0.511)`、`scale = 1.20700208`、
-> 最大误差 **0.534 px**——编译期占位值 `(0, 0)` 是对的（下层金库 −3.5/−2.5、黯原 −0.4/0.2 也是这个规律）。
+梦枢天罗的一组样本中，直接使用居中视口的最大误差为 0.534 像素，使用箭头着色像素的重心则为 2.247 像素。箭头图案的视觉中心会偏离实际锚点。该对照适用于确认人物居中的截图。
 
-### 参考图：**锚点是一条观测，不是要走去对齐的坐标**
+## 解算和写入
 
-参考验证拿"锚点这个坐标的期望地图像素"去比对包在自己参考图上的定位结果（门限 8 px），
-所以锚点必须**等于**拍参考图时玩家真正站的位置。
-
-**不要**让人走到某个算出来的坐标上去（走动一次就是好几个单位，而 8 px ≈ 6.6 游戏单位）。
-正确做法是把观测记下来：
-
-```json
-// map-regions/anchors/<region>.json
-{ "formatVersion": 1, "region": "mengshutianluo", "scene": "MengshuTianluo", "state": 912,
-  "anchor": { "x": -413, "y": -209 },          // 截图左下角那行读数，就是精确位置
-  "capture": "…/…19.03.42.39.png",
-  "referenceImage": "mengshutianluo.png" }
-```
-
-再把**那张整屏截图**拷成 `map-regions/references/<region>.png`（既有地区也是整屏截图），
-然后 `New-MapRegionRegistry.ps1`（锚点换成观测值）+
-`Invoke-MapRegionRebuild … -ReferenceFullSnapshot`（工具按运行期几何自己裁小地图）⟹ **通过参考图检查的包**（不代替连续跟踪与完整实机验收）。
-梦枢天罗实测 `errorPixels = 2.734`、14 个 good matches。
-
-
-将大地图箭头中心换算为本项目内部地图像素后，制作一个 JSON 文件：
-
-### `map` 值怎么量（2026-09-30 实测确定，以前没写下来）
-
-`map` 是**该位置在本项目内部地图像素坐标系里的坐标**。它由**大地图截图**离线匹配得到，
-不需要游戏在跑：
-
-```powershell
-# 1. 让工具能看见这个地区的包：它只从 <root>/Assets/FeaturesDatas 读资源。
-#    diagnosticPacks 是专门的离线通道——未验证的新包也能加载，而且只在本进程内
-#    把 Scene::runtimeApproval 打开，不写任何生产审批文件。
-#    （实测：用硬链接指向 out/map-regions/base-index 的退役基础图集，别去复制 150 MB。）
-
-# 2. 写一个视口清单
-#    { "viewport": true,
-#      "diagnosticPacks": ["<region>"],
-#      "samples": [ { "id": "p1", "image": "<大地图截图绝对路径>" }, … ] }
-
-x64\Release\IMaoVisualRegression.exe <root> <清单.json> <报告.json>
-```
-
-报告里每个样本给 `captureCorners`（**裁剪区四角在本项目地图像素里的坐标**，顺序 TL/TR/BR/BL）、
-`mapX`/`mapY`（裁剪区中心的地图像素坐标）、`accepted`、`sceneId`、`matches`/`inliers`。
-
-**本次未拖动、未改变中心的采样中，大地图视口居中在玩家身上**，所以这些样本的 `mapX/mapY` 可以作为玩家的地图像素坐标——
-这正是泰缇斯那次写的"四张大地图匹配得到的中心用于拟合"。要自己核对的话，箭头位置与中心的换算关系是：
-
-```
-裁剪区 = hud::kMapCenterArea = 参考布局 (left 160, top 135, right 1440, bottom 765)
-        = 1280 x 630 参考单位，居中锚定；客户端缩放 = min(宽/1600, 高/900)
-scalingFactor = 裁剪区宽(像素) / (corners[2].x - corners[0].x)      # 屏幕像素 / 地图像素
-屏幕中心      = (客户端宽/2, 客户端高/2)                            # 对称锚定，等于裁剪区中心
-mapX = centerX + (arrowScreenX - 屏幕中心.x) / scalingFactor
-mapY = centerY - (arrowScreenY - 屏幕中心.y) / scalingFactor        # 地图 y 向上
-```
-
-梦枢天罗实测：四张大地图各自解出 `sceneId=9`、matches 126~368；**用中心**拟合得到
-max 0.534 px，**用箭头像素质心**拟合得到 max 2.247 px。箭头质心差在 y 上系统性偏下约 2.4 屏幕像素
-（图标字形的锚点与着色像素质心不重合，且 p1 的箭头还压在传送环上），所以**取视口中心**。
-两条路都在 8 px 门限内，但中心那条好一倍，这个对比本身也说明"大地图确实居中在玩家身上"。
-
-随后执行：
+样本文件使用以下结构。零值仅表示字段位置，必须换成四组实际读数。
 
 ```json
 {
@@ -125,16 +57,39 @@ max 0.534 px，**用箭头像素质心**拟合得到 max 2.247 px。箭头质心
 }
 ```
 
-随后执行：
+先用 `-Check` 查看四个样本的残差。最大误差超过 8 个内部地图像素时，复核读数、图像配对、箭头偏移和场景编号。确认结果后才使用 `-Apply` 写入[场景校准表](../../Assets/KuroMap/scene-calibrations.json)。
 
 ```powershell
+. .\scripts\Enter-DevEnvironment.ps1
 .\scripts\Set-KuroSceneCalibration.ps1 -Scene LowerVault -SamplesPath .\Assets\KuroMap\samples\LowerVault.json -Check
+```
+
+逐点核对残差和场景，确定要更新校准表后再写入。
+
+```powershell
 .\scripts\Set-KuroSceneCalibration.ps1 -Scene LowerVault -SamplesPath .\Assets\KuroMap\samples\LowerVault.json -Apply
 ```
 
-脚本以四个样本一起求一个缩放比例和两个原点，逐点计算误差；最大误差超过 8 个内部地图像素会直接拒绝写入。通过校准只会更新地图换算参数，仍不会把区域开放给用户。每个区域还要录制一次 5–10 秒的正常移动画面，用于后续的小地图连续跟踪验证。
+## 参考图和场景批准
 
-完成瓦片包生成、静态测试与实机验证后，保存一份如下结构的证据 JSON（截图与视频路径由 `captures` 字段引用）：
+参考图验证使用拍摄那一刻人物实际所在的位置。把它记在 `map-regions/anchors/` 的观测文件里，再按[地区包构建流程](KuroTileFeaturePacks.md)重建。锚点不能用程序预测的坐标反过来填写。
+
+### 先看批准范围
+
+[批准表](../../Assets/KuroMap/scene-validation.json)里要同时看 `approved` 和 `validationScope`。写入校准结果只完成了坐标换算，不能证明移动时还能跟上，也不能证明标记画得准。
+
+| 范围 | 证据能说明什么 |
+|---|---|
+| `local-capture-trial` | 用 `-LocalCaptureTrial` 核对四组原图、文件摘要和大小地图回放报告，供本地试用。连续移动和实机标记仍需验证 |
+| `full-game-validation` | 四点校准、地区包、四项实机检查和 113 张回归通过了完整审批 |
+
+### 正式验收要记录什么
+
+[审批脚本](../../scripts/Approve-KuroSceneRelease.ps1)会读取仓库中 `Assets/FeaturesDatas/KuroTilePacks/<地区编号>` 下的包。先确认它和实测的是同一版。校准要有四组样本、结果通过且最大误差不超过 8 像素。包还要通过文件摘要、二进制特征和参考小地图的检查。
+
+1. 在游戏中先确认小地图能够初次定位，再连续移动检查跟踪。分别打开大地图和小地图，核对相同目标在两张图上的标记。保存能看清移动过程和标记位置的画面。
+2. 在同一组 **113 张**样本上比较基线与候选版本。最终接受数不能减少，误接受数不能增加，错场景和远距离误接受都必须为 0。缺图时记录缺口，不能把缺失项记成通过。
+3. 把实测结果写入独立的证据文件。下面是待填写的结构。四项检查初始为 `false`，计数留空。逐项填入实测布尔值、整数和画面路径后再检查。脚本会把某些空值转换成零，仍需人工核对原报告。
 
 ```json
 {
@@ -143,29 +98,36 @@ max 0.534 px，**用箭头像素质心**拟合得到 max 2.247 px。箭头质心
   "state": 902,
   "calibrationPairCount": 4,
   "checks": {
-    "minimapLocalization": true,
-    "continuousTracking": true,
-    "gameMapMarkers": true,
-    "minimapMarkers": true
+    "minimapLocalization": false,
+    "continuousTracking": false,
+    "gameMapMarkers": false,
+    "minimapMarkers": false
   },
   "visualRegression": {
-    "sampleCount": 113,
-    "baselineFinalAccepted": 68,
-    "currentFinalAccepted": 68,
-    "baselineFalseAccepted": 2,
-    "currentFalseAccepted": 2,
-    "wrongSceneAccepted": 0,
-    "distantWrongAccepted": 0
+    "sampleCount": null,
+    "baselineFinalAccepted": null,
+    "currentFinalAccepted": null,
+    "baselineFalseAccepted": null,
+    "currentFalseAccepted": null,
+    "wrongSceneAccepted": null,
+    "distantWrongAccepted": null
   },
-  "captures": ["captures/LowerVault/move.mp4"]
+  "captures": []
 }
 ```
 
-新增场景走完整证据审批时执行以下命令；已存在的本地试运行批准不能倒推本段检查已通过：
+假设实测文件已经保存为 `out/scene-evidence/LowerVault.json`，先只检查证据。
 
 ```powershell
-.\scripts\Approve-KuroSceneRelease.ps1 -Scene LowerVault -GameEvidencePath .\Assets\KuroMap\evidence\LowerVault.json -Check
-.\scripts\Approve-KuroSceneRelease.ps1 -Scene LowerVault -GameEvidencePath .\Assets\KuroMap\evidence\LowerVault.json -Apply
+.\scripts\Approve-KuroSceneRelease.ps1 -Region lowervault -GameEvidencePath .\out\scene-evidence\LowerVault.json -Check
 ```
 
-批准脚本会重新检查四点校准、独立瓦片包的哈希与参考小地图误差、四项实机结果以及 113 张基线回归结果。任一项缺失或失败，该地区的原始点位仍留在仓库，但不会进入筛选、物品标注或视觉定位。
+确认实测范围、文件和检查结果后，需要写入正式批准记录时才执行下面的命令。它会改动 `Assets/KuroMap/scene-validation.json`。写入后另查包注册表和实际加载结果。
+
+```powershell
+.\scripts\Approve-KuroSceneRelease.ps1 -Region lowervault -GameEvidencePath .\out\scene-evidence\LowerVault.json -Apply
+```
+
+## 合成检查通过但真实画面偏移
+
+固定同一地点，分别验证原图、不同缩放比例和人物离开窗口中心后的结果。所有点等量偏移时复核原点，越远越偏时复核比例，仅小地图异常时单独检查场景的 `minimapScale`。每个场景单独验证比例，不能套用另一个场景的结果。校准所用四点与验收参考应分开。静态图验证位置和投影后，另测连续移动与跨区恢复。参见[坐标与投影](../architecture/Coordinates.md)及[地区包验证](KuroTileFeaturePacks.md)。

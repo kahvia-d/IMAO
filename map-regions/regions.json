@@ -2092,8 +2092,8 @@
       "requiresGameValidation": false,
       "approved": true,
       "approvalReason": "",
-      "points": 2753,
-      "outliers": 56
+      "points": 2931,
+      "outliers": 58
     },
     {
       "id": "blackshores",
@@ -2811,7 +2811,7 @@
       "anchorSource": "observation",
       "anchorEvidence": {
         "source": "mengshutianluo.json",
-        "capture": "C:/Users/Kahvia/Videos/NVIDIA/Wuthering Waves/Wuthering Waves Screenshot 2026.09.30 - 19.03.42.39.png",
+        "capture": "Wuthering Waves Screenshot 2026.09.30 - 19.03.42.39.png",
         "referenceImage": "mengshutianluo.png"
       },
       "tileBounds": {

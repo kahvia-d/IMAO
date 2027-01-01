@@ -14,7 +14,7 @@ param(
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $assistantPath = Join-Path $repositoryRoot 'x64\Release\IMaoCaptureAssistant.exe'
-$outputRoot = Join-Path $repositoryRoot 'Assets\KuroMap\captures'
+$outputRoot = Join-Path $repositoryRoot 'out\kuro-captures'
 
 if (-not (Test-Path -LiteralPath $assistantPath -PathType Leaf)) {
     throw "未找到采集助手：$assistantPath。请先构建 IMaoCaptureAssistant。"

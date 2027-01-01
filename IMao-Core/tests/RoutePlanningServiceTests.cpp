@@ -531,6 +531,29 @@ void VerifyViewportSelection(const AutoRoute::Plan& source){
     Check(RoutePlanningService::View().selected.empty(),
         "one undo reverses the entire viewport append after repeated addition and tools collapse");
 
+    const AutoRoute::BulkScope floor{layered.layer.stateId,"16","-1/16"};
+    AutoRoute::ViewportCandidates inside(floor);
+    auto upstairs=layered;upstairs.itemId="upstairs";upstairs.layer.level="-2/16";
+    auto underTools=layered;underTools.itemId="underTools";
+    inside.Add(unobscured,exposedPosition,width,height,false,false);
+    inside.Add(upstairs,exposedPosition,width,height,false,false);
+    inside.Add(underTools,coveredPosition,width,height,false,true);
+    inside.Add(layered,exposedPosition,width,height,false,false);
+    Check(inside.inViewport.size()==4&&SelectionKeys(inside.onCanvas)==SelectionKeys({layered})&&
+        inside.canvasPositions.size()==1,"box and lasso inside a layer use only unobscured current-floor points");
+    const auto beforeFloor=RoutePlanningService::View().revision;
+    RoutePlanningService::ObserveMap(source.sceneId,covered.inViewport,nullptr,floor);
+    Check(RoutePlanningService::View().revision!=beforeFloor,
+        "a floor change invalidates a gesture even when every marker remains visible");
+    addVisible();
+    Check(SelectionKeys(RoutePlanningService::View().selected)==SelectionKeys({layered}),
+        "addVisible includes the current floor behind tools and excludes visible surface points");
+    RoutePlanningService::ObserveMap(source.sceneId,covered.inViewport);
+    addVisible();
+    Check(SelectionKeys(RoutePlanningService::View().selected)==expectedVisibleKeys,
+        "returning to the surface preserves the draft and resumes surface-only additions");
+    Command({{"action","clear"}});
+
     // Preserve a previously selected offscreen member, so hidden-count stability
     // and undo are checked against a nonempty prior draft as well. A deliberately
     // selected layered point must remain visible, and normal one-point additions
@@ -718,7 +741,8 @@ void VerifyFarmMode(){
         "the farming fixture must hold every target it plans to check");
 
     // 构造与小地图渲染一致的靠近观测，支持指定源帧耗时与动态有效期。
-    const auto observe=[&](double x,std::chrono::milliseconds captureAge=0ms,std::chrono::milliseconds maxAge=500ms){
+    const auto observe=[&](double x,std::chrono::milliseconds captureAge=0ms,std::chrono::milliseconds maxAge=500ms,
+        bool targetOnPlayerFloor=true){
         const auto now=Clock::now();const auto seq=++sequence;
         const auto capturedAt=now-captureAge;
         RoutePlanningService::UpdatePlayer({1,{x,0},"playerSnapshot",0,1,true});
@@ -735,6 +759,7 @@ void VerifyFarmMode(){
             {x,0},{100,100},1,{});
         for(std::size_t index=static_cast<std::size_t>(view.currentTargetIndex);index<view.active->stops.size();++index){
             const auto& stop=view.active->stops[index];
+            if(!targetOnPlayerFloor&&AutoRoute::Key(stop)==value.targetKey)continue;
             if(view.completed.contains(AutoRoute::Key(stop))||view.active->skipped.contains(AutoRoute::Key(stop)))continue;
             value.nearby.push_back({AutoRoute::Key(stop),AutoRoute::TargetDistancePixels(stop.itemMapROC,{x,0},{100,100},1,{})});
         }
@@ -751,6 +776,10 @@ void VerifyFarmMode(){
     Check(RoutePlanningService::View().farmMode,"the toolbar command arms the farming mode");
     Check(RoutePlanningService::View().completed==baseline,"arming the mode must not mark anything by itself");
     const auto serialBefore=RoutePlanningService::View().farmNoticeSerial;
+
+    observe(100,0ms,500ms,false);
+    Check(RoutePlanningService::View().completed==baseline&&RoutePlanningService::View().farmNoticeSerial==serialBefore,
+        "a valid planar distance to a displayed target on another floor cannot trigger farming");
 
     // 回归验证：平衡模式 300ms 源帧龄（在 500ms 动态有效期内）进入范围时应立即自动标记当前目标，不再受 250ms 硬过期和 500ms 驻留计时阻塞。
     observe(100,300ms,500ms);
@@ -1401,6 +1430,92 @@ void VerifyCollections(){
     Check(rowCollection("keep-b")==AutoRoute::DefaultCollectionId&&
         RoutePlanningService::View().active->collection==AutoRoute::DefaultCollectionId,
         "moving the route being followed keeps the in-memory copy in step with the file");
+
+    // P0-01 原子合集校验：传入 expectedCollection 与路线实际所属合集不符时，核心必须直接拒绝删除且保留文件。
+    write("delete-guard-tmp","合集删除校验临时线",chestId);
+    Command({{"action","list"}});
+    Check(rowCollection("delete-guard-tmp")==chestId,"delete-guard-tmp resides in chest collection");
+    Check(refused({{"action","delete"},{"routeId","delete-guard-tmp"},{"expectedCollection",AutoRoute::DefaultCollectionId}}),
+        "P0-01: delete with mismatched expectedCollection is refused atomically by core");
+    Check(std::filesystem::exists(routePath("delete-guard-tmp")),
+        "P0-01: refused delete leaves route file untouched");
+    Command({{"action","delete"},{"routeId","delete-guard-tmp"},{"expectedCollection",chestId}});
+    Check(!std::filesystem::exists(routePath("delete-guard-tmp")),
+        "P0-01: delete with matching expectedCollection succeeds cleanly");
+
+    // P0-A 覆盖导入复用同 ID / 同名 / 同合集替换内容后，旧删除确认（携带旧 expectedRevision 或旧 expectedStopCount）必须被拒绝且保留新路线。
+    write("overwrite-same-id","同ID覆写线",chestId);
+    const auto revBeforeOverwrite=Command({{"action","list"}}).at("data").at("revision").get<std::uint64_t>();
+    {
+        auto replaced=template_;replaced.id="overwrite-same-id";replaced.name="同ID覆写线";replaced.collection=chestId;
+        replaced.stops={template_.stops.front()};
+        store.Save(replaced,false);
+        Command({{"action","list"}});
+    }
+    Check(refused({{"action","delete"},{"routeId","overwrite-same-id"},{"expectedCollection",chestId},{"expectedRevision",revBeforeOverwrite}}),
+        "P0-A: stale expectedRevision refuses delete after same-ID route replacement");
+    Check(refused({{"action","delete"},{"routeId","overwrite-same-id"},{"expectedCollection",chestId},{"expectedStopCount",int(template_.stops.size())}}),
+        "P0-A: stale expectedStopCount refuses delete after same-ID route replacement");
+    Check(std::filesystem::exists(routePath("overwrite-same-id")),
+        "P0-A: refused overwrite delete keeps replacement route intact");
+    Command({{"action","delete"},{"routeId","overwrite-same-id"},{"expectedCollection",chestId},{"expectedHandDrawn",false},{"expectedStopCount",1},{"expectedName","同ID覆写线"}});
+    Check(!std::filesystem::exists(routePath("overwrite-same-id")),
+        "P0-A: exact verified identity deletes replacement cleanly");
+
+    // P0-B 异常/遗留存储中 Auto 与 Hand 目录出现同 ID 路线时，单删、删合集与覆盖导入均必须无条件拒绝，
+    // 确保双文件、手绘自由点完成记录、活动导航与未保存编辑草稿全部完整保留。
+    Command({{"action","collectionNew"},{"name","冲突测试合集"}});
+    const auto conflictCol=currentCollection();
+    write("dup-id-conflict","自动冲突线",conflictCol);
+    const auto conflictBundle=StructuredLogger::root/"dup-overwrite.json";
+    Command({{"action","list"}});
+    Command({{"action","export"},{"path",AutoRoute::Utf8Text(conflictBundle)},{"collectionId",conflictCol}});
+    {
+        AutoRoute::HandDrawnDraft handDup;handDup.Start(1,Scene::Find(1)->kuroStateId,FreePointCategory::Daily,"dup-id-conflict");
+        for(int i=0;i<2;++i){ItemDatas pt;pt.layer.stateId=Scene::Find(1)->kuroStateId;pt.itemMapROC={double(300+i*100),0};handDup.Add(pt);}
+        handDup.Connect("n1","n2");
+        auto handPlan=handDup.Commit("dup-id-conflict","手绘冲突线","local");handPlan.collection=chestId;
+        store.Save(handPlan,false);
+    }
+    Command({{"action","list"}});
+    // 加载手绘冲突线，标记自由点完成并打开未保存编辑草稿，验证删合集/覆盖导入被拒绝后四项状态零损失。
+    Command({{"action","load"},{"routeId","dup-id-conflict"}});
+    const auto dupFreeStop=RoutePlanningService::View().active->stops.front();
+    const auto dupFreeKey=AutoRoute::Key(dupFreeStop);
+    RoutePlanningService::CompleteFreePoint({{"profileId","local"},{"routeId","dup-id-conflict"},{"stateId",dupFreeStop.layer.stateId},{"pointId",dupFreeStop.itemId},{"completed",true}});
+    RoutePlanningService::ObserveMap(1,{});
+    Command({{"action","handEdit"},{"routeId","dup-id-conflict"}});
+    Command({{"action","handPoint"},{"x",600.0},{"y",0.0}});
+    Check(RoutePlanningService::View().active&&RoutePlanningService::View().active->id=="dup-id-conflict"&&
+        RoutePlanningService::View().completed.contains(dupFreeKey)&&RoutePlanningService::View().handDrawnCount==3,
+        "P0-B fixture ready: active Hand route with completed free point and 3-node unsaved edit draft");
+    Check(refused({{"action","delete"},{"routeId","dup-id-conflict"}}),
+        "P0-B: duplicate ID across Auto and Hand directories refuses legacy delete even without expectedCollection");
+    Check(refused({{"action","delete"},{"routeId","dup-id-conflict"},{"expectedCollection",conflictCol}}),
+        "P0-B: duplicate ID across Auto and Hand directories refuses delete instead of deleting Hand route");
+    Check(refused({{"action","collectionDelete"},{"collectionId",conflictCol}}),
+        "P0-B: collectionDelete refuses when member route has cross-directory duplicate ID");
+    Check(std::filesystem::exists(routePath("dup-id-conflict",false))&&std::filesystem::exists(routePath("dup-id-conflict",true))&&
+        RoutePlanningService::View().active&&RoutePlanningService::View().active->id=="dup-id-conflict"&&
+        RoutePlanningService::View().completed.contains(dupFreeKey)&&RoutePlanningService::View().handDrawnCount==3,
+        "P0-B: refused collectionDelete preserves both files, free completion, active route, and unsaved edit draft");
+    Command({{"action","importInspect"},{"path",AutoRoute::Utf8Text(conflictBundle)}});
+    Check(refused({{"action","importApply"},{"path",AutoRoute::Utf8Text(conflictBundle)},{"mode","collectionOverwrite"}}),
+        "P0-B: collectionOverwrite refuses when target collection has cross-directory duplicate ID");
+    Check(std::filesystem::exists(routePath("dup-id-conflict",false))&&std::filesystem::exists(routePath("dup-id-conflict",true))&&
+        RoutePlanningService::View().active&&RoutePlanningService::View().active->id=="dup-id-conflict"&&
+        RoutePlanningService::View().completed.contains(dupFreeKey)&&RoutePlanningService::View().handDrawnCount==3,
+        "P0-B: refused collectionOverwrite preserves both files, free completion, active route, and unsaved edit draft");
+    // 清理临时冲突状态并恢复原夹具（活动路线 keep-b、默认合集）
+    Command({{"action","handDiscard"}});
+    Command({{"action","load"},{"routeId","keep-b"}});
+    Command({{"action","resume"}});
+    std::filesystem::remove(routePath("dup-id-conflict",true));
+    Command({{"action","delete"},{"routeId","dup-id-conflict"},{"expectedCollection",conflictCol},{"expectedHandDrawn",false}});
+    Check(!std::filesystem::exists(routePath("dup-id-conflict",false)),
+        "P0-B: after resolving duplicate ID, Auto route deletes cleanly");
+    Command({{"action","collectionDelete"},{"collectionId",conflictCol}});
+    Command({{"action","collectionCurrent"},{"collectionId",AutoRoute::DefaultCollectionId}});
 
     // Saving an already-saved route rewrites its own file and leaves it where it is: looking at
     // another collection is not a request to move the player's work.
