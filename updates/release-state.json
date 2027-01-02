@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "highestAllocatedSequence": 66,
   "active": {
-    "releaseId": null,
+    "releaseId": 507713612,
     "sourceCommit": "5ad26698de907cf92aa658542fa8593f311847b9",
     "buildRunId": 53307182058,
     "previousChannelSequence": 65,
