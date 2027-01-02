@@ -1,4 +1,5 @@
 #pragma once
+#include "IdentifyWorldCoordinates/Spatial/ReadoutGeometry.h"
 // The game lays its HUD out at ONE uniform scale and anchors each widget to the screen edges it
 // hugs.  The reference layout every box below is measured in is 1600x900.
 //
@@ -153,7 +154,7 @@ inline std::array<cv::Rect, 5> CaptureRegions(const Layout& layout) {
     // Packed frames fill missing pixels with black. Cover both readers without
     // transferring the unused right half of the full coordinate line.
     auto strip = MapBox(layout, kCtcCoordinateLine);
-    strip.width = (std::min)(strip.width, CtcStripWidth(strip.height));
+    strip.width = (std::min)(strip.width, CoordinateFields::StripWidth(strip.height));
     return {MapBox(layout, kMinimap), MapBox(layout, kTaskIcon), compass,
         MapBox(layout, kBigMapZoomStrip), MapBox(layout, kCoordinateReadout) | strip};
 }

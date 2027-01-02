@@ -435,6 +435,21 @@ add_executable(IMaoOcrRuntimeStatusTests
     IMao-Core/tests/OcrRuntimeStatusTests.cpp
     IMao-Core/src/Runtime/RuntimeStatus.cpp)
 add_test(NAME IMaoOcrRuntimeStatusTests COMMAND IMaoOcrRuntimeStatusTests)
+add_executable(IMaoCoordinateFieldTests
+    IMao-Core/tests/CoordinateFieldTests.cpp
+    IMao-Core/src/Coordinate/IdentifyWorldCoordinates/CtcCoordinateRecognizer.cpp
+    IMao-Core/src/Diagnostics/Diagnostics.cpp
+    IMao-Core/src/Runtime/RuntimeStatus.cpp
+    IMao-Core/src/Runtime/StructuredLogger.cpp)
+target_include_directories(IMaoCoordinateFieldTests PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src)
+target_compile_definitions(IMaoCoordinateFieldTests PRIVATE NOMINMAX)
+target_link_libraries(IMaoCoordinateFieldTests PRIVATE ${DEPS})
+set_target_properties(IMaoCoordinateFieldTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/x64/$<CONFIG>)
+foreach(profile IN ITEMS standard cloud)
+    add_test(NAME IMaoCoordinateFieldTests_${profile} COMMAND IMaoCoordinateFieldTests
+        "${CMAKE_SOURCE_DIR}/Assets/models/coordinate-ctc")
+    set_tests_properties(IMaoCoordinateFieldTests_${profile} PROPERTIES ENVIRONMENT "IMAO_OCR_PROFILE=${profile}")
+endforeach()
 add_executable(IMaoCoordinateRuntimeTests
     IMao-Core/tests/CoordinateRuntimeTests.cpp
     IMao-Core/src/Coordinate/IdentifyWorldCoordinates/IdentifyWorldCoordinates.cpp
@@ -663,6 +678,12 @@ set_target_properties(IMaoCoordinateRegression PROPERTIES
 )
 target_include_directories(IMaoCoordinateRegression PRIVATE ${CMAKE_SOURCE_DIR}/IMao-Core/src)
 target_link_libraries(IMaoCoordinateRegression PRIVATE ${DEPS})
+include(IMao-Core/src/Coordinate/IdentifyWorldCoordinates/Spatial/FieldModel.cmake)
+foreach(_reader IN ITEMS ${DEMO_NAME} IMaoCoordinateRuntimeTests IMaoCoordinateFieldTests
+                         IMaoVisualRegression IMaoCoordinateRegression)
+    target_link_libraries(${_reader} PRIVATE imao_coordinate_model)
+    target_include_directories(${_reader} PRIVATE IMao-Core/packages/onnxruntime/include)
+endforeach()
 add_test(NAME IMaoCtcWorkerTests COMMAND IMaoCoordinateRegression --check-ctc-worker
     "${CMAKE_SOURCE_DIR}" "Tests/MapUi/black-shores-gameplay.png")
 
@@ -797,7 +818,7 @@ foreach(_floor_target IN ITEMS IMaoOptimizationTests IMaoLayeredMapTests IMaoVis
 endforeach()
 
 foreach(_repro_target IN ITEMS IMaoOptimizationTests
-    IMaoCoordinateRuntimeTests IMaoLayeredMapTests IMaoVisualRegression IMaoCoordinateRegression)
+    IMaoCoordinateRuntimeTests IMaoCoordinateFieldTests IMaoLayeredMapTests IMaoVisualRegression IMaoCoordinateRegression)
     target_sources(${_repro_target} PRIVATE IMao-Core/src/Diagnostics/ReproCapture.cpp)
 endforeach()
 add_subdirectory(IMao-Core/tools/ReproCaptureTests)

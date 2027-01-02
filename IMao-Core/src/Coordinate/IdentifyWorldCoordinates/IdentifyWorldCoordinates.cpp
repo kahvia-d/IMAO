@@ -1,4 +1,4 @@
-﻿#include "IdentifyWorldCoordinates.h"
+#include "IdentifyWorldCoordinates.h"
 
 #include "../../Diagnostics/Diagnostics.h"
 #include "../../Diagnostics/ThreadWorkTiming.h"
@@ -9,6 +9,8 @@
 #include "../../Runtime/OcrBackendOperation.h"
 #include "../../Runtime/ReadoutWorkSchedule.h"
 #include "CtcCoordinateRecognizer.h"
+#include "../HudLayout.h"
+#include "Spatial/ReadoutGeometry.h"
 #include "AnchorOcr.h"
 
 #include <algorithm>
@@ -180,10 +182,17 @@ public:
         const auto started = std::chrono::steady_clock::now();
         const bool calibrated = originalSize == cv::Size(2560, 1440) &&
             region == cv::Rect(32, 1405, 608, 33);
-        ReproCapture::Image("ocr-crop", cropped ? request.snapshot : request.snapshot(region),
-            {{"sourceSize", {originalSize.width, originalSize.height}},
-            {"crop", {region.x, region.y, region.width, region.height}}, {"calibrated", calibrated},
-            {"capturedSteadyMs", std::chrono::duration_cast<std::chrono::milliseconds>(request.capturedAt.time_since_epoch()).count()}});
+        if (ReproCapture::Active()) {
+            ReproCapture::Image("ocr-crop", cropped ? request.snapshot : request.snapshot(region), {
+                {"sourceSize", {originalSize.width, originalSize.height}},
+                {"crop", {region.x, region.y, region.width, region.height}},
+                {"fieldStrip", {0, 0, CoordinateFields::StripWidth(region.height), region.height}},
+                {"ctcStrip", {0, 0, hud::CtcStripWidth(region.height), region.height}},
+                {"calibrated", calibrated},
+                {"capturedSteadyMs", std::chrono::duration_cast<std::chrono::milliseconds>(
+                    request.capturedAt.time_since_epoch()).count()}
+            });
+        }
         const auto lockStart = std::chrono::steady_clock::now();
         std::scoped_lock inferenceLock(inferenceMutex_);
         const double lockMs = MillisecondsSince(lockStart);
@@ -204,7 +213,7 @@ public:
                 " memorySampleMs=" + std::to_string(timing.memorySampleMs) +
                 " totalMs=" + std::to_string(result.inferenceMilliseconds));
         }
-        Diagnostics::Record("coordinate-recognition", "model=ctc candidates=" +
+        Diagnostics::Record("coordinate-recognition", "model=coordinate-fields-v3 candidates=" +
             std::to_string(result.candidates.size()) + " inferenceMs=" + std::to_string(result.inferenceMilliseconds) +
             " runtime=" + ctc_->RuntimeInfo().dump());
         return result;
