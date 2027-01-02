@@ -13,7 +13,10 @@
     "artifactDigest": "f383e33454a12ed8a8ae173fe1781b61d6ce573505bfe87c01abd91d6e6f24de",
     "previousStableSha256": "54c854e07c3d848d323b0bf778474dfb000c6b604c27147b19a0059d727c8d46",
     "sequence": 66,
-    "artifactId": 18470861641
+    "artifactId": 18470861641,
+    "requestId": "15f4dd774a8a293ffe679dd02d928143c83bc9b1bb97b90e9e2e2414f4d5d80f",
+    "requestArtifactId": 18471850096,
+    "requestArtifactDigest": "19450a6b6e12197971cc14b1ec6760059033e6884d808a73e5d02f0845818e83"
   },
   "completed": [
     {
