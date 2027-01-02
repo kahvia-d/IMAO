@@ -54,6 +54,65 @@ class InspectorTests(unittest.TestCase):
     def inspect(self, **kwargs):
         return self.inspector.inspect_session(self.root, self.output, **kwargs)
 
+    def field_capture(self):
+        self.records = self.records[:3]
+        self.add('ocr-crop', image=np.zeros((33, 608, 3), np.uint8), metadata={
+            'crop': [32, 1405, 608, 33], 'sourceSize': [2560, 1440], 'calibrated': True,
+            'fieldStrip': [0, 0, 429, 33], 'ctcStrip': [0, 0, 330, 33]})
+        self.add('ocr-detections', metadata={
+            'engine': 'coordinate-fields-v3', 'channel': 'fields', 'profile': 'standard',
+            'spacingValid': True, 'mirrorBlocked': False, 'calibrated': True, 'heightWithheld': True,
+            'modelSha256': hashlib.sha256(b'fields').hexdigest(), 'text': '-32,144',
+            'selected': {'engine': 'coordinate-fields-v3', 'xy': [-32, 144], 'text': '-32,144', 'textXY': '-32,144'}})
+        self.save()
+
+    def test_fields_replay_uses_the_original_png(self):
+        self.field_capture()
+        (self.output.parent / 'coordinate_fields.onnx').write_bytes(b'fields')
+        report = self.inspect(model=self.output.parent)
+        self.assertTrue(report['ok'], report)
+        self.assertFalse(report['gaps'])
+        self.assertTrue(report['modelCheck']['matches'])
+        self.assertEqual(report['replayCount'], 1)
+        field = json.loads((self.output / 'coordinate-fields.json').read_text(encoding='utf-8'))
+        [sample] = field['samples']
+        self.assertEqual(Path(sample['image']), self.root / 'images/4.png')
+        self.assertEqual(sample['sourceRect'], self.records[3]['metadata']['crop'])
+        self.assertEqual(sample['contentSize'], self.records[3]['metadata']['sourceSize'])
+        self.assertNotIn('z', sample['recordedSelected'])
+        self.assertEqual(sample['context'], self.context)
+        (self.output.parent / 'coordinate_fields.onnx').write_bytes(b'wrong')
+        self.assertFalse(self.inspect(model=self.output.parent)['ok'])
+
+    def test_fields_missing_or_conflicting_evidence(self):
+        for key, value in [('heightWithheld', False), ('modelSha256', 'x' * 64), ('mirrorBlocked', True)]:
+            self.field_capture()
+            self.records[-1]['metadata'][key] = value
+            self.save()
+            self.assertFalse(self.inspect()['ok'], key)
+        self.field_capture()
+        self.records[3]['metadata']['fieldStrip'][2] -= 1
+        self.save()
+        self.assertFalse(self.inspect()['ok'])
+        self.field_capture()
+        self.records[-1]['context']['session'] = 99
+        self.save()
+        self.assertFalse(self.inspect()['ok'])
+        self.field_capture()
+        self.records.pop(3)
+        self.save()
+        self.assertEqual(self.inspect()['replayCount'], 0)
+
+    def test_fields_replay_keeps_abstentions(self):
+        self.field_capture()
+        self.records[-1]['metadata'].update(spacingValid=False, heightWithheld=False, selected=None, text='')
+        self.save()
+        report = self.inspect()
+        self.assertTrue(report['ok'], report)
+        self.assertEqual(report['replayCount'], 1)
+        sample = json.loads((self.output / 'coordinate-fields.json').read_text(encoding='utf-8'))['samples'][0]
+        self.assertIsNone(sample['recordedSelected'])
+
     def test_success_exact_crop_and_replay(self):
         report = self.inspect(reconstruct=True)
         self.assertTrue(report['ok'], report)

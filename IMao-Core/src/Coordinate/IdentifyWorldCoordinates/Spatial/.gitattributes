@@ -1,0 +1,4 @@
+*.onnx binary
+*.h text eol=lf
+*.cmake text eol=lf
+.gitattributes text eol=lf

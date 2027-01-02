@@ -1,4 +1,4 @@
-"""Inspect immutable short-repro evidence; export native CoordinateYolo replay inputs.
+"""Inspect immutable short-repro evidence; export native coordinate replay inputs.
 
 Usage: python tools/diagnostics/repro_capture.py SESSION --output OUTPUT
        [--reconstruct-client] [--model MODEL_DIRECTORY]
@@ -170,6 +170,52 @@ def _rectangle(rectangle, width, height):
     return x, y, w, h
 
 
+def _field_sample(stages, images):
+    crop, result = stages.get('ocr-crop'), stages.get('ocr-detections')
+    if not crop or not result or crop['recordId'] not in images:
+        raise ValueError('missing or invalid coordinate crop or detection')
+    if 'ocr-raw' in stages or 'ocr-contrast' in stages:
+        raise ValueError('unexpected preprocessing stage for coordinate-fields-v3')
+    for key in ('session', 'geometry', 'uiGeneration', 'sourceNanos', 'sourceSequence'):
+        if crop['context'].get(key) != result['context'].get(key):
+            raise ValueError(f'inconsistent {key} for coordinate crop')
+    meta, d = crop['metadata'], result['metadata']
+    size = meta.get('sourceSize')
+    if not isinstance(size, list) or len(size) != 2 or any(type(v) is not int or v < 1 for v in size):
+        raise ValueError('missing display dimensions')
+    x, y, w, h = _rectangle(meta.get('crop'), *size)
+    info = crop['image']
+    if (info.get('encoding', 'png') != 'png' or (info['width'], info['height']) != (w, h)
+            or h < 12 or w < 13 * h or meta.get('fieldStrip') != [0, 0, h * 13, h]):
+        raise ValueError('raw PNG or field strip dimensions do not match the source')
+    vx, vy, vw, vh = _rectangle(meta.get('ctcStrip'), w, h)
+    if vw != 10 * vh or vh < 12:
+        raise ValueError('invalid verification strip')
+    digest = d.get('modelSha256')
+    if (not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest)
+            or d.get('channel') != 'fields' or d.get('profile') not in ('standard', 'cloud')
+            or any(type(d.get(k)) is not bool for k in ('calibrated', 'heightWithheld', 'spacingValid', 'mirrorBlocked'))
+            or d['calibrated'] != meta.get('calibrated') or 'selected' not in d):
+        raise ValueError('invalid coordinate field metadata')
+    selected = d['selected']
+    if d['spacingValid'] and not d['mirrorBlocked']:
+        if (not isinstance(selected, dict) or selected.get('engine') != d['engine']
+                or not isinstance(selected.get('xy'), list) or len(selected['xy']) != 2
+                or any(type(v) is not int or abs(v) > 20000 for v in selected['xy'])
+                or d['heightWithheld'] == ('z' in selected)
+                or ('z' in selected and (type(selected['z']) is not int or abs(selected['z']) > 5000))):
+            raise ValueError('inconsistent coordinate or height selection')
+        xy = ','.join(map(str, selected['xy']))
+        text = xy if d['heightWithheld'] else f"{xy},{selected['z']}"
+        if selected.get('textXY') != xy or selected.get('text') != text or d.get('text') != text:
+            raise ValueError('inconsistent coordinate text')
+    elif selected is not None:
+        raise ValueError('coordinate selected on a rejected frame')
+    return {'id': f'record-{result["recordId"]}', 'context': result['context'],
+            'image': str(images[crop['recordId']]), 'sourceRect': [x, y, w, h], 'contentSize': size,
+            'profile': d['profile'], 'modelSha256': digest, 'recordedSelected': selected}
+
+
 def inspect_session(session, output, reconstruct=False, model=None):
     root, output = Path(session).resolve(), Path(output).resolve()
     if _inside(output, root):
@@ -293,7 +339,7 @@ def inspect_session(session, output, reconstruct=False, model=None):
 
     output.mkdir(parents=True, exist_ok=True)
     # Prevent existing output symlinks from redirecting writes into immutable evidence.
-    for name in ('report.json', 'ocr-replay.json', 'index.html', 'client', 'decoded'):
+    for name in ('report.json', 'ocr-replay.json', 'coordinate-fields.json', 'index.html', 'client', 'decoded'):
         target = output / name
         if target.is_symlink() or _inside(target.resolve(), root):
             raise ValueError(f'unsafe existing output target: {target}')
@@ -351,8 +397,20 @@ def inspect_session(session, output, reconstruct=False, model=None):
         except (KeyError, ValueError, OSError, cv2.error) as exc:
             issue('client-crop-invalid', exc, row)
 
-    replay = []
+    replay, fields = [], []
     for key, stages in requests.items():
+        detection = stages.get('ocr-detections')
+        if detection and detection['metadata'].get('engine') == 'coordinate-fields-v3':
+            try:
+                entry = _field_sample(stages, images)
+                if fields and fields[0]['modelSha256'] != entry['modelSha256']:
+                    raise ValueError('inconsistent coordinate field model in one session')
+                fields.append(entry)
+            except ValueError as exc:
+                issue('field-evidence-invalid', exc, detection)
+            if key[:2] not in published:
+                issue('publication-outside-session', 'OCR frame publication unavailable at recording boundary', detection, gap=True)
+            continue
         required = ('ocr-raw', 'ocr-contrast', 'ocr-detections')
         if any(not stages.get(stage) for stage in required):
             row = next((r for r in stages.values() if r), None)
@@ -382,9 +440,21 @@ def inspect_session(session, output, reconstruct=False, model=None):
         replay.append(entry)
         if key[:2] not in published:
             issue('publication-outside-session', 'OCR frame publication unavailable at recording boundary', detections, gap=True)
-    report['replayCount'] = len(replay)
+    report['fieldCount'] = len(fields)
+    report['replayCount'] = len(replay) + len(fields)
 
-    if model is not None:
+    if model is not None and fields:
+        try:
+            if replay:
+                raise ValueError('cannot check two different coordinate engines with one model directory')
+            expected = fields[0]['modelSha256']
+            actual = hashlib.sha256((Path(model) / 'coordinate_fields.onnx').read_bytes()).hexdigest()
+            report['modelCheck'] = {'expected': expected, 'actual': actual, 'matches': expected == actual}
+            if expected != actual:
+                issue('model-mismatch', 'coordinate_fields.onnx differs from the recorded model')
+        except (OSError, ValueError) as exc:
+            issue('model-unverifiable', exc)
+    elif model is not None:
         try:
             inner = metadata.get('metadata', {})
             expected = inner.get('modelSha256') if isinstance(inner, dict) else None
@@ -412,15 +482,16 @@ def inspect_session(session, output, reconstruct=False, model=None):
         report['modelCheck'] = {'checked': False, 'reason': '--model not supplied; inspection does not require a model'}
 
     report['ok'] = not report['errors']
-    for name, value in [('report.json', report), ('ocr-replay.json', replay)]:
+    for name, value in [('report.json', report), ('ocr-replay.json', replay),
+                        ('coordinate-fields.json', {'includeDetections': True, 'samples': fields})]:
         (output / name).write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     reconstructed = {r['recordId']: Path(r['path']) for r in report['reconstructed']}
     parts = ['<!doctype html><meta charset="utf-8"><title>Repro evidence</title>',
              '<style>body{font:15px system-ui;max-width:1100px;margin:2em auto}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}details{margin:1em 0}a{margin-right:1em}</style>',
              '<h1>Repro evidence</h1>', '<p>' + html.escape(SPARSE_NOTICE) + '</p>',
-             '<p><a href="report.json">Validation report</a><a href="ocr-replay.json">Native OCR replay manifest</a></p>',
+             '<p><a href="report.json">Validation report</a><a href="ocr-replay.json">Legacy OCR replay</a><a href="coordinate-fields.json">Coordinate field replay</a></p>',
              '<pre>' + html.escape(json.dumps({'complete': completion.get('complete'), 'ok': report['ok'],
-                                              'records': len(records), 'replayRequests': len(replay),
+                                              'records': len(records), 'replayRequests': report['replayCount'],
                                               'errors': report['errors'], 'gaps': report['gaps']}, ensure_ascii=False, indent=2)) + '</pre>']
     for row in records:
         rid = row['recordId']

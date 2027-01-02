@@ -5,7 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <opencv2/core.hpp>
 
-// 纯 CPU 轻量单行 CTC 坐标识别器：支持「默认通用（原生高清 v1）」与「云游戏增强（v2）」双档位，无 DirectML 依赖。
+// 共用的坐标字符定位与分轴解码，弱证据由选定的 CPU CTC 档位复核。
 class CtcCoordinateRecognizer {
 public:
     explicit CtcCoordinateRecognizer(const std::filesystem::path& directory);
@@ -20,7 +20,8 @@ public:
         double firstPassMs = 0, enhancementMs = 0, retryMs = 0, memorySampleMs = 0;
     };
     static void WarmupColorConversion();
-    nlohmann::json Recognize(const cv::Mat& crop, bool calibrated, Timing* timing = nullptr);
+    nlohmann::json Recognize(const cv::Mat& crop, bool calibrated, Timing* timing = nullptr,
+                             nlohmann::json* detection = nullptr);
     nlohmann::json RuntimeInfo() const;
 
 private:

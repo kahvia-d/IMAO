@@ -4,6 +4,8 @@
 #include "CtcCoordinateRecognizer.h"
 #include "CtcLineDecoder.h"
 #include "CtcPrefixCheck.h"
+#include "Spatial/FieldSession.h"
+#include "Spatial/FieldReport.h"
 
 #include "../../Diagnostics/ReproCapture.h"
 #include "../HudLayout.h"
@@ -154,6 +156,7 @@ struct CtcCoordinateRecognizer::State {
     OrtSession* session = nullptr;
     OrtMemoryInfo* memory = nullptr;
     CtcWorkspace workspace;
+    CoordinateFields::Session fields;
     OrtValue* input = nullptr;
 
     // 镜像负号跳变守卫状态（防止特效或糊帧物理抹除/误判行首负号引发跨半球跳变）。
@@ -172,7 +175,7 @@ struct CtcCoordinateRecognizer::State {
         throw std::runtime_error("coordinate CTC: " + RuntimeErrorUtf8(message));
     }
 
-    OrtAllocator* diagnosticAllocator = nullptr;
+    OrtAllocator *diagnosticAllocator = nullptr, *fieldAllocator = nullptr;
     OcrMemory::Clock::time_point lastInferenceSample{};
     bool tracing = false;
 
@@ -185,25 +188,34 @@ struct CtcCoordinateRecognizer::State {
         sample.sampled = now;
         sample.status = "error";
         sample.input = sizeof(workspace.tensor);
-        sample.workspace = workspace.ImageBytes();
-        // Use the session CPU arena, not the process-wide default ORT allocator.
-        OrtKeyValuePairs* stats = nullptr;
-        if (diagnosticAllocator) {
-            if (auto* error = api->AllocatorGetStats(diagnosticAllocator, &stats)) {
+        sample.workspace = workspace.ImageBytes() + fields.WorkspaceBytes();
+        // Keep the CTC input counter stable. Detector tensors are part of
+        // workspace above. Count both ORT arenas, never the global allocator.
+        for (auto* allocator : {diagnosticAllocator, fieldAllocator}) {
+            OrtKeyValuePairs* stats = nullptr;
+            if (!allocator) { sample.status = "error"; break; }
+            if (auto* error = api->AllocatorGetStats(allocator, &stats)) {
                 api->ReleaseStatus(error);
-            } else if (stats) {
-                auto read = [&](const char* key, uint64_t& value) {
-                    const char* begin = api->GetKeyValue(stats, key);
-                    if (!begin) return false;
-                    const auto* end = begin + std::strlen(begin);
-                    auto result = std::from_chars(begin, end, value);
-                    return result.ec == std::errc{} && result.ptr == end;
-                };
-                if (!api->GetKeyValue(stats, "InUse")) sample.status = "unsupported";
-                else if (read("InUse", sample.inUse) && read("MaxInUse", sample.maxInUse) &&
-                         read("TotalAllocated", sample.totalAllocated)) sample.status = "ready";
+                sample.status = "error";
+                break;
             }
-            if (stats) api->ReleaseKeyValuePairs(stats);
+            if (!stats) { sample.status = "error"; break; }
+            const auto accumulate = [&](const char* key, uint64_t& sum) {
+                const char* begin = api->GetKeyValue(stats, key);
+                if (!begin) return false;
+                const auto* end = begin + std::strlen(begin);
+                uint64_t value = 0;
+                auto result = std::from_chars(begin, end, value);
+                if (result.ec != std::errc{} || result.ptr != end) return false;
+                sum += value;
+                return true;
+            };
+            const bool available = api->GetKeyValue(stats, "InUse") != nullptr;
+            const bool complete = available && accumulate("InUse", sample.inUse) &&
+                accumulate("MaxInUse", sample.maxInUse) && accumulate("TotalAllocated", sample.totalAllocated);
+            api->ReleaseKeyValuePairs(stats);
+            sample.status = complete ? "ready" : available ? "error" : "unsupported";
+            if (!complete) break;
         }
         OcrMemory::Publish(sample);
         if (!afterInference) FrameStorage::Mark("ocr-ready");
@@ -213,6 +225,8 @@ struct CtcCoordinateRecognizer::State {
     ~State() {
         if (api) {
             if (diagnosticAllocator) api->ReleaseAllocator(diagnosticAllocator);
+            if (fieldAllocator) api->ReleaseAllocator(fieldAllocator);
+            fields.Reset();
             if (input) api->ReleaseValue(input);
             if (session) api->ReleaseSession(session);
             if (memory) api->ReleaseMemoryInfo(memory);
@@ -230,7 +244,8 @@ cv::Rect CtcCoordinateRecognizer::Region(cv::Size frame) {
     if (frame.width <= 0 || frame.height <= 0) return {};
     // 与原 YOLO 坐标行裁剪框保持完全一致（2560x1440 下对应 [32, 1405, 608, 33]）。
     const auto region = hud::MapBox(frame, hud::kCtcCoordinateLine);
-    if (region.width < 60 || region.height < 16 || (region & cv::Rect({}, frame)) != region) return {};
+    if (region.height < CoordinateFields::kMinHeight || region.width < CoordinateFields::StripWidth(region.height) ||
+        (region & cv::Rect({}, frame)) != region) return {};
     return region;
 }
 
@@ -287,9 +302,12 @@ void CtcCoordinateRecognizer::Initialize() {
     s.Check(s.api->CreateTensorWithDataAsOrtValue(
         s.memory, tensor.data(), tensor.size() * sizeof(float), shape, 4,
         ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &s.input));
+    s.fields.Open(s);
     if (FrameStorage::stageSink) {
         s.tracing = true;
         if (auto* error = s.api->CreateAllocator(s.session, s.memory, &s.diagnosticAllocator))
+            s.api->ReleaseStatus(error);
+        if (auto* error = s.api->CreateAllocator(s.fields.Handle(), s.memory, &s.fieldAllocator))
             s.api->ReleaseStatus(error);
         s.Measure(false);
     }
@@ -414,16 +432,15 @@ void CtcCoordinateRecognizer::WarmupColorConversion() {
     cv::cvtColor(lab,pixels,cv::COLOR_Lab2BGR);
 }
 
-nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool calibrated, Timing* timing) {
+nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool calibrated, Timing* timing,
+                                                        nlohmann::json* detection) {
+    if (detection) *detection = nullptr;
     if (crop.empty() || !state_ || !state_->session) return nullptr;
     // RunCtcPass reads one Vec3b per pixel after grayscale/BGRA conversion.
     if (crop.type() != CV_8UC1 && crop.type() != CV_8UC3 && crop.type() != CV_8UC4)
         throw std::invalid_argument("unsupported coordinate crop pixels");
 
-    // 默认通用（原生高清 v1）采用 0.78 门限保证 98.8% 高精度低误读；云游戏增强（v2）采用 0.70 提升糊帧召回。
-    const double minProb = cloudEnhanced_ ? 0.70 : 0.78;
-    const char* engine = cloudEnhanced_ ? "ctc-v2-cloud" : "ctc-v1-native";
-
+    if (timing) *timing = {};
     auto mark = std::chrono::steady_clock::now();
     auto elapsed = [&] {
         const auto now = std::chrono::steady_clock::now();
@@ -431,73 +448,48 @@ nlohmann::json CtcCoordinateRecognizer::Recognize(const cv::Mat& crop, bool cali
         mark = now;
         return ms;
     };
-    auto& workspace = state_->workspace;
-    const auto roi = workspace.Prepare(crop);
-    auto out = RunCtcPass(*state_, workspace.Resize(roi, cv::INTER_LINEAR), minProb, cloudEnhanced_);
+    auto reading = state_->fields.Read(*state_, crop);
     if (timing) timing->firstPassMs = elapsed();
-    const char* channel = "ctc-raw";
-    CoordinateCtc::PrefixEvidence evidence;
-    if (!out.valid) {
-        const auto& enhanced = workspace.Enhance(roi);
-        if (timing) timing->enhancementMs = elapsed();
-        auto labOut = RunCtcPass(*state_, enhanced, minProb, cloudEnhanced_);
-        // Preserve normal reads from both passes. Only use a shorter
-        // prefix when both failed, preferring the unenhanced pass.
-        if (!labOut.valid && !out.Recover(minProb)) labOut.Recover(minProb);
-        if (labOut.valid) {
-            out = std::move(labOut);
-            channel = "ctc-lab";
+    const char* channel = "none";
+    const auto verify = [&](const cv::Mat& pixels, CoordinateFields::Reading& candidate) {
+        const double minProb = cloudEnhanced_ ? .70 : .78;
+        auto& workspace = state_->workspace;
+        const auto roi = state_->fields.VerifierInput(workspace.Prepare(pixels), pixels.rows, 0, candidate, cloudEnhanced_);
+        auto out = RunCtcPass(*state_, workspace.Resize(roi, cv::INTER_LINEAR), minProb, cloudEnhanced_);
+        if (timing) timing->firstPassMs += elapsed();
+        channel = "ctc-raw";
+        CoordinateCtc::PrefixEvidence evidence;
+        if (!out.valid) {
+            const auto& enhanced = workspace.Enhance(roi);
+            if (timing) timing->enhancementMs += elapsed();
+            auto labOut = RunCtcPass(*state_, enhanced, minProb, cloudEnhanced_);
+            // Preserve normal reads from both passes. Only use a shorter
+            // prefix when both failed, preferring the unenhanced pass.
+            if (!labOut.valid && !out.Recover(minProb)) labOut.Recover(minProb);
+            if (labOut.valid) {
+                out = std::move(labOut);
+                channel = "ctc-lab";
+            }
+            if (out.recovered && pixels.cols >= roi.cols) {
+                evidence = workspace.prefixCheck.Verify(roi, out.text, out.minProb);
+                if (evidence.signConflict) out.valid = false;
+            }
+            if (timing) timing->retryMs += elapsed();
         }
-        if (out.recovered && crop.cols >= roi.cols) {
-            evidence = workspace.prefixCheck.Verify(roi, out.text, out.minProb);
-            if (evidence.signConflict) out.valid = false;
-        }
-        if (timing) timing->retryMs = elapsed();
-    }
-
+        candidate.Check(out.valid, out.x, out.y, !out.recovered || evidence.heightTrusted, out.z, out.minProb);
+        return evidence.signConflict || (out.valid && (out.x != candidate.x || out.y != candidate.y));
+    };
+    state_->fields.VerifyReading(*state_, crop, reading, verify);
+    if (timing) timing->retryMs += elapsed();
     if (state_->tracing) state_->Measure(true);
     if (timing) timing->memorySampleMs = elapsed();
-    nlohmann::json selected = nullptr;
-    bool mirrorBlocked = false;
-    const bool heightWithheld = out.recovered && !evidence.heightTrusted;
-    if (out.valid) {
-        if (PassCtcMirrorSignGuard(*state_, out.x, out.y)) {
-            const auto xy = std::to_string(out.x) + "," + std::to_string(out.y);
-            selected = {
-                {"xy", {out.x, out.y}},
-                {"xyScore", out.minProb},
-                {"textXY", xy},
-                {"text", heightWithheld ? xy : out.text},
-                {"engine", engine}
-            };
-            if (!heightWithheld) {
-                selected["z"] = out.z;
-                selected["zScore"] = out.minProb;
-            }
-        } else {
-            mirrorBlocked = true;
-        }
+    const bool mirror = reading.valid && !PassCtcMirrorSignGuard(*state_, reading.x, reading.y);
+    auto selected = CoordinateFields::Select(reading, mirror);
+    const bool recording = ReproCapture::Active();
+    if (recording || detection) {
+        auto trace = CoordinateFields::Trace(reading, calibrated, cloudEnhanced_, channel, mirror, selected);
+        if (recording) ReproCapture::Record("ocr-detections", trace);
+        if (detection) *detection = std::move(trace);
     }
-
-    ReproCapture::Record("ocr-detections", {
-        {"engine", engine},
-        {"channel", channel},
-        {"calibrated", calibrated},
-        {"text", out.text},
-        {"minProb", out.minProb},
-        {"spacingValid", out.spacingValid},
-        {"separateSuffix", out.separateSuffix},
-        {"recoveredPrefix", out.recovered},
-        {"suffixGap", out.prefix.gap},
-        {"suffixThreshold", out.prefix.threshold},
-        {"heightWithheld", heightWithheld},
-        {"signConflict", evidence.signConflict},
-        {"minusScore", evidence.minus},
-        {"commaScore", evidence.comma},
-        {"nextDigitScore", evidence.nextDigit},
-        {"dateDigitScore", evidence.dateDigit},
-        {"mirrorBlocked", mirrorBlocked},
-        {"selected", selected}
-    });
     return selected;
 }

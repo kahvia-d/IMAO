@@ -20,6 +20,7 @@ inline int ReplayCtc(const std::filesystem::path& root, const std::filesystem::p
         std::ifstream input(manifestPath);
         const auto manifest = json::parse(input);
         CtcCoordinateRecognizer ctc(root / "Assets" / "models" / "coordinate-ctc");
+        const bool trace = manifest.value("includeDetections", false);
         json results = json::array();
         std::vector<double> times;
         size_t accepted = 0;
@@ -48,12 +49,15 @@ inline int ReplayCtc(const std::filesystem::path& root, const std::filesystem::p
             const auto frame = CapturePixels::Packed(bgra.reshape(4, 1), size, {box});
             const auto crop = frame(request);
             if (crop.size() != request.size()) throw std::runtime_error("Invalid CTC crop geometry");
+            json detection;
             const auto start = std::chrono::steady_clock::now();
-            auto selected = ctc.Recognize(crop, size == cv::Size(2560, 1440));
+            auto selected = ctc.Recognize(crop, size == cv::Size(2560, 1440), nullptr,
+                                          trace ? &detection : nullptr);
             const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             times.push_back(ms);
             if (!selected.is_null()) ++accepted;
             results.push_back({{"id", sample.at("id")}, {"selected", std::move(selected)}, {"ms", ms}});
+            if (trace) results.back()["detection"] = std::move(detection);
         }
         if (times.empty()) throw std::runtime_error("No CTC replay frames");
         std::sort(times.begin(), times.end());
