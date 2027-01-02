@@ -13,6 +13,7 @@ IMao 是《鸣潮》的桌面地图工具。它从游戏画面判断玩家或地
 | [地图地区与点位归属](../map-regions/README.md) | 地区分级、点位归属顺序、地区边界和地图包的覆盖范围 |
 | [地图坐标与屏幕投影](architecture/Coordinates.md) | 游戏坐标、库街区数据、地图像素和窗口像素的换算 |
 | [视觉定位](architecture/VisualLocalization_zh-Hans.md) | 从截图识别位置、跟踪移动、传送后重新搜索 |
+| [HUD 坐标的字符定位与分轴解码](architecture/CoordinateFields.md) | 取图、位置拟合、日期分隔、可选高度与拒读条件 |
 | [地形匹配与坐标读数](architecture/CoordinateHandoff.md) | 两种定位结果怎样接替，何时停止使用上一帧的位置 |
 | [分层地图](architecture/LayeredMapOpenness_20260927.md) | 点位楼层、开放层与封闭层、跨层导航如何显示和判定完成 |
 | [空间锚点与方向提示](architecture/SpatialAnchors.md) | 点位高度和精确三维位置的区别、锚点与箭头怎样切换 |
@@ -36,7 +37,7 @@ IMao 是《鸣潮》的桌面地图工具。它从游戏画面判断玩家或地
 | 游戏更新后核对点位 | 按[库街区数据同步](guides/KuroMapDataSource.md)比较增删、改类和坐标变化，再检查运行时数据 |
 | 增加地区或独立地图 | 确认地区和场景，完成[坐标校准](guides/KuroSceneCalibrationSamples.md)，[构建地区包](guides/KuroTileFeaturePacks.md)并验证参考图和实机定位 |
 | 维护查漏补缺 | [核对奖励、更新不可探测名录并生成运行清单](guides/MarkerDetectabilityMaintenance.md) |
-| 调整坐标识别 | [采集同帧样本](CoordinateSampleCapture_zh-Hans.md)，[回放 CTC 识别结果](guides/CoordinateReplay.md)，检查裁剪、缩放与负号 |
+| 调整坐标识别 | [采集同帧样本](CoordinateSampleCapture_zh-Hans.md)，[回放坐标识别结果](guides/CoordinateReplay.md)，检查裁剪、缩放与负号 |
 
 ## 诊断与验证
 

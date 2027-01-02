@@ -84,7 +84,7 @@ int wmain(int argumentCount, wchar_t** arguments) {
                 if (expectedCandidate.has_value()) {
                     if (candidate.x == expectedCandidate->x && candidate.y == expectedCandidate->y) matched = true;
                     if (candidate.x == expectedCandidate->x && candidate.y == expectedCandidate->y &&
-                        candidate.z == expectedCandidate->z) exactMatched = true;
+                        candidate.hasHeight && candidate.z == expectedCandidate->z) exactMatched = true;
                 }
             }
             if (matched) ++labeledMatched;
@@ -95,7 +95,8 @@ int wmain(int argumentCount, wchar_t** arguments) {
         for (const auto& candidate : result.candidates) {
             candidates.push_back({
                 {"rawText", candidate.rawText}, {"score", candidate.modelScore},
-                {"x", candidate.x}, {"y", candidate.y}, {"z", candidate.z},
+                {"x", candidate.x}, {"y", candidate.y}, {"hasHeight", candidate.hasHeight},
+                {"z", candidate.hasHeight ? nlohmann::json(candidate.z) : nlohmann::json(nullptr)},
                 {"correction", candidate.correction}
             });
         }
